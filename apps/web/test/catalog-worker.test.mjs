@@ -387,3 +387,122 @@ test('BUT A WITHHELD RECORD DOES NOT COME BACK AS AN EXPORTED PAGE', async () =>
   assert.equal(response.status, 404, 'withheld means withheld');
   assert.equal(exported.calls(), 0, 'and the asset service is not even asked');
 });
+
+/* ───────────── the first link on this site that earns money ───────────── */
+
+/** Publishes one product whose offer carries the url given. */
+async function publishedWithLink(productUrl, merchantOver = {}) {
+  const db = createSqliteD1(SCHEMA);
+  const columns = Object.keys(merchantOver);
+  await db
+    .prepare(
+      `INSERT INTO catalog_merchant (id, name, network, relationship${columns.map((c) => `, ${c}`).join('')})
+       VALUES (?,?,'test','approved'${columns.map(() => ', ?').join('')})`,
+    )
+    .bind('northwind', 'Northwind Trading', ...columns.map((c) => merchantOver[c]))
+    .run();
+
+  const row = feedRow(1);
+  row.link = productUrl;
+  const imported = await importFeedArchive(zipOf(buildFeed([row])), new D1OfferStore(db), {
+    merchantId: 'northwind',
+    sourceFeed: 'test:shopping:0000',
+    now: new Date(STAMP),
+  });
+  assert.equal(imported.applied, true, JSON.stringify(imported.run));
+  const published = await publishCatalogue(db, { now: new Date('2026-11-26T12:00:00.000Z') });
+  assert.equal(published.ran, true, JSON.stringify(published));
+  return db;
+}
+
+test('THE LINK GOES TO THE PRODUCT, not to the merchant front page', async () => {
+  /*
+   * `affiliate_url` and `destination_url` are one url for a whole programme.
+   * Preferring them sent all 218 Soundcore products to soundcore.com's front
+   * page — not where somebody who clicked a named product expects to land,
+   * and not a click that would be credited.
+   */
+  // A tracking-SHAPED url on an invalid host, never a real CJ one:
+  // `verify-merchants.mjs` scans the source for CJ's tracking domains so
+  // nobody can invent a link the network never issued, and it caught the
+  // first version of this fixture. That is the guard working.
+  const tracked =
+    'https://track.example.invalid/click-9999999-00000000?url=https%3A%2F%2Fex.invalid%2Fq30';
+  const db = await publishedWithLink(tracked, { destination_url: 'https://merchant.invalid/' });
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+
+  const listed = await (await handleCatalogApi(get('/api/catalog/products'), env)).json();
+  const detail = await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n');
+  const body = await detail.text();
+
+  assert.match(
+    body,
+    /track\.example\.invalid\/click-9999999/,
+    'the per-product tracking link must be the href',
+  );
+  assert.doesNotMatch(body, /href="https:\/\/merchant\.invalid/, 'not the programme-wide url');
+});
+
+test('and it carries rel="sponsored nofollow noopener", with the disclosure beside it', async () => {
+  const db = await publishedWithLink('https://shop.invalid/q30');
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const listed = await (await handleCatalogApi(get('/api/catalog/products'), env)).json();
+  const body = await (
+    await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
+  ).text();
+
+  assert.match(body, /rel="sponsored nofollow noopener"/, 'a paid link says so to crawlers');
+  assert.match(body, /target="_blank"/);
+  assert.match(body, /How we are paid/, 'and says so to the reader, next to the link');
+  assert.match(body, /at no extra cost to you/);
+  assert.match(
+    body.replace(/\s+/g, ' '),
+    /does not change what is listed or in what order/,
+    'the ranking claim the site rests on must survive its first paid link',
+  );
+});
+
+test('A FEED CANNOT PUT A SCRIPT URL IN AN HREF', async () => {
+  /*
+   * Two defences, and the test asserts whichever one fires.
+   *
+   * The pipeline refuses a row whose LINK is not a usable https url long
+   * before rendering — measured here: a `javascript:` link produces no
+   * published product at all. The renderer still checks, because a guard
+   * that only exists upstream is a guard one refactor away from not
+   * existing, and `javascript:` in an href would be the feed scripting our
+   * page.
+   */
+  for (const hostile of [
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'http://insecure.invalid/q30',
+  ]) {
+    const db = await publishedWithLink(hostile);
+    const env = { CATALOG: db, ASSETS: assets(false).binding };
+    const listed = await (await handleCatalogApi(get('/api/catalog/products'), env)).json();
+
+    if (listed.items.length === 0) continue; // refused upstream, which is better
+
+    const body = await (
+      await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
+    ).text();
+    assert.doesNotMatch(body, /href="javascript:/i, hostile);
+    assert.doesNotMatch(body, /href="data:/i, hostile);
+    assert.doesNotMatch(body, /href="http:\/\//i, hostile);
+    assert.match(body, /no link/, `${hostile} must render as plain text, not as a link`);
+  }
+});
+
+test('AND THE PIPELINE REFUSES ONE BEFORE IT EVER REACHES A PAGE', async () => {
+  // Stated separately so the upstream refusal cannot quietly disappear
+  // behind the renderer's check.
+  const db = await publishedWithLink('javascript:alert(1)');
+  const listed = await (
+    await handleCatalogApi(get('/api/catalog/products'), {
+      CATALOG: db,
+      ASSETS: assets(false).binding,
+    })
+  ).json();
+  assert.equal(listed.total, 0, 'a row with a script url must never become a published product');
+});

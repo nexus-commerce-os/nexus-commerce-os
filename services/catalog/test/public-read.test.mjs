@@ -367,10 +367,26 @@ test('a destination falls back to the plain product URL when no affiliate link e
   const { catalogue } = await world({ products: 2 });
   const first = (await catalogue.list()).items[0];
   const detail = await catalogue.bySlug(first.slug);
-  // The merchant has a destination_url and no affiliate_url, because the CHECK
-  // makes an affiliate link impossible to store for anything but an approved
-  // relationship — and nothing has set one.
-  assert.equal(detail.offers[0].destinationUrl, 'https://northwind.invalid/shop');
+  /*
+   * THE PRODUCT'S OWN URL, which is what this test's name always said.
+   *
+   * It used to assert the merchant-level `destination_url` instead. That is
+   * one url for a whole programme and cannot name a product, so preferring it
+   * sent every product to a front page. The merchant-level fields remain a
+   * fallback for a feed carrying no product link at all, and `affiliate_url`
+   * stays impossible to store for an unapproved relationship — the CHECK sees
+   * to that.
+   */
+  assert.equal(
+    detail.offers[0].destinationUrl,
+    'https://example.invalid/products/travel-mug',
+    'the offer links to the product it is about',
+  );
+  assert.notEqual(
+    detail.offers[0].destinationUrl,
+    'https://northwind.invalid/shop',
+    'not the one url that stands for the whole programme',
+  );
 });
 
 test('an unknown slug is null, not an error and not another product', async () => {

@@ -522,12 +522,24 @@ function toPublicOffer(row: Record<string, unknown>): PublicOffer {
     itemPrice: item,
     availability: String(row.availability),
     condition: String(row.condition),
-    destinationUrl:
-      affiliate !== null && affiliate !== undefined && String(affiliate) !== ''
-        ? String(affiliate)
-        : destination !== null && destination !== undefined && String(destination) !== ''
-          ? String(destination)
-          : String(row.product_url),
+    /*
+     * THE PRODUCT'S OWN URL WINS, and the order used to be the other way round.
+     *
+     * `catalog_merchant.affiliate_url` and `destination_url` are ONE url for a
+     * whole programme; they cannot name a product. CJ's tracking link is
+     * per product — `linkCode(pid:) { clickUrl }`, which the feed carries in
+     * its LINK column and the importer stores as `product_url`. Preferring the
+     * merchant-level field therefore sent every one of 218 products to
+     * soundcore.com's front page, which is not where somebody who clicked a
+     * named product expects to arrive, and is not a link that would be
+     * credited either.
+     *
+     * The merchant-level fields stay as a FALLBACK, for a programme whose
+     * feed carries no per-product link at all. They are still gated: the
+     * table CHECK refuses an `affiliate_url` on a merchant that is not
+     * approved, so an unapproved merchant cannot acquire one by configuration.
+     */
+    destinationUrl: firstUrl(row.product_url, affiliate, destination),
     shippingVerified,
     shippingCost,
     shippingDestination:
@@ -538,4 +550,14 @@ function toPublicOffer(row: Record<string, unknown>): PublicOffer {
     deliveredTotal,
     lastSeenAt: String(row.last_seen_at),
   };
+}
+
+/** The first of these that is actually a url, in the order given. */
+function firstUrl(...candidates: readonly unknown[]): string {
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined) continue;
+    const value = String(candidate).trim();
+    if (value !== '') return value;
+  }
+  return '';
 }
