@@ -12,10 +12,18 @@
 # The toolchain is pinned to a PATCH release on purpose. Trivy scans the Go
 # stdlib compiled into the static binary, so the builder image — not the `go`
 # directive in go.mod — is what decides whether the stdlib CVE class is clear.
-# 1.26.11 is the current 1.26 patch (go.dev/dl, pushed 2026-11-10); go.mod asks
-# for a minimum of 1.26.5, which this satisfies, and no module version moves, so
-# go.sum is unaffected. Bump this line whenever Go ships a patch release.
-FROM golang:1.26.11 AS build
+# 1.26.12 is the current 1.26 patch (go.dev/dl); go.mod asks for a minimum of
+# 1.26.5, which this satisfies, and no module version moves, so go.sum is
+# unaffected. Bump this line whenever Go ships a patch release.
+#
+# This is the second time that instruction has had to be followed, and the
+# scan is how it was noticed both times: with 1.26.11 pinned, Trivy began
+# failing the container job on CRITICAL/HIGH findings against the stdlib
+# compiled into the static binary. Nothing in this repository changed to cause
+# it — a patch release landed and the pin stayed where it was. `ignore-unfixed:
+# true` means only advisories that HAVE a fix can block, so a failure here
+# always has exactly this shape: a newer patch exists and is not pinned yet.
+FROM golang:1.26.12 AS build
 WORKDIR /src
 
 # Cache module downloads separately from source for fast rebuilds.
