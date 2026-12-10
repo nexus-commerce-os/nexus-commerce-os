@@ -422,8 +422,12 @@ test('THE LINK GOES TO THE PRODUCT, not to the merchant front page', async () =>
    * page — not where somebody who clicked a named product expects to land,
    * and not a click that would be credited.
    */
+  // A tracking-SHAPED url on an invalid host, never a real CJ one:
+  // `verify-merchants.mjs` scans the source for CJ's tracking domains so
+  // nobody can invent a link the network never issued, and it caught the
+  // first version of this fixture. That is the guard working.
   const tracked =
-    'https://www.kqzyfj.com/click-9999999-00000000?url=https%3A%2F%2Fex.invalid%2Fq30';
+    'https://track.example.invalid/click-9999999-00000000?url=https%3A%2F%2Fex.invalid%2Fq30';
   const db = await publishedWithLink(tracked, { destination_url: 'https://merchant.invalid/' });
   const env = { CATALOG: db, ASSETS: assets(false).binding };
 
@@ -433,7 +437,7 @@ test('THE LINK GOES TO THE PRODUCT, not to the merchant front page', async () =>
 
   assert.match(
     body,
-    /kqzyfj\.com\/click-9999999/,
+    /track\.example\.invalid\/click-9999999/,
     'the per-product tracking link must be the href',
   );
   assert.doesNotMatch(body, /href="https:\/\/merchant\.invalid/, 'not the programme-wide url');
