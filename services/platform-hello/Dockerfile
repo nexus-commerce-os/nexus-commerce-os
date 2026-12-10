@@ -12,18 +12,22 @@
 # The toolchain is pinned to a PATCH release on purpose. Trivy scans the Go
 # stdlib compiled into the static binary, so the builder image — not the `go`
 # directive in go.mod — is what decides whether the stdlib CVE class is clear.
-# 1.26.12 is the current 1.26 patch (go.dev/dl); go.mod asks for a minimum of
-# 1.26.5, which this satisfies, and no module version moves, so go.sum is
-# unaffected. Bump this line whenever Go ships a patch release.
+# 1.27.5, and the MINOR move is the point: CVE-2026-97050 against the stdlib
+# is fixed in 1.27.5, so no 1.26 patch clears it. 1.26.12 was tried first on
+# the assumption that the newest patch of the pinned line would be enough, and
+# the scan said otherwise — which is the useful thing to write down here.
 #
-# This is the second time that instruction has had to be followed, and the
-# scan is how it was noticed both times: with 1.26.11 pinned, Trivy began
-# failing the container job on CRITICAL/HIGH findings against the stdlib
-# compiled into the static binary. Nothing in this repository changed to cause
-# it — a patch release landed and the pin stayed where it was. `ignore-unfixed:
-# true` means only advisories that HAVE a fix can block, so a failure here
-# always has exactly this shape: a newer patch exists and is not pinned yet.
-FROM golang:1.26.12 AS build
+# HOW TO READ A RED CONTAINER SCAN. `ignore-unfixed: true` means only an
+# advisory that HAS a fix can block, so a failure on an otherwise unchanged
+# image always means the same thing: something is fixed upstream and is not
+# pinned here yet. The alert names the fixed version — read it rather than
+# guessing at the next patch. Trivy's findings land in code scanning, so
+#   gh api "repos/<owner>/<repo>/code-scanning/alerts?ref=refs/pull/<n>/merge"
+# is the fastest way to see Package / Installed Version / Fixed Version; the
+# job log shows the exit code and no table.
+#
+# go.mod asks for a minimum of 1.26.5, which 1.27.5 satisfies.
+FROM golang:1.27.5 AS build
 WORKDIR /src
 
 # Cache module downloads separately from source for fast rebuilds.
