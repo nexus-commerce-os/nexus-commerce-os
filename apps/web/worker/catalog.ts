@@ -567,11 +567,44 @@ function renderList(input: {
     ${pager}`;
 }
 
+/*
+ * THE LINK OUT, AND WHAT IT HAS TO SAY FOR ITSELF.
+ *
+ * This is the first place on honesttotal.com that earns money, so it is also
+ * the first place that can mislead. Three things are deliberate:
+ *
+ *   · `rel="sponsored nofollow noopener"` — `sponsored` is what Google asks
+ *     for on a paid link and is simply true here; `noopener` because the new
+ *     tab must not get a handle on this one.
+ *   · the disclosure sits WITH the links, not only in a policy page. A
+ *     reader deciding whether to click is the one who needs to know.
+ *   · only `https` is linked. The url comes from a merchant feed, and a
+ *     `javascript:` or `data:` url reaching an href would be the feed
+ *     scripting our page.
+ */
+const AFFILIATE_DISCLOSURE = `<p class="ht-meta" style="margin-top:10px">
+  <strong>How we are paid.</strong> Going to a merchant from here may earn Honest Total a
+  commission, at no extra cost to you. It does not change the price you pay, and it does not
+  change what is listed or in what order — every product on this page is here because a merchant
+  published it, not because of what it pays.</p>`;
+
+/** A safe outbound link, or plain text when there is nothing safe to link. */
+function merchantLink(offer: {
+  readonly destinationUrl: string;
+  readonly merchantName: string | null;
+  readonly merchantId: string;
+}): string {
+  const url = offer.destinationUrl.trim();
+  if (!url.toLowerCase().startsWith('https://')) return '<span class="ht-meta">no link</span>';
+  const name = escapeHtml(offer.merchantName ?? offer.merchantId);
+  return `<a href="${escapeHtml(url)}" rel="sponsored nofollow noopener" target="_blank">Visit ${name}</a>`;
+}
+
 function renderDetail(detail: ProductDetail): string {
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
-      : `<table><thead><tr><th>Merchant</th><th>Item price</th><th>Delivered total</th><th>Availability</th><th>Last seen</th></tr></thead><tbody>${detail.offers
+      : `<table><thead><tr><th>Merchant</th><th>Item price</th><th>Delivered total</th><th>Availability</th><th>Last seen</th><th>Go to</th></tr></thead><tbody>${detail.offers
           .map(
             (offer) => `<tr>
         <td>${escapeHtml(offer.merchantName ?? offer.merchantId)}</td>
@@ -579,12 +612,14 @@ function renderDetail(detail: ProductDetail): string {
         <td>${money(offer.deliveredTotal)}</td>
         <td>${escapeHtml(offer.availability)}</td>
         <td>${when(offer.lastSeenAt)}</td>
+        <td>${merchantLink(offer)}</td>
       </tr>`,
           )
           .join('')}</tbody></table>
       <p class="ht-meta" style="margin-top:10px">A delivered total appears only where the merchant
       stated shipping <em>and</em> fees. Where it does not, no total is shown — an item price is not
-      a checkout total.</p>`;
+      a checkout total.</p>
+      ${AFFILIATE_DISCLOSURE}`;
 
   const specs =
     detail.specifications.length === 0
