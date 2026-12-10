@@ -1,0 +1,9 @@
+# Build output. `go build` with no -o drops the binary beside the source, named
+# after the module — platform-hello on Linux, platform-hello.exe on Windows —
+# and a 25 MB one was committed that way, by a `git add -A` of this directory
+# after a local verification build.
+#
+# The image is built by the Dockerfile, which writes to /out inside the build
+# stage. Nothing here is ever an artifact worth keeping.
+/platform-hello
+/platform-hello.exe
