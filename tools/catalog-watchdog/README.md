@@ -18,10 +18,16 @@ indistinguishable from a quiet day.
 | `missed_cron` | no scheduled cycle for **14 h** | the schedule is 12 h apart; 2 h of grace covers cron drift and a slow provider, and still catches a dead scheduler before the next window is missed too |
 | `cycle_failed` | the newest scheduled cycle has outcome `failed` | it ran on time and still did not work |
 | `source_failing` | **3** consecutive failures on an enabled, unpaused source | the pipeline already retries; on a twice-daily schedule, three in a row is a day and a half of stale prices |
+| `catalogue_shrank` | one import removed **≥20% and ≥10** offers | the only condition that judges what the pipeline *did*. Calibrated on the eight real imports of 4–10 Dec 2026, which removed 0, 1, 2, 5, 2, 5, 3 and 1 of ~218 — ordinary churn peaks near 2.3%, so 20% cannot fire on a merchant discontinuing a few items. The **≥10** floor is what stops a ten-offer merchant alerting on every second removal |
 
 A disabled or paused source is never alerted on: disabled is configuration,
 paused is a deliberate operator action with a recorded reason, and alerting on
 either is alerting on a decision somebody already made.
+
+`catalogue_shrank` reads the newest **applied** import that actually moved
+something. A run whose content hash was unchanged records all zeroes, and in
+production the newest run is often one of those — judging on it would answer
+"did the catalogue shrink?" with the result of a run that never looked.
 
 ## De-duplication and recovery
 

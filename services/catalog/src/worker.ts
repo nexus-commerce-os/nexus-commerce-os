@@ -161,6 +161,8 @@ export {
   plan,
   runWatchdog,
   MISSED_CYCLE_AFTER_HOURS,
+  SHRINK_AT_LEAST,
+  SHRINK_SHARE,
   SOURCE_FAILING_AFTER,
   type AlertCondition,
   type AlertPlan,
