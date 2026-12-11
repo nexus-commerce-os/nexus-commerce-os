@@ -31,6 +31,7 @@
  */
 import type { D1Like } from '../../../services/catalog/dist/store/d1/d1-client.js';
 import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
+import { categoryUrl, eligibleCategories } from './catalog';
 
 export interface SitemapEnv {
   readonly CATALOG?: D1Database;
@@ -50,11 +51,24 @@ export const URLS_PER_SHARD = 5_000;
 const ORIGIN = 'https://honesttotal.com';
 
 /*
- * An hour. A sitemap is a hint, not a page: a crawler that sees it an hour
- * late loses nothing, and the publication that adds a product runs twice a
- * day. `stale-while-revalidate` keeps a burst of crawler traffic off D1.
+ * HOW STALE A SITEMAP IS ALLOWED TO BE, and why it is not a day.
+ *
+ * The first version said `s-maxage=3600, stale-while-revalidate=86400`, which
+ * means that after a product is withdrawn the edge may keep serving a sitemap
+ * that still lists it for up to TWENTY-FIVE HOURS. The page itself 404s the
+ * moment the generation moves, so a crawler following that sitemap is sent to
+ * a dead URL — not harmful, but it is the sitemap telling a crawler something
+ * the site has already stopped saying, which is the one job a sitemap has.
+ *
+ * The publication runs twice a day. An hour of fresh plus an hour of stale
+ * bounds the disagreement at two hours — short against a twelve-hour cycle —
+ * while still absorbing a crawl burst without touching D1 for every fetch.
+ *
+ * A shorter window would be worse, not better: revalidating a 218-URL sitemap
+ * on every crawler hit spends database reads to publish a document that only
+ * changes twice a day.
  */
-const CACHE = 'public, max-age=0, s-maxage=3600, stale-while-revalidate=86400';
+const CACHE = 'public, max-age=0, s-maxage=3600, stale-while-revalidate=3600';
 
 /** XML's five, on every value. Slugs are safe today; the escape is not for today. */
 function xml(value: string): string {
@@ -102,8 +116,9 @@ export async function handleSitemap(request: Request, env: SitemapEnv): Promise<
 
   const isIndex = path === '/sitemap.xml';
   const isStatic = path === '/sitemap-static.xml';
+  const isCategories = path === '/sitemap-categories.xml';
   const shard = /^\/sitemap-products-(\d+)\.xml$/.exec(path);
-  if (!isIndex && !isStatic && shard === null) return null;
+  if (!isIndex && !isStatic && !isCategories && shard === null) return null;
 
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('method not allowed', { status: 405 });
@@ -145,16 +160,51 @@ export async function handleSitemap(request: Request, env: SitemapEnv): Promise<
     /*
      * The index always names the static sitemap, and names a product shard
      * only when it has products in it. An index pointing at an empty shard
-     * is a 404 waiting to be fetched.
+     * is a 404 waiting to be fetched — and the same goes for the category
+     * sitemap, which is absent while no category is big enough to have a
+     * page of its own.
      */
     const shards = Math.ceil(total / URLS_PER_SHARD);
     const entries = [`${ORIGIN}/sitemap-static.xml`];
     for (let n = 1; n <= shards; n += 1) entries.push(`${ORIGIN}/sitemap-products-${n}.xml`);
 
+    let categories;
+    try {
+      categories = eligibleCategories(await catalogue.categories());
+    } catch (error) {
+      return unavailable((error as Error).message);
+    }
+    if (categories.length > 0) entries.push(`${ORIGIN}/sitemap-categories.xml`);
+
     return document(
       `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${entries
         .map((location) => `<sitemap><loc>${xml(location)}</loc></sitemap>`)
         .join('')}</sitemapindex>`,
+    );
+  }
+
+  if (isCategories) {
+    /*
+     * ONLY THE CATEGORIES THAT HAVE A PAGE. `eligibleCategories` is the same
+     * function the route uses to decide whether to serve one, so a category
+     * can never be advertised here and 404 when fetched.
+     *
+     * Page 2 and beyond are deliberately absent: they are reachable by
+     * rel=next from page 1 and are not landing pages. Listing every page of
+     * every category would fill the sitemap with near-identical URLs.
+     */
+    let categories;
+    try {
+      categories = eligibleCategories(await catalogue.categories());
+    } catch (error) {
+      return unavailable((error as Error).message);
+    }
+    if (categories.length === 0) return document('<!-- no category has a page yet -->', 404);
+
+    return document(
+      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${categories
+        .map((category) => `<url><loc>${xml(categoryUrl(category.slug))}</loc></url>`)
+        .join('')}</urlset>`,
     );
   }
 

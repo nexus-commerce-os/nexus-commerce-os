@@ -671,3 +671,166 @@ test('A TITLE FROM A FEED CANNOT BREAK OUT OF THE TAG IT IS PRINTED IN', async (
     JSON.parse(json);
   }
 });
+
+/* ──────────────── category pages, and the ones not worth having ──────────────── */
+
+/** `count` products, spread across `categories` categories. */
+async function categorisedD1(perCategory) {
+  const db = createSqliteD1(SCHEMA);
+  await db
+    .prepare(
+      "INSERT INTO catalog_merchant (id, name, network, relationship) VALUES ('northwind','Northwind','test','approved')",
+    )
+    .run();
+  const rows = [];
+  let n = 0;
+  for (const [path, many] of Object.entries(perCategory)) {
+    for (let i = 0; i < many; i += 1) {
+      n += 1;
+      const row = feedRow(n);
+      row.productType = path;
+      rows.push(row);
+    }
+  }
+  const imported = await importFeedArchive(zipOf(buildFeed(rows)), new D1OfferStore(db), {
+    merchantId: 'northwind',
+    sourceFeed: 'test:shopping:0000',
+    now: new Date(STAMP),
+  });
+  assert.equal(imported.applied, true, JSON.stringify(imported.run));
+  const published = await publishCatalogue(db, { now: new Date('2026-11-26T12:00:00.000Z') });
+  assert.equal(published.ran, true, JSON.stringify(published));
+  return db;
+}
+
+const CATEGORIES = { 'Home > Drinkware': 5, 'Home > Lighting': 1 };
+
+test('A CATEGORY WITH ONE PRODUCT GETS NO PAGE', async () => {
+  /*
+   * A landing page whose entire content is a link to one product page is the
+   * thin page this project refuses to generate, and it competes with the
+   * page it links to. Live, ten of twenty-two categories held one or two.
+   */
+  const env = { CATALOG: await categorisedD1(CATEGORIES), ASSETS: assets(false).binding };
+
+  const big = await handleCatalogPage(get('/products/category/home/drinkware'), env, 'n');
+  assert.equal(big.status, 200, 'five products earns a page');
+
+  const small = await handleCatalogPage(get('/products/category/home/lighting'), env, 'n');
+  assert.equal(small.status, 404, 'one product does not');
+  const body = await small.text();
+  assert.match(body.replace(/\s+/g, ' '), /at least 3 published products/, 'and the page says why');
+  assert.match(body, /<meta name="robots" content="noindex,follow">/);
+
+  // It still filters, which is the point: no page is not the same as no access.
+  const filtered = await handleCatalogApi(
+    get('/api/catalog/products?category=home%2Flighting'),
+    env,
+  );
+  assert.equal((await filtered.json()).total, 1);
+});
+
+test('a category page is unique, indexable and self-describing', async () => {
+  const env = { CATALOG: await categorisedD1(CATEGORIES), ASSETS: assets(false).binding };
+  const body = await (
+    await handleCatalogPage(get('/products/category/home/drinkware'), env, 'n')
+  ).text();
+
+  assert.match(body, /<title>Drinkware — Honest Total<\/title>/);
+  assert.match(
+    body,
+    /<link rel="canonical" href="https:\/\/honesttotal\.com\/products\/category\/home\/drinkware">/,
+  );
+  assert.doesNotMatch(body, /<meta name="robots"/, 'a real category page is indexable');
+  assert.match(body, /5 products in this category/, 'the count is the real one');
+
+  const crumbs = JSON.parse(/<script type="application\/ld\+json">(.*?)<\/script>/.exec(body)[1]);
+  assert.equal(crumbs['@type'], 'BreadcrumbList');
+  assert.equal(crumbs.itemListElement[1].name, 'Drinkware');
+});
+
+test('PAGINATION: each page is its own canonical, with prev and next', async () => {
+  /*
+   * Pointing page 2 at page 1 tells a crawler the products on page 2 exist
+   * nowhere — the opposite of what listing them is for.
+   */
+  const env = {
+    CATALOG: await categorisedD1({ 'Home > Drinkware': 30 }),
+    ASSETS: assets(false).binding,
+  };
+
+  const first = await (
+    await handleCatalogPage(get('/products/category/home/drinkware'), env, 'n')
+  ).text();
+  assert.match(first, /Page 1 of 2/);
+
+  /*
+   * AN ORDINARY LINK, not a rel hint. Google stopped treating rel=prev/next
+   * as an indexing signal in 2019, so page 2 has to be reachable by a plain
+   * anchor a crawler that ignores rel will still follow.
+   */
+  assert.match(first, /<a[^>]*href="\/products\/category\/home\/drinkware\?page=2"[^>]*>2<\/a>/);
+  assert.match(first, /rel="next"/, 'the sequence is still described');
+  assert.match(first, /aria-current="page"/, 'and the current page is marked');
+
+  const second = await (
+    await handleCatalogPage(get('/products/category/home/drinkware?page=2'), env, 'n')
+  ).text();
+  assert.match(
+    second,
+    /<link rel="canonical" href="https:\/\/honesttotal\.com\/products\/category\/home\/drinkware\?page=2">/,
+  );
+  assert.match(second, /rel="prev"/);
+
+  // A page beyond the end falls back to the first rather than showing nothing.
+  const beyond = await (
+    await handleCatalogPage(get('/products/category/home/drinkware?page=99'), env, 'n')
+  ).text();
+  assert.match(beyond, /Page 1 of 2/);
+});
+
+test('a product page links its category only when that category has a page', async () => {
+  const env = { CATALOG: await categorisedD1(CATEGORIES), ASSETS: assets(false).binding };
+  const listed = await (
+    await handleCatalogApi(get('/api/catalog/products?category=home%2Fdrinkware'), env)
+  ).json();
+  const body = await (
+    await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
+  ).text();
+
+  assert.match(body, /href="\/products\/category\/home\/drinkware"/, 'the category is a link');
+  assert.match(body, /aria-label="Breadcrumb"/);
+  assert.match(body, /More in this category/, 'and its siblings are shown');
+});
+
+test('RELATED PRODUCTS ARE THE SAME CATEGORY, NEVER THE PRODUCT ITSELF', async () => {
+  const env = {
+    CATALOG: await categorisedD1({ 'Home > Drinkware': 9 }),
+    ASSETS: assets(false).binding,
+  };
+  const listed = await (await handleCatalogApi(get('/api/catalog/products'), env)).json();
+  const slug = listed.items[0].slug;
+  const body = await (await handleCatalogPage(get(`/products/${slug}`), env, 'n')).text();
+
+  const linked = [...body.matchAll(/href="\/products\/([a-z0-9-]+)"/g)].map((m) => m[1]);
+  assert.ok(linked.length >= 6, `expected related links, got ${linked.length}`);
+  assert.ok(!linked.includes(slug), 'a product is never related to itself');
+  assert.ok(linked.length <= 6 + 1, 'one row, not a wall');
+});
+
+test('a category with no page is never advertised in the sitemap', async () => {
+  const { handleSitemap } = await import(
+    pathToFileURL(join(packageRoot, '.worker-test', 'worker', 'sitemap.js')).href
+  );
+  const env = { CATALOG: await categorisedD1(CATEGORIES), ASSETS: assets(true).binding };
+
+  const index = await (await handleSitemap(get('/sitemap.xml'), env)).text();
+  assert.match(index, /sitemap-categories\.xml/);
+
+  const categories = await handleSitemap(get('/sitemap-categories.xml'), env);
+  assert.equal(categories.status, 200);
+  const body = await categories.text();
+  assert.match(body, /\/products\/category\/home\/drinkware/);
+  assert.doesNotMatch(body, /home\/lighting/, 'the one-product category is absent');
+  assert.doesNotMatch(body, /page=/, 'and page 2 of anything is not a landing page');
+});

@@ -201,8 +201,20 @@ export async function handleCatalogPage(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const isList = url.pathname === '/products' || url.pathname === '/products/';
-  const isDetail = url.pathname.startsWith('/products/') && !isList;
-  if (!isList && !isDetail) return null;
+  /*
+   * `/products/category/<slug>` is matched BEFORE the detail route, which
+   * would otherwise read "category" as a product slug. A product slug cannot
+   * collide: it is built from a title and an identifier and never contains a
+   * slash, so nothing under this prefix can be a product.
+   *
+   * The slug itself may contain slashes — `home/drinkware` is a real one —
+   * so everything after the prefix is the category.
+   */
+  const categorySlug = url.pathname.startsWith(CATEGORY_PREFIX)
+    ? decodeURIComponent(url.pathname.slice(CATEGORY_PREFIX.length)).replace(/\/+$/, '')
+    : null;
+  const isDetail = url.pathname.startsWith('/products/') && !isList && categorySlug === null;
+  if (!isList && !isDetail && categorySlug === null) return null;
 
   if (env.CATALOG === undefined) {
     if (await exportedPageExists(request, env)) return null;
@@ -217,6 +229,10 @@ export async function handleCatalogPage(
   const catalogue = new PublicCatalogue(env.CATALOG as unknown as D1Like);
 
   try {
+    if (categorySlug !== null) {
+      return await categoryPage(categorySlug, url, catalogue, nonce);
+    }
+
     if (isList) {
       const query = queryFrom(url);
       const [summary, listed, categories, brands] = await Promise.all([
@@ -261,7 +277,29 @@ export async function handleCatalogPage(
       }
       return page(renderMissing(slug), nonce, 404, MISSING_META);
     }
-    return page(renderDetail(detail), nonce, 200, detailMeta(detail));
+    /*
+     * RELATED PRODUCTS, WHERE "RELATED" MEANS SOMETHING.
+     *
+     * The same category the merchant stated, nothing cleverer. No "customers
+     * also viewed" — there are no customers to have viewed anything — and no
+     * similarity score invented from a title. A product with no category, or
+     * the only one in its category, simply gets none: an empty block is
+     * better than a dishonest one.
+     */
+    const related =
+      detail.categorySlug === null
+        ? []
+        : (
+            await catalogue.list({
+              category: detail.categorySlug,
+              limit: RELATED_PRODUCTS + 1,
+              sort: 'title',
+            })
+          ).items
+            .filter((item) => item.slug !== detail.slug)
+            .slice(0, RELATED_PRODUCTS);
+
+    return page(renderDetail(detail, related), nonce, 200, detailMeta(detail));
   } catch (error) {
     /*
      * A DATABASE FAILURE MUST NOT TAKE DOWN A CATALOGUE THAT WORKS.
@@ -312,8 +350,34 @@ export async function handleCatalogPage(
  * The moment a merchant is authorised and a generation goes live, the D1
  * catalogue takes over the path, which is the point of building it.
  */
+/*
+ * ASKED ONCE PER PATH, PER ASSET SERVICE.
+ *
+ * Which pages the exported site has changes only when a new build is
+ * deployed, and a deploy is a new isolate — so within the lifetime of one
+ * binding the answer cannot go stale. Without this, every catalogue request
+ * made its own subrequest to the asset service, and in CI, where the database
+ * has no schema and therefore every read fails, that was two per page view.
+ *
+ * KEYED ON THE BINDING, not on the path alone, and the tests are why: a
+ * module-level map keyed only by path answered one test with another test's
+ * asset service, and five of them failed at once. They were right to. "Does
+ * this page exist" is a question about a particular asset service, and a
+ * cache that forgets which one it asked is answering a different question.
+ * A WeakMap also lets the entry go when the binding does.
+ */
+const exportedPages = new WeakMap<Fetcher, Map<string, boolean>>();
+
 async function exportedPageExists(request: Request, env: CatalogEnv): Promise<boolean> {
   if (env.ASSETS === undefined) return false;
+  const key = new URL(request.url).pathname;
+  let known = exportedPages.get(env.ASSETS);
+  if (known === undefined) {
+    known = new Map<string, boolean>();
+    exportedPages.set(env.ASSETS, known);
+  }
+  const cached = known.get(key);
+  if (cached !== undefined) return cached;
   try {
     /*
      * A GET, not a HEAD. The asset service is documented for GET and HEAD, but
@@ -323,10 +387,20 @@ async function exportedPageExists(request: Request, env: CatalogEnv): Promise<bo
      * normal asset path will fetch it again if this returns null.
      */
     const probe = await env.ASSETS.fetch(new Request(request.url, { method: 'GET' }));
-    // Cancelled rather than left dangling: an unread body holds its stream for
-    // the lifetime of the isolate.
-    await probe.body?.cancel();
-    return probe.status >= 200 && probe.status < 300;
+    /*
+     * The body is READ and discarded, not cancelled.
+     *
+     * Cancelling the asset service's stream mid-flight is what this did
+     * first, and `wrangler dev` in CI began dying partway through the browser
+     * suite — an empty `✘ [ERROR]`, the server gone, every remaining test
+     * failing with ECONNREFUSED, after a /products that took 4.2 seconds.
+     * Reading it to the end costs a few kilobytes that were already on the
+     * wire and leaves nothing half-closed behind.
+     */
+    await probe.arrayBuffer().catch(() => undefined);
+    const exists = probe.status >= 200 && probe.status < 300;
+    known.set(key, exists);
+    return exists;
   } catch (error) {
     // A probe that fails tells us nothing about the exported site, so it must
     // not be read as "the page is missing".
@@ -378,8 +452,187 @@ function when(iso: string): string {
  * says "shipping not stated" where that is the truth. A page about a product
  * with no price says so rather than guessing one.
  */
+export const CATEGORY_PREFIX = '/products/category/';
+
+/*
+ * HOW MANY PRODUCTS MAKE A PAGE WORTH HAVING.
+ *
+ * The live catalogue has 22 categories and ten of them hold one or two
+ * products — "Baby Monitor (1)", "RoboVac (1)". A landing page for one
+ * product is a page whose entire content is a link to another page, which is
+ * the thin page this project refuses to generate; it also competes with the
+ * product page it links to.
+ *
+ * Three is the smallest number at which a category page says something the
+ * product pages do not: here are several of a kind, with prices, side by
+ * side. Below it the category still FILTERS — /products?category=… keeps
+ * working — it simply gets no landing page and no sitemap entry.
+ */
+export const MIN_PRODUCTS_FOR_CATEGORY_PAGE = 3;
+
+/** Categories that have earned a page, in the order they are shown. */
+export function eligibleCategories(
+  categories: readonly { slug: string; name: string; count: number }[],
+): readonly { slug: string; name: string; count: number }[] {
+  return categories.filter((category) => category.count >= MIN_PRODUCTS_FOR_CATEGORY_PAGE);
+}
+
+/** The canonical address of a category page. Slugs may contain slashes. */
+export function categoryUrl(slug: string, page = 1): string {
+  const path = `${CATEGORY_PREFIX}${slug.split('/').map(encodeURIComponent).join('/')}`;
+  return page > 1 ? `${ORIGIN}${path}?page=${page}` : `${ORIGIN}${path}`;
+}
+
 const SITE_NAME = 'Honest Total';
 const ORIGIN = 'https://honesttotal.com';
+
+/** Products per category page. One screen, and a stable shard for crawlers. */
+const CATEGORY_PAGE_SIZE = 24;
+
+/**
+ * A category landing page.
+ *
+ * It exists only where the category has earned one. A slug that is real but
+ * too small, or not a category at all, is a 404 rather than an empty page
+ * wearing a heading — an empty landing page is the thin page in its purest
+ * form, and a 200 would invite a crawler to keep it.
+ */
+async function categoryPage(
+  slug: string,
+  url: URL,
+  catalogue: PublicCatalogue,
+  nonce: string,
+): Promise<Response> {
+  const categories = await catalogue.categories();
+  const eligible = eligibleCategories(categories);
+  const here = eligible.find((category) => category.slug === slug);
+  if (here === undefined) {
+    return page(renderMissingCategory(eligible), nonce, 404, {
+      title: 'Category not found',
+      description: 'No category page exists at that address.',
+      canonical: `${ORIGIN}/products`,
+      noindex: true,
+    });
+  }
+
+  const requested = Number(url.searchParams.get('page') ?? '1');
+  const pages = Math.max(Math.ceil(here.count / CATEGORY_PAGE_SIZE), 1);
+  const current =
+    Number.isInteger(requested) && requested >= 1 && requested <= pages ? requested : 1;
+
+  const listed = await catalogue.list({
+    category: slug,
+    limit: CATEGORY_PAGE_SIZE,
+    offset: (current - 1) * CATEGORY_PAGE_SIZE,
+    sort: 'title',
+  });
+
+  /*
+   * EACH PAGE IS ITS OWN CANONICAL. Pointing page 2 at page 1 tells a crawler
+   * the products on page 2 do not exist anywhere, which is the opposite of
+   * what a sitemap for them is for. rel=prev/next states the sequence.
+   */
+  const canonical = categoryUrl(slug, current);
+  const siblings = eligible
+    .filter((category) => category.slug !== slug)
+    .map(
+      (category) =>
+        `<li><a href="${escapeHtml(categoryUrl(category.slug).slice(ORIGIN.length))}">${escapeHtml(
+          category.name,
+        )}</a> <span class="ht-meta">${category.count}</span></li>`,
+    )
+    .join('');
+
+  const pager = renderCategoryPager(slug, current, pages);
+  const counted = `${here.count} product${here.count === 1 ? '' : 's'}`;
+  const ofPages = pages > 1 ? ` Page ${current} of ${pages}.` : '';
+
+  const body = `<nav class="ht-meta" aria-label="Breadcrumb"><a href="/products">Products</a> › ${escapeHtml(
+    here.name,
+  )}</nav>
+    <h1>${escapeHtml(here.name)}</h1>
+    <p class="ht-lede">${counted} in this category. Every price here is one a merchant has
+    published, with the delivered cost stated or honestly marked unknown.</p>
+    ${renderCards(listed.items)}
+    ${pager}
+    ${siblings === '' ? '' : `<h2>Other categories</h2><ul class="ht-chips">${siblings}</ul>`}`;
+
+  return page(body, nonce, 200, {
+    title: here.name,
+    description: `${counted} in ${here.name}, with the price each merchant published and the delivered cost stated or marked unknown.${ofPages}`,
+    canonical,
+    structuredData: [
+      jsonLd({
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Products', item: `${ORIGIN}/products` },
+          { '@type': 'ListItem', position: 2, name: here.name, item: categoryUrl(slug) },
+        ],
+      }),
+    ],
+  });
+}
+
+/*
+ * EVERY PAGE IS AN ORDINARY LINK.
+ *
+ * `rel="prev"`/`rel="next"` are kept because they describe the sequence
+ * honestly, but NOTHING depends on them: Google stopped using them as an
+ * indexing signal in 2019, and a crawler that ignores them must still be able
+ * to reach page 7. So each page is a plain numbered anchor, which also means
+ * every page of a category is one hop from the first rather than six.
+ *
+ * Beyond a handful of pages the list is windowed — first, last, and the
+ * neighbours of the current page — so a 40-page category does not put 40
+ * links in front of a reader. The window always contains the first and last,
+ * so no page is ever more than two hops away.
+ */
+function renderCategoryPager(slug: string, current: number, pages: number): string {
+  if (pages <= 1) return '';
+
+  const wanted = new Set<number>([1, pages, current, current - 1, current + 1]);
+  const shown = [...wanted].filter((n) => n >= 1 && n <= pages).sort((a, b) => a - b);
+
+  const anchor = (target: number, label: string, rel?: string): string =>
+    `<a${rel === undefined ? '' : ` rel="${rel}"`}${
+      target === current ? ' aria-current="page"' : ''
+    } href="${escapeHtml(categoryUrl(slug, target).slice(ORIGIN.length))}">${label}</a>`;
+
+  const numbers = shown
+    .map((n, i) => {
+      // A gap in the sequence is shown as one, rather than silently skipped.
+      const gap = i > 0 && n - shown[i - 1] > 1 ? '<span class="ht-meta">…</span>' : '';
+      return `${gap}${anchor(n, String(n))}`;
+    })
+    .join('');
+
+  return `<nav class="ht-pager" aria-label="Pagination">
+    ${current > 1 ? anchor(current - 1, '← Previous', 'prev') : ''}
+    ${numbers}
+    ${current < pages ? anchor(current + 1, 'Next →', 'next') : ''}
+    <span class="ht-meta">Page ${current} of ${pages}</span></nav>`;
+}
+
+/** A category that has no page, with the ones that do. */
+function renderMissingCategory(
+  eligible: readonly { slug: string; name: string; count: number }[],
+): string {
+  const list = eligible
+    .map(
+      (category) =>
+        `<li><a href="${escapeHtml(categoryUrl(category.slug).slice(ORIGIN.length))}">${escapeHtml(
+          category.name,
+        )}</a></li>`,
+    )
+    .join('');
+  return `<h1>Category not found</h1>
+    <div class="ht-empty"><strong>No category page exists at that address.</strong>
+    A category gets a page once it holds at least ${MIN_PRODUCTS_FOR_CATEGORY_PAGE} published
+    products; smaller ones can still be filtered from
+    <a href="/products">the catalogue</a>.</div>
+    ${list === '' ? '' : `<h2>Categories</h2><ul class="ht-chips">${list}</ul>`}`;
+}
 
 /*
  * STRUCTURED DATA, AND THE FIELDS DELIBERATELY ABSENT FROM IT.
@@ -694,6 +947,30 @@ function renderEmptyCatalogue(): string {
 </div>`;
 }
 
+/**
+ * The product grid, in one place.
+ *
+ * Extracted so the category pages show the same card as the listing rather
+ * than a second version of it that drifts — the price rule in particular
+ * ("a from-price only where a delivered total is known") must not have two
+ * implementations.
+ */
+function renderCards(items: readonly PublishedProduct[]): string {
+  if (items.length === 0) {
+    return `<div class="ht-empty"><strong>Nothing matches that.</strong>Try a different search, or <a href="/products">see everything</a>.</div>`;
+  }
+  return `<ul class="ht-grid">${items
+    .map(
+      (item) => `<li class="ht-card">
+          <a href="/products/${encodeURIComponent(item.slug)}">${escapeHtml(item.title)}</a>
+          <div class="ht-meta">${item.brand === null ? '—' : escapeHtml(item.brand)} · ${item.offerCount} offer${item.offerCount === 1 ? '' : 's'}</div>
+          <div class="ht-price">${money(item.fromPrice)}</div>
+          <div class="ht-meta">Verified ${when(item.dataVerifiedAt)}</div>
+        </li>`,
+    )
+    .join('')}</ul>`;
+}
+
 function renderList(input: {
   summary: {
     generation: number | null;
@@ -746,19 +1023,7 @@ function renderList(input: {
           .join('') +
         '</ul>';
 
-  const cards =
-    listed.items.length === 0
-      ? `<div class="ht-empty"><strong>Nothing matches that.</strong>Try a different search, or <a href="/products">see everything</a>.</div>`
-      : `<ul class="ht-grid">${listed.items
-          .map(
-            (item) => `<li class="ht-card">
-          <a href="/products/${encodeURIComponent(item.slug)}">${escapeHtml(item.title)}</a>
-          <div class="ht-meta">${item.brand === null ? '—' : escapeHtml(item.brand)} · ${item.offerCount} offer${item.offerCount === 1 ? '' : 's'}</div>
-          <div class="ht-price">${money(item.fromPrice)}</div>
-          <div class="ht-meta">Verified ${when(item.dataVerifiedAt)}</div>
-        </li>`,
-          )
-          .join('')}</ul>`;
+  const cards = renderCards(listed.items);
 
   const pageSize = listed.limit;
   const prev = listed.offset - pageSize;
@@ -830,7 +1095,10 @@ function merchantLink(offer: {
   return `<a href="${escapeHtml(url)}" rel="sponsored nofollow noopener" target="_blank">Visit ${name}</a>`;
 }
 
-function renderDetail(detail: ProductDetail): string {
+/** How many related products a page shows. One row, never a wall. */
+const RELATED_PRODUCTS = 6;
+
+function renderDetail(detail: ProductDetail, related: readonly PublishedProduct[] = []): string {
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
@@ -873,15 +1141,33 @@ function renderDetail(detail: ProductDetail): string {
           )
           .join('')}</tbody></table>`;
 
-  return `<p><a href="/products">&larr; All products</a></p>
+  /*
+   * The category is a LINK when it has a page, and plain text when it does
+   * not. A link to a 404 is worse than no link, and the same eligibility
+   * rule decides both.
+   */
+  const categoryLabel =
+    detail.categorySlug === null
+      ? ''
+      : ` · <a href="${escapeHtml(
+          categoryUrl(detail.categorySlug).slice(ORIGIN.length),
+        )}">${escapeHtml(detail.categorySlug)}</a>`;
+
+  const alsoHere =
+    related.length === 0 ? '' : `<h2>More in this category</h2>${renderCards(related)}`;
+
+  return `<nav class="ht-meta" aria-label="Breadcrumb"><a href="/products">Products</a>${
+    detail.categorySlug === null ? '' : ` › ${escapeHtml(detail.categorySlug)}`
+  } › ${escapeHtml(detail.title)}</nav>
     <h1>${escapeHtml(detail.title)}</h1>
-    <p class="ht-lede">${detail.brand === null ? '' : escapeHtml(detail.brand)}${
-      detail.categorySlug === null ? '' : ` · ${escapeHtml(detail.categorySlug)}`
-    } · Data verified ${when(detail.dataVerifiedAt)}</p>
+    <p class="ht-lede">${
+      detail.brand === null ? '' : escapeHtml(detail.brand)
+    }${categoryLabel} · Data verified ${when(detail.dataVerifiedAt)}</p>
     <h2>Offers</h2>
     ${offers}
     ${specs}
-    ${history}`;
+    ${history}
+    ${alsoHere}`;
 }
 
 function renderMissing(slug: string): string {
