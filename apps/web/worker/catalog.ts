@@ -800,8 +800,17 @@ function detailMeta(detail: ProductDetail): PageMeta {
     ],
   };
 
+  /*
+   * The brand is appended only when the title does not already say it.
+   * "Anker soundcore Space 2 Pro" followed by "— Soundcore" spends characters
+   * to repeat itself, and those characters are what tells one variant from
+   * another.
+   */
+  const names =
+    detail.brand !== null && detail.title.toLowerCase().includes(detail.brand.toLowerCase());
+
   return {
-    title: detail.brand === null ? detail.title : `${detail.title} — ${detail.brand}`,
+    title: detail.brand === null || names ? detail.title : `${detail.title} — ${detail.brand}`,
     description: priceSentence,
     canonical,
     structuredData: [jsonLd(product), jsonLd(breadcrumb)],
@@ -829,9 +838,51 @@ function clamp(value: string, max: number): string {
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
+/*
+ * A TITLE IS SHORTENED FROM THE MIDDLE, NOT THE END.
+ *
+ * Measured on the live site after per-page titles shipped: the first three
+ * products returned ONE distinct title between them. They are colour variants
+ * — "AeroFit 2 Pro | 2-in-1 Earbuds that Switch Between Open-Ear and ANC
+ * Modes Gloss Blue", and the same again in Gloss White and Matte Black — and
+ * the only thing telling them apart sits at the very end, exactly where
+ * trimming to 70 characters cut. The duplicate-title problem that per-page
+ * titles were meant to fix had simply moved to the variant families, which
+ * are a large part of a catalogue like this one.
+ *
+ * So the head and the TAIL are both kept, with the elision in between. The
+ * tail is sized to hold the kind of thing that distinguishes a variant — a
+ * colour, a capacity, a size — and both ends are cut at word boundaries so
+ * the result reads as words rather than fragments.
+ */
+function clampTitle(value: string, max: number): string {
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (text.length <= max) return text;
+
+  /* Enough for "Gloss Blue", "Matte Black", "1TB Space Grey". */
+  const tailBudget = 24;
+  const tailStart = text.length - tailBudget;
+  const tailBreak = text.indexOf(' ', tailStart);
+  const tail = (tailBreak === -1 ? text.slice(tailStart) : text.slice(tailBreak)).trim();
+
+  const headBudget = max - tail.length - 2; // the ellipsis and two spaces
+  if (headBudget < 12) return clamp(text, max);
+
+  const head = text.slice(0, headBudget);
+  const headBreak = head.lastIndexOf(' ');
+  return `${(headBreak > headBudget * 0.5 ? head.slice(0, headBreak) : head).trimEnd()} … ${tail}`;
+}
+
 function page(body: string, nonce: string, status: number, meta: PageMeta): Response {
   void nonce;
-  const title = clamp(`${meta.title} — ${SITE_NAME}`, 70);
+  /*
+   * The site name is attached AFTER the trim, never trimmed with it. Trimming
+   * the joined string preserved the wrong tail — " — Honest Total", which
+   * every page already shares — and the colour that tells one variant from
+   * another was still the part that got cut.
+   */
+  const suffix = ` — ${SITE_NAME}`;
+  const title = `${clampTitle(meta.title, 70 - suffix.length)}${suffix}`;
   const description = clamp(meta.description, 160);
   const structured = (meta.structuredData ?? [])
     .map((json) => `<script type="application/ld+json">${json}</script>`)
