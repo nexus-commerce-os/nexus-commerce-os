@@ -148,3 +148,23 @@ export {
 } from './retrieval/cj-relationship';
 
 export { cleanSecret } from './retrieval/feed-source';
+
+/*
+ * The watchdog, for the Worker that asks whether the pipeline is still
+ * running — a question the pipeline's own records cannot answer, because a
+ * cycle that never happened writes nothing.
+ */
+export {
+  assess,
+  boundEnvironment,
+  observe,
+  plan,
+  runWatchdog,
+  MISSED_CYCLE_AFTER_HOURS,
+  SOURCE_FAILING_AFTER,
+  type AlertCondition,
+  type AlertPlan,
+  type PipelineObservation,
+  type StoredAlert,
+  type WatchdogResult,
+} from './automation/watchdog';

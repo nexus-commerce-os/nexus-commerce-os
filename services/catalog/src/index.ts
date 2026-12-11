@@ -346,6 +346,25 @@ export {
   PROCESSOR_VERSION,
   type FingerprintedConfig,
 } from './automation/config-fingerprint';
+
+/*
+ * The watchdog: whether the pipeline is still running at all, asked from
+ * outside it, because a cycle that never happened writes no record.
+ */
+export {
+  assess,
+  observe,
+  plan,
+  runWatchdog,
+  MISSED_CYCLE_AFTER_HOURS,
+  SOURCE_FAILING_AFTER,
+  type AlertCondition,
+  type AlertPlan,
+  type PipelineObservation,
+  type StoredAlert,
+  type WatchdogResult,
+  boundEnvironment,
+} from './automation/watchdog';
 export {
   CycleMeter,
   FREE_TIER,

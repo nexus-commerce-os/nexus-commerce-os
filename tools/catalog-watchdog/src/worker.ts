@@ -1,0 +1,111 @@
+/*
+ * THE WATCHDOG. ASKS WHETHER THE PIPELINE IS STILL RUNNING, FROM OUTSIDE IT.
+ *
+ * `catalog_sync_cycle` records what every cycle did, which answers "did it
+ * run, and what did it do?" for anyone who looks. Nobody looks at 02:17.
+ *
+ * And no record the runner writes can answer the failure that matters most: A
+ * CYCLE THAT NEVER HAPPENED. A scheduler that stops firing writes nothing,
+ * and a missing row is indistinguishable from a quiet day — the record of a
+ * Worker that died three weeks ago looks exactly like one that ran and found
+ * nothing to do. Every check the pipeline had was a check on work it did.
+ *
+ * WHAT "INDEPENDENT" HONESTLY MEANS. A separate Worker, a separate cron, a
+ * separate deploy: this does not depend on the runner's code, its schedule or
+ * its success. It DOES share the database, so it cannot detect "D1 is
+ * unreachable" — D1 would be unreachable to the watchdog too. That limit is
+ * real and stated rather than papered over. What it can detect is the gap
+ * that was previously invisible.
+ *
+ * NO `fetch` HANDLER, like the runner: a Worker without one has no HTTP
+ * surface, so there is no unauthenticated endpoint here exposing which parts
+ * of the pipeline are currently broken — which is exactly the thing an
+ * attacker would most like to read.
+ *
+ * WHERE THE ALERTS GO. Into `catalog_alert`, which persists them, and into
+ * this Worker's own log. No delivery channel is wired up because adding one
+ * would mean either a paid service or a destination only the founder can
+ * supply; neither is something to invent. The detection, the de-duplication
+ * and the recovery are all here and all tested, so configuring a destination
+ * later is a secret and not a rewrite.
+ */
+import type { D1Like } from '../../../services/catalog/dist/worker.js';
+import { boundEnvironment, runWatchdog } from '../../../services/catalog/dist/worker.js';
+
+interface Env {
+  readonly CATALOG: D1Database;
+}
+
+const REQUIRED_ENVIRONMENT = 'production';
+
+/** One structured line per check: what it found, never anything secret. */
+function log(line: Record<string, unknown>): void {
+  console.log(JSON.stringify(line));
+}
+
+export default {
+  async scheduled(event: ScheduledController, env: Env): Promise<void> {
+    const at = new Date(event.scheduledTime).toISOString();
+    const db = env.CATALOG as unknown as D1Like;
+
+    /*
+     * The same environment check the runner makes, for the same reason: this
+     * Worker's name says production, and a copy-pasted staging database id
+     * would have it watching a pipeline nobody is relying on while the real
+     * one fails unobserved.
+     */
+    let environment: string | null;
+    try {
+      environment = await boundEnvironment(db);
+    } catch (error) {
+      log({
+        at,
+        cron: event.cron,
+        outcome: 'refused',
+        detail: `cannot read the environment: ${(error as Error).message}`,
+      });
+      return;
+    }
+
+    if (environment !== REQUIRED_ENVIRONMENT) {
+      log({
+        at,
+        cron: event.cron,
+        outcome: 'refused',
+        detail: `the bound database says environment=${String(environment)}`,
+      });
+      return;
+    }
+
+    try {
+      const result = await runWatchdog(db, new Date(event.scheduledTime));
+      log({
+        at,
+        cron: event.cron,
+        outcome: 'checked',
+        raised: result.raised.map((condition) => condition.key),
+        refreshed: result.refreshed,
+        resolved: result.resolved,
+        open: result.open,
+        /*
+         * The details of what was raised go in the log as well as the table.
+         * A watchdog whose findings are only in a database nobody can reach
+         * yet has found nothing, as far as anyone is concerned.
+         */
+        detail: result.raised.map((condition) => condition.detail),
+      });
+    } catch (error) {
+      /*
+       * A watchdog that fails silently is worse than none, because the
+       * absence of alerts then means nothing at all.
+       */
+      log({
+        at,
+        cron: event.cron,
+        outcome: 'failed',
+        detail: (error as Error).message,
+      });
+      throw error;
+    }
+  },
+};

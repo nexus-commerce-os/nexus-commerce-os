@@ -1,0 +1,65 @@
+# THE WATCHDOG.
+#
+# WHY IT EXISTS. `catalog_sync_cycle` records what every cycle did, which
+# answers "did it run, and what did it do?" for anyone who looks. Nobody looks
+# at 02:17. And no record the runner writes can answer the failure that
+# matters most: A CYCLE THAT NEVER HAPPENED. A scheduler that stops firing
+# writes nothing, and a missing row is indistinguishable from a quiet day —
+# the record of a Worker that died three weeks ago looks exactly like one that
+# ran and found nothing to do.
+#
+# WHY A SECOND WORKER RATHER THAN A SECOND CRON ON THE RUNNER. A check that
+# runs inside the thing it is checking cannot report that thing not running.
+# Separate Worker, separate cron, separate deploy.
+#
+# WHAT IT STILL CANNOT SEE, stated rather than implied away: it shares the
+# database, so it cannot detect "D1 is unreachable" — D1 would be unreachable
+# to the watchdog too. What it can detect is the gap that was invisible.
+name = "honesttotal-catalog-watchdog"
+main = "src/worker.ts"
+
+# NO HTTP SURFACE. Like the runner, and here for a sharper reason: an
+# unauthenticated endpoint on this Worker would publish a live list of which
+# parts of the pipeline are currently broken, which is the thing an attacker
+# would most like to read.
+workers_dev = false
+
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# The catalogue is imported from `services/catalog/dist`, which is gitignored,
+# so a clean checkout has to compile it before wrangler can bundle this.
+[build]
+command = "node ../../node_modules/typescript/bin/tsc -p ../../services/catalog/tsconfig.json"
+
+# The SAME production database the runner writes to. `src/worker.ts` refuses
+# to check anything unless the bound database identifies itself as production,
+# so a copy-pasted staging id fails loudly instead of quietly watching a
+# pipeline nobody relies on while the real one fails unobserved.
+[[d1_databases]]
+binding = "CATALOG"
+database_name = "honesttotal-catalog-prod"
+database_id = "26b88f39-a560-4e31-97be-db48faee97cb"
+
+[observability]
+enabled = true
+
+# HOURLY, AT :41.
+#
+# Not twice a day: a watchdog that checks as often as the thing it watches
+# would learn about a missed 02:17 window at 14:17, which is twelve hours of
+# stale prices nobody knew about. Hourly bounds that at an hour.
+#
+# The :41 is deliberate. The runner fires at :17, and a watchdog that runs in
+# the same minute as the cycle it is judging will sometimes read the database
+# halfway through a cycle's own writes. Twenty-four minutes later, a cycle
+# that is going to finish has finished.
+#
+# DO NOT EDIT THIS LINE TO RUN A CHECK NOW — the runner's config carries the
+# same warning for the same reason, and that one was learned the hard way.
+# Use the flag, which touches no file:
+#
+#     npx wrangler deploy --triggers "* * * * *"    # temporary
+#     npx wrangler deploy                           # back to the line below
+[triggers]
+crons = ["41 * * * *"]
