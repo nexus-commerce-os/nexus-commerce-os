@@ -71,3 +71,45 @@ cd tools/catalog-watchdog && npx wrangler deploy
 
 It refuses to check anything unless the bound database says
 `environment = 'production'`.
+
+## Is the watchdog itself alive?
+
+A healthy run writes no alert, so an empty `catalog_alert` means either
+"checked, all well" or "this Worker has not run since November" — and those
+are not the same thing. That is the exact ambiguity this Worker exists to
+remove, turned on itself. So every run stamps one row:
+
+```sh
+npx wrangler d1 execute honesttotal-catalog-prod --remote \
+  --config tools/catalog-watchdog/wrangler.toml \
+  --command "SELECT last_checked_at, conditions_open, outcome FROM catalog_watchdog_run"
+```
+
+The cron is hourly, so a `last_checked_at` **more than about two hours old
+means the watchdog is dead** and the silence from it means nothing at all.
+`conditions_open` is what it found, so one read answers both questions.
+
+`outcome = 'refused'` means it ran and declined the database it was bound to,
+which is correct behaviour and not death — see the environment check in
+`src/worker.ts`.
+
+**The honest limit:** this makes the question answerable in one query instead
+of unanswerable. It does not page anybody. Nothing reads this row
+automatically, because every destination that could be read from it is either
+a paid service or a value only the founder can supply (checklist item 4).
+
+## Before you deploy this Worker
+
+```sh
+# 1. is the database the one the code expects?
+node ../scripts/check-schema-drift.mjs tools/catalog-watchdog/wrangler.toml \
+  honesttotal-catalog-prod --cwd apps/web
+
+# 2. does the handler actually RUN? (INC-0001: esbuild makes a missing named
+#    export `undefined`, so a Worker can typecheck, deploy, and then throw)
+npx wrangler deploy --dry-run --outdir /tmp/watchdog-bundle
+node ../scripts/smoke-scheduled-worker.mjs /tmp/watchdog-bundle/worker.js
+```
+
+**Anything this Worker imports must be exported from
+`services/catalog/src/worker.ts`, not only from `src/index.ts`.**

@@ -346,6 +346,39 @@ export async function observe(db: Db): Promise<PipelineObservation> {
   };
 }
 
+/*
+ * THE WATCHDOG'S OWN PULSE.
+ *
+ * When the pipeline is healthy this Worker writes no alert, so an empty
+ * `catalog_alert` means either "checked, all well" or "this Worker has not
+ * run since November" — AND THOSE ARE NOT THE SAME THING. That is precisely
+ * the failure the watchdog exists to catch, turned on itself.
+ *
+ * Measured on 11 Dec 2026: the alert table was legitimately empty and there
+ * was no way to tell from the data whether the 16:41 check had happened.
+ *
+ * Recorded AFTER the alert writes, deliberately. A heartbeat stamped before
+ * the work would report a living watchdog whose writes were failing.
+ */
+export async function recordHeartbeat(
+  db: Db,
+  now: Date,
+  open: number,
+  outcome: 'checked' | 'refused',
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO catalog_watchdog_run (id, last_checked_at, conditions_open, outcome)
+       VALUES (1, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         last_checked_at = excluded.last_checked_at,
+         conditions_open = excluded.conditions_open,
+         outcome = excluded.outcome`,
+    )
+    .bind(now.toISOString(), open, outcome)
+    .run();
+}
+
 export interface WatchdogResult {
   readonly raised: readonly AlertCondition[];
   readonly refreshed: number;
@@ -430,11 +463,20 @@ export async function runWatchdog(db: Db, now: Date): Promise<WatchdogResult> {
     .prepare('SELECT COUNT(*) AS n FROM catalog_alert WHERE resolved_at IS NULL')
     .first<{ n: number }>();
 
+  const open = Number(openRow?.n ?? 0);
+
+  /*
+   * Last, after every alert write above has succeeded. If one of them threw,
+   * this line is never reached and the heartbeat goes stale — which is the
+   * signal, not a loss.
+   */
+  await recordHeartbeat(db, now, open, 'checked');
+
   return {
     raised: decided.raise,
     refreshed: decided.refresh.length,
     resolved: decided.resolve,
-    open: Number(openRow?.n ?? 0),
+    open,
   };
 }
 

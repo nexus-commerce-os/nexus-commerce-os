@@ -355,6 +355,7 @@ export {
   assess,
   observe,
   plan,
+  recordHeartbeat,
   runWatchdog,
   MISSED_CYCLE_AFTER_HOURS,
   SHRINK_AT_LEAST,
