@@ -317,8 +317,15 @@ export async function observe(db: Db): Promise<PipelineObservation> {
   /*
    * The denominator is what was active BEFORE the import, reconstructed from
    * the run's own counters: everything it touched and kept, plus what it took
-   * away. `rows_total` would be the obvious column and it is NULL on every
-   * row in production, so it cannot be used.
+   * away.
+   *
+   * NOT `rows_total`, even though that column now gets written. It is NULL on
+   * every run recorded before the store was fixed, so a watchdog that
+   * preferred it would read NULL as zero and conclude "nothing was active, so
+   * nothing can have shrunk" — silence that looks exactly like health. And it
+   * is the wrong number anyway: rows_total is how many rows the PROVIDER
+   * sent, while the question here is how much of OUR catalogue went away.
+   * Those differ by the quarantined rows and by anything the feed added.
    */
   const removed = Number(imported?.offers_removed ?? 0);
   const before =
