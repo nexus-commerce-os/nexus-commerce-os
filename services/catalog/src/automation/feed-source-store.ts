@@ -22,6 +22,7 @@ import type { FeedValidators } from '../retrieval/retrieve';
 import type { SourceState, SourceStateStore } from '../retrieval/scheduler';
 import type { D1Like, D1PreparedStatement } from '../store/d1/d1-client';
 import { fromInt, toInt } from '../store/d1/d1-client';
+import { configFingerprint, type FingerprintedConfig } from './config-fingerprint.js';
 
 export interface FeedSourceRow extends FeedSource {
   /** Operator pause, separate from `enabled`. */
@@ -87,6 +88,18 @@ function toAuth(kind: string | null, detail: string | null): FeedSource['auth'] 
   }
 }
 
+/** Reads the fingerprinted fields off a feed-source row, whatever else it holds. */
+function fingerprintedConfig(row: Record<string, unknown>): FingerprintedConfig {
+  return {
+    transport: String(row.transport ?? ''),
+    url: String(row.url ?? ''),
+    format: String(row.format ?? ''),
+    authKind: text(row.auth_kind),
+    authDetail: text(row.auth_detail),
+    credentialRef: text(row.credential_ref),
+  };
+}
+
 export class D1FeedSourceStore implements SourceStateStore {
   constructor(private readonly db: D1Like) {}
 
@@ -140,7 +153,8 @@ export class D1FeedSourceStore implements SourceStateStore {
   async get(sourceId: string): Promise<SourceState | undefined> {
     const row = await this.db
       .prepare(
-        `SELECT last_success_at, etag, last_modified, payload_sha256
+        `SELECT last_success_at, etag, last_modified, payload_sha256, config_fingerprint,
+                transport, url, format, auth_kind, auth_detail, credential_ref
            FROM catalog_feed_source WHERE id = ?`,
       )
       .bind(sourceId)
@@ -148,15 +162,54 @@ export class D1FeedSourceStore implements SourceStateStore {
     if (!row) return undefined;
 
     const lastSuccess = text(row.last_success_at);
-    const validators: FeedValidators = {
-      ...(text(row.etag) === null ? {} : { etag: String(row.etag) }),
-      ...(text(row.last_modified) === null ? {} : { lastModified: String(row.last_modified) }),
-      ...(text(row.payload_sha256) === null ? {} : { sha256: String(row.payload_sha256) }),
-    };
+
+    /*
+     * THE VALIDATORS ARE WITHHELD WHEN THE CONFIGURATION HAS MOVED.
+     *
+     * ETag, Last-Modified and the payload digest all describe the REMOTE
+     * DOCUMENT. None of them moves when we change how we read it, so a skip
+     * based on them skips cycles that would now produce a different result —
+     * which is exactly what happened when the CJ publisher id was added and
+     * 218 products kept their untracked links.
+     *
+     * Withholding them here is the whole fix. The caller then makes an
+     * unconditional request and cannot match the stored digest, so every
+     * later stage behaves as it does for a feed that genuinely changed, with
+     * no stage needing to know that configuration was the reason.
+     */
+    const current = configFingerprint(fingerprintedConfig(row));
+    const stored = text(row.config_fingerprint);
+    const reread = stored !== current;
+
+    const validators: FeedValidators = reread
+      ? {}
+      : {
+          ...(text(row.etag) === null ? {} : { etag: String(row.etag) }),
+          ...(text(row.last_modified) === null ? {} : { lastModified: String(row.last_modified) }),
+          ...(text(row.payload_sha256) === null ? {} : { sha256: String(row.payload_sha256) }),
+        };
+
     return {
       lastSuccessAt: lastSuccess === null ? null : new Date(lastSuccess),
       validators,
     };
+  }
+
+  /**
+   * The configuration this source would be read under right now.
+   *
+   * Read back from the row rather than passed in, so the fingerprint can
+   * never describe a configuration different from the one in the database.
+   */
+  private async currentFingerprint(sourceId: string): Promise<string | null> {
+    const row = await this.db
+      .prepare(
+        `SELECT transport, url, format, auth_kind, auth_detail, credential_ref
+           FROM catalog_feed_source WHERE id = ?`,
+      )
+      .bind(sourceId)
+      .first<Record<string, unknown>>();
+    return row ? configFingerprint(fingerprintedConfig(row)) : null;
   }
 
   /**
@@ -169,13 +222,25 @@ export class D1FeedSourceStore implements SourceStateStore {
    */
   async set(sourceId: string, state: SourceState): Promise<void> {
     const validators = state.validators ?? {};
+    /*
+     * ASSIGNED, not COALESCEd, unlike the validators above it.
+     *
+     * The validators are coalesced because a 304 carries no new ETag and
+     * overwriting the stored one with NULL would make the next request
+     * unconditional. The fingerprint is the opposite case: it is read from
+     * the row we are about to mark as successfully read, and the ONE thing it
+     * must do is move. Coalescing it would leave the old configuration's
+     * fingerprint in place and re-read the feed on every cycle forever.
+     */
+    const fingerprint = await this.currentFingerprint(sourceId);
     await this.db
       .prepare(
         `UPDATE catalog_feed_source
-            SET last_success_at = COALESCE(?, last_success_at),
-                etag            = COALESCE(?, etag),
-                last_modified   = COALESCE(?, last_modified),
-                payload_sha256  = COALESCE(?, payload_sha256)
+            SET last_success_at    = COALESCE(?, last_success_at),
+                etag               = COALESCE(?, etag),
+                last_modified      = COALESCE(?, last_modified),
+                payload_sha256     = COALESCE(?, payload_sha256),
+                config_fingerprint = ?
           WHERE id = ?`,
       )
       .bind(
@@ -183,6 +248,7 @@ export class D1FeedSourceStore implements SourceStateStore {
         validators.etag ?? null,
         validators.lastModified ?? null,
         validators.sha256 ?? null,
+        fingerprint,
         sourceId,
       )
       .run();
@@ -265,7 +331,7 @@ export class D1FeedSourceStore implements SourceStateStore {
           source.schedule.minIntervalMinutes ?? null,
           source.credentialRef,
           source.auth?.kind ?? 'none',
-          authDetailOf(source.auth),
+          authDetailOf(source),
           toInt(source.enabled),
           toInt(source.paused),
           source.pausedReason,
@@ -281,11 +347,46 @@ export class D1FeedSourceStore implements SourceStateStore {
   }
 }
 
-function authDetailOf(auth: FeedSource['auth']): string | null {
-  if (auth === undefined) return null;
-  if (auth.kind === 'basic') return auth.username;
-  if (auth.kind === 'query') return auth.parameter;
-  return null;
+/*
+ * WHAT GOES IN THE `auth_detail` COLUMN, and why it needs deciding.
+ *
+ * The column holds ONE value with three possible meanings: a basic-auth
+ * username, a query-parameter name, or a provider's non-secret identifiers
+ * (for CJ, the company id, the ad id and the publisher id).
+ *
+ * `upsert` used to write only the first two — `providerDetail` was dropped on
+ * the floor. A CJ source configured through this method would silently lose
+ * the identifiers that decide WHICH feed is fetched and whose links the
+ * products carry, and the loss would show up as an empty catalogue or
+ * untracked links rather than as an error. It went unnoticed because the one
+ * CJ source in production was configured by hand with SQL, so this path never
+ * ran for it.
+ *
+ * Both at once is REFUSED rather than resolved by precedence: one column
+ * cannot mean two things, and quietly preferring one of them is how a source
+ * ends up fetching with a configuration nobody wrote down.
+ */
+function authDetailOf(source: {
+  readonly auth?: FeedSource['auth'];
+  readonly providerDetail?: string;
+}): string | null {
+  const fromAuth =
+    source.auth === undefined
+      ? null
+      : source.auth.kind === 'basic'
+        ? source.auth.username
+        : source.auth.kind === 'query'
+          ? source.auth.parameter
+          : null;
+
+  const provider = source.providerDetail ?? null;
+  if (provider !== null && fromAuth !== null) {
+    throw new Error(
+      `a feed source cannot carry both providerDetail and ${source.auth?.kind} auth detail: ` +
+        `auth_detail holds one value and they mean different things`,
+    );
+  }
+  return provider ?? fromAuth;
 }
 
 /** Whether a source is a fixture, by transport OR by naming convention. */

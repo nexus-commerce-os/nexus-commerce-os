@@ -336,6 +336,16 @@ export {
   isFixtureSource,
   type FeedSourceRow,
 } from './automation/feed-source-store';
+
+/*
+ * The configuration fingerprint: whether we are still reading a feed the same
+ * way, as distinct from whether the feed itself has changed.
+ */
+export {
+  configFingerprint,
+  PROCESSOR_VERSION,
+  type FingerprintedConfig,
+} from './automation/config-fingerprint';
 export {
   CycleMeter,
   FREE_TIER,
