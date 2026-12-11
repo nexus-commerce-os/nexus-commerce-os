@@ -144,3 +144,30 @@ or read the cycle log, which is the durable record:
 npx wrangler d1 execute honesttotal-catalog-prod --remote \
   --command "SELECT id, outcome, detail, finished_at FROM catalog_sync_cycle ORDER BY started_at DESC LIMIT 5"
 ```
+
+## Before you deploy this Worker
+
+Two checks, in this order. Both exist because of faults that passed every
+other gate on 11 Dec 2026 (INC-0001 and INC-0002).
+
+```sh
+# 1. is the database the one the code expects?
+node ../scripts/check-schema-drift.mjs tools/catalog-runner/wrangler.toml \
+  honesttotal-catalog-prod --cwd apps/web
+
+# 2. does the handler actually RUN?
+npx wrangler deploy --dry-run --outdir /tmp/runner-bundle
+node ../scripts/smoke-scheduled-worker.mjs /tmp/runner-bundle/worker.js --expect-queries
+```
+
+**Why the first.** `0008_config_fingerprint.sql` shipped in code and was never
+applied to production. Every retrieval failed with
+`D1_ERROR: no such column: config_fingerprint` for nineteen hours while the
+cycles were recorded as `ran` and publication reported `catalogue_unchanged` —
+true, because the feed could not be read at all.
+
+**Why the second.** `tsc` checks the source, and esbuild bundles a missing
+named export as `undefined` rather than failing — so a Worker can typecheck,
+dry-run, deploy, and then throw on its first invocation. **Anything this
+Worker imports must be exported from `services/catalog/src/worker.ts`, not
+only from `src/index.ts`.**

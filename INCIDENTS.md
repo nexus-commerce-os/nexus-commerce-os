@@ -81,3 +81,71 @@ currently part of deploying them. That is the next thing to close.
 `wrangler deploy --triggers "* * * * *"`, as the runner's own README documents,
 and the real schedule restored immediately afterwards. The pipeline is
 idempotent — content-hash keyed — so a catch-up run cannot double-import.
+
+---
+
+## INC-0002 — the code queried a column production did not have, and the feed had been unreadable for nineteen hours
+
+**When.** Broke whenever the config-fingerprint change was deployed (same
+session, 11 Dec 2026). Found 11 Dec ~16:07 UTC while verifying INC-0001's fix.
+Resolved 16:28 UTC.
+
+**Impact.** **Eight consecutive feed retrieval failures.** No successful
+retrieval between 10 Dec 21:06 and 11 Dec 16:28 — about nineteen hours in
+which no price could change. The public site served the last published
+generation throughout, with its verification time stated honestly on every
+page, so nothing was ever claimed to be fresher than it was. No data lost.
+
+**What broke.** `0008_config_fingerprint.sql` adds
+`catalog_feed_source.config_fingerprint`. The code that reads it shipped. The
+migration was **never applied to the production database.** Every retrieval
+failed with `D1_ERROR: no such column: config_fingerprint`.
+
+**Why nobody noticed for nineteen hours.** This is the part worth keeping.
+
+The cycles ran. The cycles were **recorded as `ran`**. Publication reported
+`catalogue_unchanged` — which was *true*, and true for the worst possible
+reason: the feed could not be read at all, so nothing could change. A
+retrieval failure is recorded per source, in
+`catalog_feed_source.consecutive_failures`, and nothing read that column.
+
+Three different signals all said the system was fine. The one that would have
+spoken up — the watchdog's `source_failing`, threshold 3 — shipped earlier the
+same day, and at its 07:41 run the counter was still 1. By 16:07 it was 8, and
+the 16:41 run would have raised it at critical severity. So the detector was
+right and simply newer than the fault.
+
+**Why every gate was green.** Same shape as INC-0001. The unit tests build a
+SQLite database by replaying the *whole* migrations directory, so **the schema
+under test is always the newest one.** The schema in production is whatever
+somebody remembered to apply. Nothing compared them.
+
+**How it was found.** By reading `catalog_feed_source` while checking whether
+INC-0001's fix had restored ingestion. Not by an alert.
+
+**The fix.** Applied `0008_config_fingerprint.sql` to production. Verified
+after the next cycle: `consecutive_failures` 8 → **0**, `last_success_at`
+2026-12-11T16:28:41, and the import applied +1/−4/~158 with
+`rows_total = 218` — the first non-NULL value that column has ever held, which
+also confirmed INC-0001's sibling fix.
+
+**What catches it now.** `tools/scripts/check-schema-drift.mjs` reads every
+migration on disk, extracts each table and added column (following `DROP` and
+`RENAME TO`, so a rebuild-and-rename leaves no phantom), and asks the live
+database whether it has them. Against production it reports 23 tables and 7
+added columns present. Proved to fail by adding a probe migration naming a
+table and a column that do not exist — it listed both and exited non-zero.
+
+**Honest limits.** It needs an authenticated wrangler session, so it belongs
+in a deploy step and not in CI, which has neither — `--cwd` exists because
+wrangler is not a dependency of this repository's root. And like the smoke
+test, running it is currently part of deploying rather than enforced.
+
+**A note on the real withdrawal this produced.** The recovery import removed
+four products and added three, taking the catalogue 218 → 217. All five
+withdrawn URLs answer **404 and are absent from the sitemap**, measured
+immediately afterwards, and all three new ones answer 200 and are present.
+That is the stale-window question settled on real data rather than a fixture:
+there is no window, because Cloudflare does not edge-cache this Worker's
+responses.
+
