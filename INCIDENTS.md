@@ -123,7 +123,7 @@ that happened to be on screen.
 | --- | --- |
 | **Date found** | 2026-12-11 |
 | **Severity** | High — the listing, the search results and the category pages published no price for any product, on a site whose entire claim is about published prices |
-| **Status** | Fixed and VERIFIED ON PRODUCTION, 2026-12-11, Worker version `56c45237-a40a-45df-a0d4-d2bf329cca70` (rollback target `61d7bcde-27af-4fc5-ba09-967845318192`) |
+| **Status** | Fixed and VERIFIED ON PRODUCTION, 2026-12-11. First verified on Worker version `56c45237`; re-verified on `80c07642-2455-41e1-b80c-8cfefe41ff74`, which serves it now (see INC-0004 for why there were two) |
 | **Fix** | `fix(web): a card shows the price the merchant published` (this commit) |
 
 **1. Summary.** Every card's price block on production (Worker `a154852a`) contained only
@@ -216,3 +216,76 @@ anything in the pipeline, which is the second time in this file that a defect su
 was caught by direct measurement. The gap is not more review of the diff: it is that no gate ever
 looks at a card. The two tests added here are the first assertions in the suite about what a price
 block contains.
+
+---
+
+## INC-0004 — A production deploy reverted two merged commits
+
+| Field | Value |
+| --- | --- |
+| **Date found** | 2026-12-11 |
+| **Severity** | Medium — the catalogue API served a weaker Content-Security-Policy than the one merged for it, for 23 minutes |
+| **Status** | Fixed and verified; production now serves Worker version `80c07642-2455-41e1-b80c-8cfefe41ff74` |
+| **Fix** | Rebase onto the branch head and redeploy (no code change); this commit records it |
+
+**1. Summary.** `PUBLISH_CATALOG=1 pnpm run deploy:cf` was run from commit `06e23a2`, which had been
+the head of `release/product-catalog` when it was pushed at 07:09 UTC but was **three commits
+behind** by the time the deploy ran at 15:16 UTC. The deploy published that older tree, so #167 and
+#169 — both merged, both already live — came off production.
+
+**2. Impact.** For **23 minutes** (15:16:28 UTC to 15:39:10 UTC) `/api/catalog/*` answered with the
+*document* policy, `default-src 'self'` plus a script nonce, instead of the `default-src 'none'`
+that #167 merged for it. That is a weaker policy than intended on endpoints that serve only JSON; it
+is the state the API had been in for months before #167, so the regression returned a known-weak
+header rather than opening something new. #169 was also reverted and is comment-only, with no
+user-visible effect. The catalogue pages kept their own security headers (#165, which the deployed
+commit contained), and INC-0003's card-price fix was in the deployed commit and so was unaffected.
+
+**3. Why it stayed hidden.** Nothing in the deploy path looks at the remote branch. `release-gate
+--enforce` and `verify-deploy-provenance` check that the commit is clean, pushed, and green — all
+three were true of a stale commit. **"Pushed and green" is not "current"**, and no gate in this
+repository asserts the difference. There is also no record of which commit a Worker version was
+built from: versions carry no tag and no message, so nothing after the fact can say what went live.
+
+**4. Detection.** By accident, and late. An unrelated documentation commit failed to push as a
+non-fast-forward, which was the first sign that the branch had moved. The revert was then confirmed
+by measurement rather than inference: `curl -D - https://honesttotal.com/api/catalog/summary`
+returned the document CSP.
+
+**5. Root cause.** State asserted instead of measured, twice in the same sequence. The deploy used a
+branch head fetched eight hours earlier. And the message announcing that deploy stated that
+production "still serves Worker a154852a with the priceless cards" — on the strength of a report
+from earlier that day, with no request made to the site to check. Both halves are the same mistake,
+and the second one is why the first was not caught before the deploy rather than after it.
+
+**6. Fix.** No code changed. The branch was rebased onto its real head (`3204b92`), which carries
+both reverted commits and INC-0003's fix together; `ci-gate` went green on `12025b7`; the deploy was
+re-run after confirming in the same minute that local `HEAD`, `origin/release/product-catalog` and
+the green CI run all named that commit. That run also completed its custom-domain triggers cleanly,
+which the previous one had not.
+
+**7. Verification.** Measured on production after the redeploy: `/api/catalog/summary` returns
+exactly `default-src 'none'; frame-ancestors 'none'; base-uri 'none'`; `/products` shows 48 of 48
+cards priced and 48 of 48 still marked "Shipping not stated"; the accessories category page 14 of
+14 on both counts; `/`, `/how-we-rank`, `/products`, the category page, `/sitemap.xml` and
+`/api/catalog/products` all answer 200. `wrangler deployments status` reports `80c07642` at 100%.
+
+**8. Related defects checked.** Whether the version before this sequence (`61d7bcde`, deployed
+10:51 UTC) already carried INC-0003's fix **cannot be established** — `wrangler versions view`
+reports no tag, message or source for it, so what any past version contained is unrecoverable. That
+uncertainty is a finding in its own right and is the reason item 9 asks for a tag. `deploy-web.yml`
+exists and would have made this impossible, because a workflow deploys what the branch says; it is
+`workflow_dispatch`-only and, checked today, **has never been run even once**. Every deploy of this
+site is still a laptop run.
+
+**9. Prevention.** Two guards, neither of which exists and both of which are small. **`deploy:cf`
+should refuse to run when `HEAD` is not the remote branch head** — a `git fetch` and a comparison,
+in the same script that already refuses a dirty tree; the check it is missing is the one that would
+have stopped this exact run. And **each version should be deployed with a tag naming its commit**, so
+"what is live?" is answerable from Cloudflare rather than from memory. The reusable rule behind
+both: **a gate that checks a commit's properties is not a gate that checks it is the right commit.**
+
+**10. Process note.** INC-0003 was found by measuring production and INC-0004 was caused by not
+measuring it. The cheap corrective is the same in both directions: before stating or changing what
+production serves, make a request to it, and fetch the branch. Twenty-three minutes of a weaker
+header is a small cost for a lesson this specific, but it was paid in public.
