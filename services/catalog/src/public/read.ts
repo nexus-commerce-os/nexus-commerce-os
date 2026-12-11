@@ -28,6 +28,12 @@ import type { Money } from '../money';
  */
 const LIVE_WINDOW = 'first_generation <= ? AND (last_generation IS NULL OR last_generation >= ?)';
 
+/** One line of a product sitemap: the page, and when it last really changed. */
+export interface SitemapEntry {
+  readonly slug: string;
+  readonly lastModified: string | null;
+}
+
 /** The columns the list page needs, denormalised so a listing needs no join. */
 const LIST_COLUMNS =
   'product_id, slug, title, brand, category_slug, data_verified_at, from_price_minor, from_currency, offer_count';
@@ -116,6 +122,60 @@ export class PublicCatalogue {
   constructor(private readonly db: D1Like) {}
 
   /** The generation the public is being served, or null if nothing is. */
+  /*
+   * WHAT A SITEMAP NEEDS, AND NOTHING ELSE.
+   *
+   * Two queries rather than reusing `list()`: a sitemap wants every live
+   * product, in a stable order, with a date — not titles, prices, brands or
+   * offer counts. At 218 products the difference is small; at the 10,000 the
+   * growth targets name it is the difference between a sitemap that renders
+   * and one that times out.
+   *
+   * THE DATE IS THE ONE WORTH EXPLAINING. `lastmod` claims "this page changed
+   * then", and a date that moves when nothing changed teaches a crawler to
+   * ignore it. `data_verified_at` moves every cycle — it is the newest
+   * last-seen among the offers, and re-reading an unchanged feed updates it.
+   * So the date here is the completion of the generation in which this row
+   * OPENED, because `differs()` deliberately excludes freshness: a row is
+   * re-opened only when its published content actually changed. That makes
+   * this the honest answer to "when did this page last change".
+   */
+  async sitemapCount(): Promise<number> {
+    const live = await this.liveGeneration();
+    if (live === null) return 0;
+    const row = await this.db
+      .prepare(`SELECT COUNT(*) AS n FROM catalog_published_product WHERE ${LIVE_WINDOW}`)
+      .bind(live, live)
+      .first<{ n: number }>();
+    return row === null || row === undefined ? 0 : exactInteger(row.n, 'sitemap count');
+  }
+
+  /** One page of live products, ordered by slug so shards are stable. */
+  async sitemapPage(input: {
+    readonly limit: number;
+    readonly offset: number;
+  }): Promise<readonly SitemapEntry[]> {
+    const live = await this.liveGeneration();
+    if (live === null) return [];
+    const limit = Math.min(Math.max(Math.trunc(input.limit), 1), 50_000);
+    const offset = Math.max(Math.trunc(input.offset), 0);
+    const rows = await this.db
+      .prepare(
+        `SELECT p.slug AS slug, COALESCE(g.completed_at, g.started_at) AS lastmod
+           FROM catalog_published_product AS p
+           LEFT JOIN catalog_publication_generation AS g ON g.generation = p.first_generation
+          WHERE ${LIVE_WINDOW}
+          ORDER BY p.slug
+          LIMIT ? OFFSET ?`,
+      )
+      .bind(live, live, limit, offset)
+      .all<{ slug: string; lastmod: string | null }>();
+    return rows.results.map((row) => ({
+      slug: String(row.slug),
+      lastModified: row.lastmod === null || row.lastmod === undefined ? null : String(row.lastmod),
+    }));
+  }
+
   async liveGeneration(): Promise<number | null> {
     const row = await this.db
       .prepare('SELECT live_generation FROM catalog_publication_pointer WHERE id = 1')

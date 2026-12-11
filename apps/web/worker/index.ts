@@ -25,6 +25,7 @@ import {
   type WaitlistStore,
 } from '../src/lib/waitlist-contract';
 import { handleCatalogApi, handleCatalogPage } from './catalog';
+import { handleSitemap } from './sitemap';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -377,6 +378,14 @@ export default {
      * Both helpers return null when the path is not theirs, so an unknown
      * path still falls through to the exported site exactly as before.
      */
+    /*
+     * The sitemap goes FIRST, because it answers /sitemap.xml — a path the
+     * asset service also has a file for. The handler serves that file itself
+     * at /sitemap-static.xml so nothing is lost.
+     */
+    const sitemap = await handleSitemap(request, env);
+    if (sitemap !== null) return sitemap;
+
     const api = await handleCatalogApi(request, env);
     if (api !== null) return api;
 
