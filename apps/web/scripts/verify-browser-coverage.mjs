@@ -25,6 +25,9 @@ import { readFile } from 'node:fs/promises';
 /** Must match playwright.config.ts. Duplicated on purpose: if they drift, this fails. */
 const EXPECTED_WIDTHS = [320, 375, 390, 412, 768, 1024, 1440, 1920];
 const FLOWS_PROJECT = 'flows';
+/** The project that runs catalog.spec.ts, and the least it may contain. */
+const CATALOG_PROJECT = 'catalog';
+const MIN_CATALOG_TESTS = 6;
 
 /**
  * Lower bounds, not exact counts — a lower bound still catches "the suite
@@ -120,6 +123,29 @@ for (const width of EXPECTED_WIDTHS) {
   }
 }
 
+/*
+ * THE CATALOGUE PROJECT IS CHECKED BY NAME, like the widths and the flows.
+ *
+ * catalog.spec.ts once matched no project at all and ran nowhere, and this
+ * script could not see it: it counted the tests each project ran, and a
+ * project that never had them looks fully covered. The repair moved those
+ * tests into a project of their own — which re-opens the same hole unless
+ * that project is named here too. A suite that silently stops running is the
+ * one thing this file exists to prevent.
+ */
+const catalog = byProject.get(CATALOG_PROJECT);
+if (!catalog) {
+  problems.push(
+    `project "${CATALOG_PROJECT}" did not run — the three states of /products ` +
+      `(published, genuinely empty, unavailable) are unverified`,
+  );
+} else if (catalog.length < MIN_CATALOG_TESTS) {
+  problems.push(
+    `project "${CATALOG_PROJECT}" ran only ${catalog.length} tests, ` +
+      `expected at least ${MIN_CATALOG_TESTS}`,
+  );
+}
+
 const flows = byProject.get(FLOWS_PROJECT);
 if (!flows) {
   problems.push(
@@ -160,5 +186,6 @@ if (problems.length > 0) {
 const widthCounts = EXPECTED_WIDTHS.map((w) => `${w}:${byProject.get(`w${w}`).length}`).join(' ');
 console.log(
   `verify-browser-coverage: OK — ${tests.length} tests across ${byProject.size} projects, ` +
-    `0 disallowed skips.\n  widths (px:tests) ${widthCounts}\n  flows ${flows.length} tests`,
+    `0 disallowed skips.\n  widths (px:tests) ${widthCounts}\n` +
+    `  catalog ${catalog.length} tests\n  flows ${flows.length} tests`,
 );

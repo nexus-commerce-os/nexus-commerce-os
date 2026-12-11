@@ -66,19 +66,9 @@ export default defineConfig({
   projects: [
     // One project per width, so a failure names the width it failed at. These
     // cover LAYOUT and rendering only; they deliberately submit nothing.
-    /*
-     * BOTH SPEC FILES, and the second one is here because it was running
-     * NOWHERE. `testMatch` listed only responsive.spec.ts, so every test in
-     * catalog.spec.ts — the three-state assertions about /products — was
-     * collected by no project at all and never executed. A spec file that
-     * matches nothing is indistinguishable from a passing one in the summary,
-     * which is exactly the failure `verify-browser-coverage.mjs` exists to
-     * catch and could not: it counts the tests a project ran, and a project
-     * that never had them looks fully covered.
-     */
     ...WIDTHS.map((width) => ({
       name: `w${width}`,
-      testMatch: /(responsive|catalog)\.spec\.ts/,
+      testMatch: /responsive\.spec\.ts/,
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width, height: heightFor(width) },
@@ -88,6 +78,36 @@ export default defineConfig({
         isMobile: false,
       },
     })),
+    /*
+     * THE CATALOGUE SUITE RUNS ONCE, not at all eight widths.
+     *
+     * It was running NOWHERE — `testMatch` listed only responsive.spec.ts, so
+     * every test in catalog.spec.ts was collected by no project and never
+     * executed, which in the summary is indistinguishable from passing. The
+     * first repair put it in all eight width projects, and that broke
+     * something else: two parallel workers each driving eight projects' worth
+     * of catalogue requests through ONE `wrangler dev` killed the dev server
+     * partway through three consecutive CI runs — an empty `✘ [ERROR]`, then
+     * every remaining test failing with ECONNREFUSED. Measured: it died after
+     * 63, 81 and 83 tests on three separate runs, at a different width each
+     * time.
+     *
+     * Running it eight times was never the point. These are assertions about
+     * WHAT /products says — published, empty, unavailable — and the answer
+     * does not depend on the viewport. The layout of those pages at every
+     * width is covered by responsive.spec.ts, which still runs at all eight.
+     *
+     * So: once, at a middle width, which is a real width rather than a
+     * nominal one.
+     */
+    {
+      name: 'catalog',
+      testMatch: /catalog\.spec\.ts/,
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1024, height: heightFor(1024) },
+      },
+    },
     /*
      * The waitlist flows run ONCE, serially, in a project of their own.
      *
