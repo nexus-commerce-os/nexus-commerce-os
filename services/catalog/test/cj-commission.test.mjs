@@ -1,0 +1,303 @@
+/*
+ * ZERO IS NOT UNKNOWN.
+ *
+ * Every test in this file exists to defend one distinction:
+ *
+ *   · CJ was asked and said no commissions occurred  → a MEASURED zero
+ *   · CJ was not asked, or could not answer          → UNKNOWN
+ *
+ * Both render as "$0.00" in any dashboard that stores a number, and they
+ * could not be more different. The first means the links work and nobody
+ * bought. The second means nobody knows whether the links work at all.
+ *
+ * Nothing here calls CJ. The responses are fakes, which is the point: the
+ * failure modes below cannot be produced on demand against a live API, and
+ * "what does this do when CJ returns a partial page?" has to be answerable
+ * before it happens rather than after.
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { commissionQuery, describeCommissionReport, fetchCommissionReport } from '../dist/index.js';
+
+const WINDOW = { from: '2026-12-01', to: '2026-12-11' };
+const BASE = { token: 'pat-test', publisherCid: '8038031', ...WINDOW };
+
+const answering = (body, init = {}) => {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    return new Response(typeof body === 'string' ? body : JSON.stringify(body), {
+      status: init.status ?? 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  return { fetchImpl, calls };
+};
+
+const commissions = (records, payloadComplete = true) => ({
+  data: { publisherCommissions: { count: records.length, payloadComplete, records } },
+});
+
+/* ───────────────────────── the distinction itself ───────────────────────── */
+
+test('NO CREDENTIAL IS UNKNOWN, and says so in those words', async () => {
+  /*
+   * The state this account is in today. Reporting it as zero would be a
+   * claim that the links were checked and nobody bought.
+   */
+  let called = false;
+  const report = await fetchCommissionReport({
+    ...BASE,
+    token: '   ',
+    fetchImpl: async () => {
+      called = true;
+      return new Response('{}');
+    },
+  });
+
+  assert.equal(report.state, 'unknown');
+  assert.match(report.reason, /no CJ reporting credential/);
+  assert.match(
+    report.reason,
+    /not evidence of zero earnings/,
+    'the reason has to say this, because the reason is what gets reported upward',
+  );
+  assert.equal(called, false, 'and it does not call CJ without a credential');
+});
+
+test('CJ ASKED AND ANSWERED NOTHING IS A MEASURED ZERO, not unknown', async () => {
+  /*
+   * The other half of the distinction, and the half that is easy to get
+   * wrong by being cautious: "we checked and there were no sales" is real
+   * information and must not be downgraded to missing data.
+   */
+  const { fetchImpl } = answering(commissions([]));
+  const report = await fetchCommissionReport({ ...BASE, fetchImpl });
+
+  assert.equal(report.state, 'known');
+  assert.equal(report.totals.commissionCount, 0);
+  assert.equal(report.totals.commissionAmount.amount, 0);
+  assert.match(describeCommissionReport(report), /measured zero, not missing data/);
+});
+
+test('and the two never describe themselves the same way', async () => {
+  const measured = await fetchCommissionReport({
+    ...BASE,
+    fetchImpl: answering(commissions([])).fetchImpl,
+  });
+  const unavailable = await fetchCommissionReport({ ...BASE, token: '' });
+
+  assert.notEqual(describeCommissionReport(measured), describeCommissionReport(unavailable));
+  assert.match(describeCommissionReport(unavailable), /NOT KNOWN/);
+  assert.doesNotMatch(describeCommissionReport(unavailable), /\$?0\.00/);
+});
+
+/* ────────────── every failure is unknown, and none is a zero ────────────── */
+
+test('a GraphQL error at HTTP 200 is unknown, not an empty report', async () => {
+  /*
+   * This is the one that would bite. GraphQL answers 200 with an `errors`
+   * array, so code that reads `data` first turns a permission failure into
+   * "no earnings".
+   */
+  const { fetchImpl } = answering({
+    errors: [{ message: 'Not authorized for publisherCommissions' }],
+    data: { publisherCommissions: null },
+  });
+  const report = await fetchCommissionReport({ ...BASE, fetchImpl });
+
+  assert.equal(report.state, 'unknown');
+  assert.match(report.reason, /Not authorized/);
+});
+
+test('AN INCOMPLETE PAYLOAD IS NOT A TOTAL', async () => {
+  /*
+   * Under-reporting is the error most likely to be believed, because it is
+   * the one nobody complains about.
+   */
+  const { fetchImpl } = answering(
+    commissions(
+      [
+        {
+          saleAmountPubCurrency: '100.00',
+          pubCommissionAmountPubCurrency: '5.00',
+          pubCommissionCurrency: 'USD',
+          actionStatus: 'locked',
+        },
+      ],
+      false,
+    ),
+  );
+  const report = await fetchCommissionReport({ ...BASE, fetchImpl });
+
+  assert.equal(report.state, 'unknown');
+  assert.match(report.reason, /incomplete/);
+});
+
+test('a non-200, a non-JSON body and a network failure are each unknown', async () => {
+  const cases = [
+    [{ fetchImpl: answering({}, { status: 403 }).fetchImpl }, /HTTP 403/],
+    [{ fetchImpl: answering('<html>maintenance</html>').fetchImpl }, /not JSON/],
+    [
+      {
+        fetchImpl: async () => {
+          throw new Error('ECONNRESET');
+        },
+      },
+      /ECONNRESET/,
+    ],
+    [{ fetchImpl: answering({ data: {} }).fetchImpl }, /no publisherCommissions block/],
+    [
+      { fetchImpl: answering({ data: { publisherCommissions: {} } }).fetchImpl },
+      /no records array/,
+    ],
+  ];
+
+  for (const [overrides, expected] of cases) {
+    const report = await fetchCommissionReport({ ...BASE, ...overrides });
+    assert.equal(report.state, 'unknown', expected.source);
+    assert.match(report.reason, expected);
+  }
+});
+
+test("an HTTP error does not quote CJ's body, which can echo the token", async () => {
+  const { fetchImpl } = answering(
+    { message: 'bad request', echo: { authorization: 'Bearer pat-test' } },
+    { status: 400 },
+  );
+  const report = await fetchCommissionReport({ ...BASE, fetchImpl });
+
+  assert.equal(report.state, 'unknown');
+  assert.doesNotMatch(report.reason, /pat-test/, 'a reason is logged; a token must not be');
+});
+
+test('an amount that is not a number refuses rather than counting as nothing', async () => {
+  const { fetchImpl } = answering(
+    commissions([
+      {
+        saleAmountPubCurrency: 'pending',
+        pubCommissionAmountPubCurrency: '5.00',
+        pubCommissionCurrency: 'USD',
+      },
+    ]),
+  );
+  const report = await fetchCommissionReport({ ...BASE, fetchImpl });
+
+  assert.equal(report.state, 'unknown');
+  assert.match(report.reason, /not a number/);
+});
+
+test('MIXED CURRENCIES ARE NOT SUMMED into a plausible total', async () => {
+  const { fetchImpl } = answering(
+    commissions([
+      {
+        saleAmountPubCurrency: '100.00',
+        pubCommissionAmountPubCurrency: '5.00',
+        pubCommissionCurrency: 'USD',
+      },
+      {
+        saleAmountPubCurrency: '90.00',
+        pubCommissionAmountPubCurrency: '4.50',
+        pubCommissionCurrency: 'EUR',
+      },
+    ]),
+  );
+  const report = await fetchCommissionReport({ ...BASE, fetchImpl });
+
+  assert.equal(report.state, 'unknown');
+  assert.match(report.reason, /mixes currencies \(EUR, USD\)/);
+});
+
+test('a backwards or malformed window is refused before CJ is called', async () => {
+  let called = false;
+  const fetchImpl = async () => {
+    called = true;
+    return new Response('{}');
+  };
+
+  const backwards = await fetchCommissionReport({
+    ...BASE,
+    from: '2026-12-11',
+    to: '2026-12-01',
+    fetchImpl,
+  });
+  assert.equal(backwards.state, 'unknown');
+  assert.match(backwards.reason, /ends before it starts/);
+
+  const malformed = await fetchCommissionReport({ ...BASE, from: 'last week', fetchImpl });
+  assert.equal(malformed.state, 'unknown');
+  assert.match(malformed.reason, /YYYY-MM-DD/);
+
+  assert.equal(called, false);
+});
+
+/* ─────────────────────── and a real total adds up ─────────────────────── */
+
+test('amounts CJ sends as strings are summed, and the window is echoed back', async () => {
+  const { fetchImpl, calls } = answering(
+    commissions([
+      {
+        saleAmountPubCurrency: '109.99',
+        pubCommissionAmountPubCurrency: '5.50',
+        pubCommissionCurrency: 'usd',
+      },
+      {
+        saleAmountPubCurrency: 59.99,
+        pubCommissionAmountPubCurrency: 3,
+        pubCommissionCurrency: 'USD',
+      },
+    ]),
+  );
+  const report = await fetchCommissionReport({
+    ...BASE,
+    fetchImpl,
+    now: () => new Date('2026-12-11T07:30:00.000Z'),
+  });
+
+  assert.equal(report.state, 'known');
+  assert.equal(report.totals.commissionCount, 2);
+  assert.equal(report.totals.saleAmount.amount.toFixed(2), '169.98');
+  assert.equal(report.totals.commissionAmount.amount.toFixed(2), '8.50');
+  assert.equal(report.totals.commissionAmount.currency, 'USD');
+  assert.equal(report.from, '2026-12-01');
+  assert.equal(report.checkedAt, '2026-12-11T07:30:00.000Z');
+  assert.match(describeCommissionReport(report), /2 commission\(s\), sales 169\.98 USD/);
+
+  /* The credential travels as a header and never in the URL or the query. */
+  const { url, options } = calls[0];
+  assert.equal(options.headers.authorization, 'Bearer pat-test');
+  assert.doesNotMatch(url, /pat-test/);
+  assert.doesNotMatch(options.body, /pat-test/);
+});
+
+test('the query asks for the completeness flag, which the parser relies on', async () => {
+  const query = commissionQuery('8038031', '2026-12-01', '2026-12-11');
+  assert.match(query, /publisherCommissions\(forPublishers: \["8038031"\]/);
+  assert.match(query, /sincePostingDate: "2026-12-01T00:00:00Z"/);
+  assert.match(query, /beforePostingDate: "2026-12-11T23:59:59Z"/);
+  assert.match(
+    query,
+    /payloadComplete/,
+    'asking without this is how a partial page becomes a total',
+  );
+});
+
+test('NOTHING HERE CREATES A CLICK OR AN ORDER: it only reads', async () => {
+  /*
+   * Generating affiliate activity is against the network's terms and is also
+   * the one way to make the earnings number meaningless. Asserted rather
+   * than assumed, because a future edit could add a tracking call here and
+   * nothing else would notice.
+   */
+  const { fetchImpl, calls } = answering(commissions([]));
+  await fetchCommissionReport({ ...BASE, fetchImpl });
+
+  assert.equal(calls.length, 1, 'one request');
+  assert.equal(calls[0].url, 'https://ads.api.cj.com/query', 'to the reporting endpoint only');
+  assert.doesNotMatch(
+    calls[0].options.body,
+    /click|impression|createOrder|track/i,
+    'and it asks for records, never creating activity',
+  );
+});

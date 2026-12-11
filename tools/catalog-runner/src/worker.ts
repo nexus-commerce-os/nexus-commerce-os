@@ -18,6 +18,8 @@ import type { D1Like } from '../../../services/catalog/dist/worker.js';
 import {
   boundEnvironment,
   cleanSecret,
+  describeCommissionReport,
+  fetchCommissionReport,
   runSyncCycle,
 } from '../../../services/catalog/dist/worker.js';
 
@@ -35,6 +37,13 @@ interface Env {
 
 /** What the bound database must say about itself before anything runs. */
 const REQUIRED_ENVIRONMENT = 'production';
+
+/*
+ * The publisher's own CJ company id — an account identifier, not a secret,
+ * and already in the feed config. The token that authorises a call with it is
+ * the secret, and that stays in the secret store.
+ */
+const PUBLISHER_CID = '8038031';
 
 /*
  * THE BINDING IS CHECKED, NOT ASSUMED.
@@ -110,6 +119,42 @@ export default {
       // token cost a day of 403s that looked like the provider's doing.
       return typeof env[ref] === 'string' ? cleanSecret(env[ref] as string) : undefined;
     };
+
+    /*
+     * WHAT THE SITE EARNED, asked here because this is the only place the
+     * reporting credential exists — it is a Worker secret, so nothing on a
+     * laptop can read it.
+     *
+     * AND ZERO IS NOT UNKNOWN. With no credential configured this makes NO
+     * request and reports "not known", which is the honest state today: the
+     * live products may have earned nothing, or may have earned something
+     * nobody has asked about, and a dashboard showing $0.00 asserts the
+     * first. They are different variants in the type, so the line below
+     * cannot print one as the other.
+     *
+     * Read-only. No click, order or impression is created by asking — the
+     * network's rule, and the only way the number means anything.
+     */
+    const thirtyDays = (() => {
+      const end = new Date(event.scheduledTime);
+      const start = new Date(end.getTime() - 30 * 86_400_000);
+      const day = (d: Date): string => d.toISOString().slice(0, 10);
+      return { from: day(start), to: day(end) };
+    })();
+
+    const commissions = await fetchCommissionReport({
+      token: typeof env.CJ_API_TOKEN === 'string' ? cleanSecret(env.CJ_API_TOKEN) : '',
+      publisherCid: PUBLISHER_CID,
+      ...thirtyDays,
+      now: () => new Date(event.scheduledTime),
+    });
+    log({
+      at,
+      cron: event.cron,
+      outcome: 'commissions',
+      state: commissions.state,
+      detail: describeCommissionReport(commissions),
+    });
 
     let result;
     try {
