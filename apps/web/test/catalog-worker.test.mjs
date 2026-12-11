@@ -834,3 +834,112 @@ test('a category with no page is never advertised in the sitemap', async () => {
   assert.doesNotMatch(body, /home\/lighting/, 'the one-product category is absent');
   assert.doesNotMatch(body, /page=/, 'and page 2 of anything is not a landing page');
 });
+
+/* ───────────── variant families, which share everything but the end ───────────── */
+
+/** Publishes products whose titles differ only in their last words. */
+async function variantsD1(titles) {
+  const db = createSqliteD1(SCHEMA);
+  await db
+    .prepare(
+      "INSERT INTO catalog_merchant (id, name, network, relationship) VALUES ('northwind','Soundcore','test','approved')",
+    )
+    .run();
+  const rows = titles.map((title, i) => {
+    const row = feedRow(i + 1);
+    row.title = title;
+    row.brand = 'Soundcore';
+    return row;
+  });
+  const imported = await importFeedArchive(zipOf(buildFeed(rows)), new D1OfferStore(db), {
+    merchantId: 'northwind',
+    sourceFeed: 'test:shopping:0000',
+    now: new Date(STAMP),
+  });
+  assert.equal(imported.applied, true, JSON.stringify(imported.run));
+  const published = await publishCatalogue(db, { now: new Date('2026-11-26T12:00:00.000Z') });
+  assert.equal(published.ran, true, JSON.stringify(published));
+  return db;
+}
+
+/* The real ones, from the live site. */
+const AEROFIT = [
+  'AeroFit 2 Pro | 2-in-1 Earbuds that Switch Between Open-Ear and ANC Modes Gloss Blue',
+  'AeroFit 2 Pro | 2-in-1 Earbuds that Switch Between Open-Ear and ANC Modes Gloss White',
+  'AeroFit 2 Pro | 2-in-1 Earbuds that Switch Between Open-Ear and ANC Modes Matte Black',
+];
+
+test('THREE COLOUR VARIANTS GET THREE DIFFERENT TITLES', async () => {
+  /*
+   * Measured on the live site after per-page titles shipped: the first three
+   * products returned ONE distinct title between them. The colour is the last
+   * thing in the name and trimming to 70 characters cut exactly there, so the
+   * duplicate-title problem had moved to the variant families rather than
+   * being solved.
+   */
+  const env = { CATALOG: await variantsD1(AEROFIT), ASSETS: assets(false).binding };
+  const listed = await (await handleCatalogApi(get('/api/catalog/products?limit=10'), env)).json();
+  assert.equal(listed.items.length, 3);
+
+  const titles = [];
+  for (const item of listed.items) {
+    const body = await (await handleCatalogPage(get(`/products/${item.slug}`), env, 'n')).text();
+    titles.push(/<title>([^<]*)<\/title>/.exec(body)[1]);
+  }
+
+  assert.equal(new Set(titles).size, 3, `all three must differ:\n${titles.join('\n')}`);
+  for (const colour of ['Gloss Blue', 'Gloss White', 'Matte Black']) {
+    assert.ok(
+      titles.some((title) => title.includes(colour)),
+      `${colour} must survive the trim: ${titles.join(' | ')}`,
+    );
+  }
+});
+
+test('and each one still opens with the product and ends with the site', async () => {
+  const env = { CATALOG: await variantsD1(AEROFIT), ASSETS: assets(false).binding };
+  const listed = await (await handleCatalogApi(get('/api/catalog/products?limit=1'), env)).json();
+  const body = await (
+    await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
+  ).text();
+  const title = /<title>([^<]*)<\/title>/.exec(body)[1];
+
+  assert.match(title, /^AeroFit 2 Pro/, 'the head names the product');
+  assert.match(title, / — Honest Total$/, 'and the site is still named');
+  assert.ok(title.length <= 70, `${title.length} characters is too long: ${title}`);
+  assert.match(title, /…/, 'the elision is visible rather than a silent cut');
+});
+
+test('a brand already in the title is not repeated after it', async () => {
+  // "Anker soundcore Space 2 Pro — Soundcore" spends the characters that tell
+  // one variant from another on saying the brand twice.
+  const env = {
+    CATALOG: await variantsD1(['Anker soundcore Space 2 Pro Over-Ear Headphones Jet Black']),
+    ASSETS: assets(false).binding,
+  };
+  const listed = await (await handleCatalogApi(get('/api/catalog/products?limit=1'), env)).json();
+  const body = await (
+    await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
+  ).text();
+  const title = /<title>([^<]*)<\/title>/.exec(body)[1];
+
+  assert.equal(
+    (title.match(/soundcore/gi) ?? []).length,
+    1,
+    `the brand should appear once: ${title}`,
+  );
+});
+
+test('a short title is left exactly as it is', async () => {
+  // Branded, because the fixture's brand is Soundcore and a title that does
+  // not already name it gets it appended.
+  const env = {
+    CATALOG: await variantsD1(['Soundcore Travel Mug']),
+    ASSETS: assets(false).binding,
+  };
+  const listed = await (await handleCatalogApi(get('/api/catalog/products?limit=1'), env)).json();
+  const body = await (
+    await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
+  ).text();
+  assert.match(body, /<title>Soundcore Travel Mug — Honest Total<\/title>/);
+});
