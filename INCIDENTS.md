@@ -114,3 +114,90 @@ surface is a bug in whichever theme was not being looked at.
 checked one state and generalised. The cheap corrective is not more review but **wider sampling**:
 this sweep only found it because it ran the same measurement over both themes rather than the one
 that happened to be on screen.
+
+---
+
+## INC-0003 — Every product card on the live catalogue showed no price at all
+
+| Field | Value |
+| --- | --- |
+| **Date found** | 2026-12-11 |
+| **Severity** | High — the listing, the search results and the category pages published no price for any product, on a site whose entire claim is about published prices |
+| **Status** | Fixed in this commit; measured locally, and the two new tests fail on the parent commit. Not yet verified on production — that follows the deploy |
+| **Fix** | `fix(web): a card shows the price the merchant published` (this commit) |
+
+**1. Summary.** Every card's price block on production (Worker `a154852a`) contained only
+`<span class="ht-unknown">Shipping not stated</span>` and no figure. `renderCards()` rendered
+`money(item.fromPrice)`, and `fromPrice` is the cheapest **verified delivered** cost — null for
+every product in the live catalogue, because no authorised feed states shipping yet. `money(null)`
+returns the shipping sentence, so a missing delivered total rendered as a complete price block. The
+list query selected no other price, so there was no published figure in scope to show.
+
+**2. Impact.** 48 cards on `/products` and 14 on `/products/category/accessories`, measured
+11 Dec 2026 — identical markup on both, which is also how it was established that the category-pages
+change (#160) did not introduce it. Every listing surface that uses `renderCards` was affected: the
+listing, the filtered and searched views, the category pages and the "More in this category" block
+on product pages. The same product's own page stated the price correctly ("Soundcore lists it at USD
+109.99, and has not stated shipping, so no delivered total is shown"), and the listing's own lede
+promised "Every price here is one a merchant has published, with the delivered cost stated or
+honestly marked unknown". The listing kept neither half of that sentence: not the price, and not an
+honest statement of what was unknown about it, because nothing had been asked about shipping on a
+card that had no price to deliver.
+
+**3. Why it stayed hidden.** The renderer looked right. It called the shared `money()` helper, the
+same one the product page uses, and the page it was copied from works — because on the detail page
+`money()` is handed `offer.itemPrice`, which is never null. The defect is only visible where the
+argument can be null, and there the helper answers a question the caller never asked: the null
+branch of a *money formatter* explains the state of *shipping*. Reviewing the call site shows
+`money(a price)`; the sentence it can print is three functions away.
+
+**4. Detection.** Not by a test, and not by a gate: by reading the live HTML of two pages and
+noticing that a price block with no number in it had been accepted as a price block. 116 tests
+covered this listing — titles, canonicals, `robots`, pagination, structured data, affiliate
+attributes, the category gate — and not one asserted that a card carries a price.
+
+**5. Root cause.** A field named `fromPrice` that does not mean "the price", a nullable `Money`
+whose null carries no reason, and a formatter that supplies one anyway. Together they made "no
+merchant stated shipping" and "no price is published" render identically, and the listing query had
+been written against the one of those two that is always null.
+
+**6. Fix.** Three parts, all of them about saying which number is which.
+`PublicCatalogue.list()` now also reads `fromItemPrice`, the lowest item price among the active
+offers of approved merchants — one extra query for the whole page, chunked at 50 bind parameters
+because D1 refuses more than 100 and a listing may ask for 100 rows. It is read live from the offers
+rather than denormalised into `catalog_published_product`, so a card cannot quote a price the
+product page it links to contradicts; `bySlug` derives the same figure from the offers it has already
+loaded. `cardPrice()` in the Worker then renders three distinct states: a verified delivered total,
+labelled as one; otherwise the published item price, labelled "item price" (or "lowest item price"
+where a product has several offers) **with** "Shipping not stated" kept beside it; otherwise "No
+price published" and no figure. Mixed currencies yield null rather than a converted number — this
+system holds no authorised exchange rate.
+
+**7. Verification.** `apps/web`: 118 tests pass, 116 before. The two added tests assert the price
+and the unknown-shipping note *together*, on the listing and on a category page, and that the card's
+figure equals the detail page's; both fail on the parent commit (confirmed by stashing only the two
+source changes). `services/catalog`: 336 pass, 45 skipped, unchanged. Lint and both typechecks
+clean. The rendered block is now
+`<div class="ht-price">USD&nbsp;109.99<span class="ht-pricenote">item price</span><span class="ht-unknown">Shipping not stated</span></div>`.
+
+**8. Related defects checked.** `/api/catalog/products` served the same gap — its items carried only
+`fromPrice` — and now carries `fromItemPrice` from the same read. The product page was never
+affected: it reads offers directly. The sitemaps carry no prices. The exported Next.js catalogue has
+no price markup at all (no `ht-price` under `apps/web/src`); its records are specification-only, so
+there is nothing there to correct. **One related defect is NOT fixed here and is open:** `sort=cheapest`
+orders by `from_price_minor`, the delivered total, which is null for the entire live catalogue — so
+"cheapest" now visibly fails to order the prices the cards show. Ordering it by item price instead
+would be ranking by a figure that is not a delivered cost, which is a question for `/how-we-rank`
+and for the owner, not a change to slip into a rendering fix.
+
+**9. Prevention.** Two reusable rules. **A nullable value's null branch belongs to the field, not to
+the formatter** — if null needs explaining, the field must carry its reason, or every caller
+inherits an explanation that happens to be true at exactly one call site. And **where a page makes a
+promise in its own copy, a test should assert the page keeps it**: the lede on this listing stated
+the contract that was being broken directly above the markup breaking it, for weeks, in public.
+
+**10. Process note.** This was found by reading rendered output from production rather than by
+anything in the pipeline, which is the second time in this file that a defect survived review and
+was caught by direct measurement. The gap is not more review of the diff: it is that no gate ever
+looks at a card. The two tests added here are the first assertions in the suite about what a price
+block contains.

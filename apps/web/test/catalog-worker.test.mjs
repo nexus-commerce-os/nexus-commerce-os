@@ -299,6 +299,105 @@ test('and the API serves the same generation, with search that narrows', async (
   assert.equal(nothing.total, 0, 'and a nonsense query must return nothing, not everything');
 });
 
+/** Every card's price block, in document order. */
+const priceBlocks = (body) =>
+  [...body.matchAll(/<div class="ht-price">([\s\S]*?)<\/div>/g)].map((match) => match[1]);
+
+test('A CARD SHOWS THE PRICE THE MERCHANT PUBLISHED, AND STILL MARKS SHIPPING UNKNOWN', async () => {
+  /*
+   * MEASURED ON PRODUCTION, 11 Dec 2026: all 48 cards on /products and all 14
+   * on /products/category/accessories rendered
+   *
+   *     <div class="ht-price"><span class="ht-unknown">Shipping not stated</span></div>
+   *
+   * and no figure — while the same product's page stated "Soundcore lists it
+   * at USD 109.99", and the listing's own lede promised "every price here is
+   * one a merchant has published". The listing was the only surface that kept
+   * neither half of that promise.
+   *
+   * The cause was not the renderer being shy: `fromPrice` is the cheapest
+   * VERIFIED DELIVERED cost, which is null for every product on the live site
+   * because no authorised feed states shipping yet, and the list query asked
+   * for nothing else. There was no published item price in scope to show.
+   *
+   * Both halves are asserted together on purpose. A card that shows the price
+   * and drops "Shipping not stated" would be the lie this site exists to
+   * refuse; a card that keeps the note and shows no price was the one it was
+   * actually telling.
+   */
+  const db = await publishedD1(3);
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const body = await (await handleCatalogPage(get(), env, 'n')).text();
+
+  const blocks = priceBlocks(body);
+  assert.equal(blocks.length, 3, 'every card still has exactly one price block');
+
+  for (const block of blocks) {
+    assert.match(block, /USD&nbsp;19\.99/, "the merchant's own published price is ON the card");
+    assert.match(block, /item price/, 'said to be an item price, never left to read as a total');
+    assert.match(
+      block,
+      /<span class="ht-unknown">Shipping not stated<\/span>/,
+      'and the unknown shipping is still stated, in the same breath',
+    );
+    assert.doesNotMatch(
+      block,
+      /delivered total|free/i,
+      'no delivered total is claimed or implied where shipping is unknown',
+    );
+  }
+
+  /*
+   * THE CARD AND THE PAGE IT LINKS TO MUST AGREE. This is why the figure is
+   * read from the live offers rather than denormalised into the published
+   * row: a snapshot would have been free to drift from the price the product
+   * page quotes, and two of our own pages disagreeing about a price is worse
+   * than one of them being quiet.
+   */
+  const slug = /href="\/products\/([a-z0-9-]+)"/.exec(body)[1];
+  const detail = await (await handleCatalogPage(get(`/products/${slug}`), env, 'n')).text();
+  assert.match(detail, /USD&nbsp;19\.99/, 'the detail page quotes the same figure');
+
+  /*
+   * And the category pages, which share `renderCards`. These were measured
+   * broken too, and a second renderer is how they would come apart again.
+   */
+  const category = await handleCatalogPage(get('/products/category/home/drinkware'), env, 'n');
+  assert.equal(category.status, 200);
+  const categoryBlocks = priceBlocks(await category.text());
+  assert.equal(categoryBlocks.length, 3);
+  for (const block of categoryBlocks) {
+    assert.match(block, /USD&nbsp;19\.99/, 'the category card carries the price as well');
+    assert.match(block, /Shipping not stated/, 'and the same honest note about shipping');
+  }
+});
+
+test('and where a delivered total IS verified, the card says THAT, with no unknown note', async () => {
+  const db = await publishedD1(1);
+  /*
+   * Set directly, as services/catalog does for the same branch: no authorised
+   * feed states shipping yet, so the publisher cannot produce this state from
+   * a fixture — but the renderer must be ready for the day one does, and must
+   * not then bury the all-in figure under an item price.
+   */
+  await db
+    .prepare(
+      `UPDATE catalog_published_product SET from_price_minor = 2450, from_currency = 'USD'
+        WHERE last_generation IS NULL`,
+    )
+    .run();
+
+  const body = await (
+    await handleCatalogPage(get(), { CATALOG: db, ASSETS: assets(false).binding }, 'n')
+  ).text();
+  const [block] = priceBlocks(body);
+
+  assert.match(block, /USD&nbsp;24\.50/, 'the verified delivered cost leads');
+  assert.match(block, /delivered total/, 'and is named as the all-in figure it is');
+  assert.doesNotMatch(block, /Shipping not stated/, 'nothing about shipping is unknown here');
+  assert.doesNotMatch(block, /item price/, 'and the item price does not compete with it');
+});
+
 test('A PUBLISHED PRODUCT HAS A DETAIL PAGE, and an unpublished slug still does not', async () => {
   const db = await publishedD1();
   const env = { CATALOG: db, ASSETS: assets(false).binding };

@@ -54,6 +54,27 @@ export interface PublishedProduct {
    * delivered cost belongs is the half-truth the catalogue refuses to publish.
    */
   readonly fromPrice: Money | null;
+  /**
+   * The lowest ITEM price a merchant has actually published for this product,
+   * or null.
+   *
+   * NOT a delivered cost and never to be rendered as one: it excludes
+   * shipping and fees, exactly like `itemPrice()` in offer.ts, whose rule it
+   * reproduces in SQL. It exists because a listing that showed only
+   * `fromPrice` showed NO price at all for the whole live catalogue — every
+   * card read "Shipping not stated" and nothing else, while the product's own
+   * page stated the merchant's price. Refusing to publish a delivered total
+   * nobody stated is right; refusing to show the price that WAS published is
+   * a different thing, and it made the listing less honest rather than more.
+   *
+   * Read live from the offers rather than denormalised into the published row,
+   * so a card cannot quote a price the product page contradicts.
+   *
+   * Null where no active offer of an approved merchant carries a price, and
+   * null where those offers disagree about the currency — there is no
+   * authorised exchange rate in this system, so there is no lowest.
+   */
+  readonly fromItemPrice: Money | null;
   readonly offerCount: number;
 }
 
@@ -268,8 +289,20 @@ export class PublicCatalogue {
       .bind(...bind, limit, offset)
       .all<Record<string, unknown>>();
 
+    /*
+     * ONE MORE QUERY FOR THE WHOLE PAGE, not a join per row — the shape this
+     * table was denormalised to avoid. It reads offers for the products this
+     * page actually shows, so the work is bounded by the page size and not by
+     * the catalogue.
+     */
+    const itemPrices = await this.lowestItemPrices(
+      rows.results.map((row) => String(row.product_id)),
+    );
+
     return {
-      items: rows.results.map(toPublished),
+      items: rows.results.map((row) =>
+        toPublished(row, itemPrices.get(String(row.product_id)) ?? null),
+      ),
       total: exactInteger(counted?.n ?? 0, 'total'),
       limit,
       offset,
@@ -316,6 +349,80 @@ export class PublicCatalogue {
       brand: String(row.brand),
       count: exactInteger(row.n, 'count'),
     }));
+  }
+
+  /**
+   * The lowest published item price for each of these products.
+   *
+   * WHY THIS IS NOT A COLUMN. `catalog_published_product` is denormalised so a
+   * listing needs no join, and a stored item price would have fitted that
+   * pattern — but it would also have been a SNAPSHOT, free to disagree with
+   * the offers the product's own page reads live. A card reading USD 109.99
+   * beside a page reading USD 119.99 is precisely the half-truth this
+   * catalogue exists to refuse, so the figure is read from the offers that are
+   * live now.
+   *
+   * GATED EXACTLY AS `bySlug` GATES ITS OFFERS: active offers of approved
+   * merchants only. An offer row outlives the publication that included it, so
+   * a withdrawn merchant's price must not survive in a listing either.
+   *
+   * The CASE reproduces `itemPrice()` in offer.ts — the lower of list and sale
+   * — in SQL. It is the one place in this file that restates a rule from
+   * elsewhere, and it is restated rather than re-derived because the
+   * alternative is reading every offer of every listed product into the
+   * Worker to take a minimum.
+   */
+  private async lowestItemPrices(
+    productIds: readonly string[],
+  ): Promise<ReadonlyMap<string, Money>> {
+    const lowest = new Map<string, Money>();
+    if (productIds.length === 0) return lowest;
+
+    /*
+     * CHUNKED AT 50 BIND PARAMETERS. D1 refuses a statement carrying more
+     * than 100 of them (measured), and a listing may ask for 100 rows — so a
+     * single IN list would fail on exactly the widest page a URL can request,
+     * which is the page where a missing price would be most visible.
+     */
+    for (let start = 0; start < productIds.length; start += 50) {
+      const chunk = productIds.slice(start, start + 50);
+      const rows = await this.db
+        .prepare(
+          `SELECT po.product_id AS product_id,
+                  MIN(CASE
+                        WHEN o.sale_price_minor IS NOT NULL
+                         AND o.sale_price_minor < o.list_price_minor
+                        THEN o.sale_price_minor
+                        ELSE o.list_price_minor
+                      END) AS minor,
+                  COUNT(DISTINCT o.currency) AS currencies,
+                  MIN(o.currency) AS currency
+             FROM catalog_product_offer AS po
+             JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
+             JOIN catalog_merchant AS m ON m.id = o.merchant_id
+            WHERE po.product_id IN (${chunk.map(() => '?').join(',')})
+              AND o.state = 'active'
+              AND m.relationship = 'approved'
+            GROUP BY po.product_id`,
+        )
+        .bind(...chunk)
+        .all<Record<string, unknown>>();
+
+      for (const row of rows.results) {
+        if (row.minor === null || row.minor === undefined) continue;
+        /*
+         * Offers in more than one currency have no lowest price, and the
+         * minimum above would have compared two different units. Null is the
+         * honest answer; a converted one would be invented.
+         */
+        if (exactInteger(row.currencies, 'currencies') > 1) continue;
+        lowest.set(String(row.product_id), {
+          amountMinor: exactInteger(row.minor, 'item_price_minor'),
+          currency: String(row.currency),
+        });
+      }
+    }
+    return lowest;
   }
 
   /**
@@ -403,9 +510,16 @@ export class PublicCatalogue {
       .bind(productId)
       .all<Record<string, unknown>>();
 
+    /*
+     * The detail page needs no extra query for its item price: the offers are
+     * already here, and the listing's figure is derived from the same rule
+     * over the same gated set.
+     */
+    const publicOffers = offers.results.map(toPublicOffer);
+
     return {
-      ...toPublished(row),
-      offers: offers.results.map(toPublicOffer),
+      ...toPublished(row, lowestItemPrice(publicOffers)),
+      offers: publicOffers,
       specifications: specifications.results.map((spec) => ({
         label: String(spec.label),
         value: String(spec.value),
@@ -510,7 +624,13 @@ function normaliseQuery(value: string): string {
     .trim();
 }
 
-function toPublished(row: Record<string, unknown>): PublishedProduct {
+/*
+ * `fromItemPrice` is a PARAMETER rather than a column, because it is not one.
+ * The published row carries the delivered from-price that publication decided;
+ * the item price is read from the offers that are live right now, so that a
+ * card and the product page it links to cannot quote different figures.
+ */
+function toPublished(row: Record<string, unknown>, fromItemPrice: Money | null): PublishedProduct {
   const minor = row.from_price_minor;
   return {
     productId: String(row.product_id),
@@ -529,8 +649,29 @@ function toPublished(row: Record<string, unknown>): PublishedProduct {
             amountMinor: exactInteger(minor, 'from_price_minor'),
             currency: String(row.from_currency),
           },
+    fromItemPrice,
     offerCount: exactInteger(row.offer_count ?? 0, 'offer_count'),
   };
+}
+
+/**
+ * The lowest of these offers' item prices, or null.
+ *
+ * The same rule `rankOffers` applies to delivered costs: a single currency or
+ * no answer. Mixed currencies have no lowest without an exchange rate, and
+ * this system is not authorised to hold one.
+ */
+function lowestItemPrice(offers: readonly { readonly itemPrice: Money }[]): Money | null {
+  let lowest: Money | null = null;
+  for (const offer of offers) {
+    if (lowest === null) {
+      lowest = offer.itemPrice;
+      continue;
+    }
+    if (offer.itemPrice.currency !== lowest.currency) return null;
+    if (offer.itemPrice.amountMinor < lowest.amountMinor) lowest = offer.itemPrice;
+  }
+  return lowest;
 }
 
 function toPublicOffer(row: Record<string, unknown>): PublicOffer {

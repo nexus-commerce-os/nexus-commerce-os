@@ -967,6 +967,7 @@ button{background:var(--accent);color:#fff;border-color:transparent;font-weight:
 .ht-meta{color:var(--muted);font-size:13px}
 .ht-price{margin-top:10px;font-size:17px;font-variant-numeric:tabular-nums}
 .ht-unknown{color:var(--warn);font-size:13px;font-weight:600}
+.ht-pricenote{display:block;font-size:12px;font-weight:400;color:var(--muted);letter-spacing:.02em}
 table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
 th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
 th{color:var(--muted);font-weight:600}
@@ -1018,6 +1019,51 @@ function renderEmptyCatalogue(): string {
  * ("a from-price only where a delivered total is known") must not have two
  * implementations.
  */
+/**
+ * WHAT A CARD IS ALLOWED TO SAY ABOUT PRICE.
+ *
+ * Three states, and they are not interchangeable:
+ *
+ *   a delivered total is known  → show it, and say that is what it is;
+ *   only an item price is known → show THAT, say it is an item price, and keep
+ *                                 saying shipping was never stated;
+ *   no merchant published either → say so, and show no figure.
+ *
+ * The middle state is every product on the live site, and the cards used to
+ * render it as "Shipping not stated" and nothing else — no price at all, on a
+ * listing whose own lede promises "every price here is one a merchant has
+ * published". The product page had the figure the whole time. Showing it is
+ * not a softening of the delivered-cost rule: the item price is labelled as an
+ * item price, the unknown shipping is still stated in the same breath, and no
+ * total is claimed, implied, or left to the reader to assume is zero.
+ *
+ * WHAT MUST NEVER HAPPEN HERE: an item price printed bare, where a delivered
+ * total belongs. That is the half-truth every competitor publishes and the
+ * reason this site exists.
+ */
+function cardPrice(item: PublishedProduct): string {
+  if (item.fromPrice !== null) {
+    return `${money(item.fromPrice)}<span class="ht-pricenote">delivered total</span>`;
+  }
+  if (item.fromItemPrice === null) {
+    /*
+     * No offer of an approved merchant carries a price — or the offers are in
+     * currencies with no authorised rate between them, so there is no lowest
+     * one. Either way there is no published figure to show, and "shipping not
+     * stated" would be answering a question nobody got to ask.
+     */
+    return '<span class="ht-unknown">No price published</span>';
+  }
+  return (
+    `${money(item.fromItemPrice)}` +
+    `<span class="ht-pricenote">${
+      item.offerCount > 1 ? 'lowest item price' : 'item price'
+    }</span>` +
+    // The wording the rest of the site uses for this, unchanged.
+    `<span class="ht-unknown">Shipping not stated</span>`
+  );
+}
+
 function renderCards(items: readonly PublishedProduct[]): string {
   if (items.length === 0) {
     return `<div class="ht-empty"><strong>Nothing matches that.</strong>Try a different search, or <a href="/products">see everything</a>.</div>`;
@@ -1027,7 +1073,7 @@ function renderCards(items: readonly PublishedProduct[]): string {
       (item) => `<li class="ht-card">
           <a href="/products/${encodeURIComponent(item.slug)}">${escapeHtml(item.title)}</a>
           <div class="ht-meta">${item.brand === null ? '—' : escapeHtml(item.brand)} · ${item.offerCount} offer${item.offerCount === 1 ? '' : 's'}</div>
-          <div class="ht-price">${money(item.fromPrice)}</div>
+          <div class="ht-price">${cardPrice(item)}</div>
           <div class="ht-meta">Verified ${when(item.dataVerifiedAt)}</div>
         </li>`,
     )
