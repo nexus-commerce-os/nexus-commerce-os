@@ -138,15 +138,23 @@ test('the CSP grants a nonce, and a different one each time', async () => {
   assert.notEqual(a, b, 'a nonce that is reused is not a nonce');
 });
 
-test('THE CSP MATCHES THE POLICY public/_headers STATES, script-src aside', async () => {
+test('THE CSP MATCHES THE POLICY public/_headers STATES, bar two nonce directives', async () => {
   /*
    * One policy, written once. The pages' policy lives in `public/_headers`
    * and is read by the asset service; this response is generated here and
    * cannot use that file, so the directives are restated in code — and if the
    * two ever disagree, a reader comparing them has no way to tell which one
-   * the site actually enforces. `script-src` is the single intended
-   * difference: these documents carry this response's nonce.
+   * the site actually enforces.
+   *
+   * TWO directives differ, both on purpose and both in the same direction:
+   * `script-src` and `style-src` carry this response's nonce. The file has to
+   * allow 'unsafe-inline' for styles because it covers Next's static export,
+   * whose critical CSS the build inlines and no nonce can reach; a document
+   * generated here emits one <style> and can carry the nonce. So the code's
+   * policy is STRICTER than the file's, never looser, and the assertions
+   * below name each difference rather than excusing a set of them.
    */
+  const noncedDirectives = new Set(['script-src', 'style-src']);
   const { readFile } = await import('node:fs/promises');
   const stated = await readFile(join(packageRoot, 'public', '_headers'), 'utf8');
   const fromFile = /Content-Security-Policy:\s*(.+)/.exec(stated)?.[1]?.trim();
@@ -170,10 +178,22 @@ test('THE CSP MATCHES THE POLICY public/_headers STATES, script-src aside', asyn
   const wanted = directives(fromFile);
   const actual = directives(served);
   for (const [name, value] of wanted) {
-    if (name === 'script-src') continue;
+    if (noncedDirectives.has(name)) continue;
     assert.equal(actual.get(name), value, `${name} differs from public/_headers`);
   }
-  assert.match(actual.get('script-src') ?? '', /^'self' 'nonce-/);
+  for (const name of noncedDirectives) {
+    assert.match(
+      actual.get(name) ?? '',
+      /^'self' 'nonce-/,
+      `${name} must grant this response's nonce and nothing wider`,
+    );
+  }
+  assert.match(
+    wanted.get('style-src') ?? '',
+    /'unsafe-inline'/,
+    'if the static export stops needing unsafe-inline, drop it there and the ' +
+      'two policies become identical — this assertion is the reminder',
+  );
 });
 
 test('the sitemap is hardened too, and keeps its own content type and cache', async () => {
@@ -237,4 +257,33 @@ test('the JSON API keeps its own stricter policy rather than the document one', 
   assert.equal(response.status, 200);
   await assertHardened(response, '/api/catalog/summary');
   assert.match(response.headers.get('content-type') ?? '', /application\/json/);
+});
+
+test('THE INLINE STYLE CARRIES THE SAME NONCE THE CSP GRANTS', async () => {
+  /*
+   * `public/_headers` has to allow 'unsafe-inline' for styles, because it
+   * covers Next's static export, which inlines critical CSS the build
+   * generates and no nonce can reach. These documents are generated here and
+   * emit exactly one <style>, so it takes the nonce instead — and
+   * `scripts/verify-headers.mjs` refuses 'unsafe-inline' anywhere in
+   * worker/index.ts for exactly that reason.
+   *
+   * Which makes this test the one that matters: if the <style> tag and the
+   * CSP ever disagree, the browser drops every rule on the page and the
+   * catalogue renders unstyled. There is no error, no failing request and
+   * nothing in a log — the page simply looks broken.
+   */
+  const env = { CATALOG: await publishedD1(3), ASSETS: forbiddenAssets() };
+  const response = await worker.fetch(get('/products'), env);
+  const html = await response.text();
+  const csp = response.headers.get('content-security-policy') ?? '';
+
+  const granted = [...csp.matchAll(/'nonce-([A-Za-z0-9+/=]+)'/g)].map((m) => m[1]);
+  assert.equal(new Set(granted).size, 1, `script-src and style-src must grant ONE nonce: ${csp}`);
+
+  assert.doesNotMatch(csp, /'unsafe-inline'/, "the nonce exists so 'unsafe-inline' is not needed");
+
+  const onStyle = /<style nonce="([^"]+)"/.exec(html)?.[1];
+  assert.ok(onStyle, 'the inline <style> must carry a nonce or the browser drops all the CSS');
+  assert.equal(onStyle, granted[0], 'and it must be the nonce the CSP actually granted');
 });

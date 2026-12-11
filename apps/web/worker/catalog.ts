@@ -887,7 +887,6 @@ function clampTitle(value: string, max: number): string {
 }
 
 function page(body: string, nonce: string, status: number, meta: PageMeta): Response {
-  void nonce;
   /*
    * The site name is attached AFTER the trim, never trimmed with it. Trimming
    * the joined string preserved the wrong tail — " — Honest Total", which
@@ -914,7 +913,7 @@ ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''
 <meta property="og:description" content="${escapeHtml(description)}">
 <meta property="og:url" content="${escapeHtml(meta.canonical)}">
 <meta name="twitter:card" content="summary">
-<style>${STYLE}</style>${structured}
+<style nonce="${nonce}">${STYLE}</style>${structured}
 </head><body>
 <header class="ht-top">
   <a class="ht-brand" href="/">Honest&nbsp;Total</a>

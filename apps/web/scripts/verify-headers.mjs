@@ -125,7 +125,8 @@ const bareResponses = worker
   .filter(([, line]) => /new Response\(/.test(line) && !/SECURITY_HEADERS/.test(line));
 
 /*
- * TWO places legitimately build a Response, and both must keep their headers.
+ * THREE places legitimately build a Response, and all three must keep their
+ * headers.
  *
  *   json()       — the Worker's own JSON answers, carrying SECURITY_HEADERS.
  *   serveAsset() — an asset re-emitted with a per-response CSP nonce. It does
@@ -133,8 +134,16 @@ const bareResponses = worker
  *                  (`default-src 'none'`) and would break every page. It
  *                  copies the asset's own headers instead, so `public/_headers`
  *                  stays the one place the page policy is written.
+ *   withDocumentSecurity()
+ *                — the catalogue and sitemap routes, which render from D1 and
+ *                  so never reach the asset service. THIS SCRIPT CAUGHT THEM
+ *                  MISSING: measured on production on 11 December 2026,
+ *                  /products and /products/category/* were the only pages on
+ *                  the site with no CSP, no HSTS and no frame protection,
+ *                  because `public/_headers` is not applied to responses a
+ *                  Worker generates. Its entire job is to put them back.
  *
- * Admitting a second path is only safe if that path is checked, so it is —
+ * Admitting a path is only safe if that path is checked, so each one is —
  * below, and more closely than the line-position rule ever checked json().
  */
 const workerLines = worker.split(/\r?\n/);
@@ -145,6 +154,7 @@ const windowAfter = (pattern, span) => {
 const allowedWindows = [
   windowAfter(/const json = /, 6),
   windowAfter(/async function serveAsset\(/, 80),
+  windowAfter(/function withDocumentSecurity\(/, 14),
 ].filter(Boolean);
 
 const stray = bareResponses.filter(
@@ -154,6 +164,40 @@ for (const [n] of stray) {
   failures.push(
     `worker/index.ts:${n} builds a Response outside json() or serveAsset() — it would carry no security headers`,
   );
+}
+
+/*
+ * THE DOCUMENT PATH, ASSERTED RATHER THAN TRUSTED, because admitting it to
+ * the list above is only safe if what it does is checked.
+ *
+ * Each of these is a way the function could exist and still leave a page
+ * unprotected — which is the state production was actually in.
+ */
+if (/function withDocumentSecurity\(/.test(worker)) {
+  const checks = [
+    [
+      /const sitemap = await handleSitemap\([^]*?withDocumentSecurity\(sitemap/,
+      'the sitemap route returns without withDocumentSecurity',
+    ],
+    [
+      /const api = await handleCatalogApi\([^]*?withDocumentSecurity\(api/,
+      'the catalogue API returns without withDocumentSecurity',
+    ],
+    [
+      /const catalogPage = await handleCatalogPage\([^]*?withDocumentSecurity\(catalogPage/,
+      'the catalogue page returns without withDocumentSecurity',
+    ],
+    [/'strict-transport-security':/, 'documentHeaders states no strict-transport-security'],
+    [/'content-security-policy':/, 'documentHeaders states no content-security-policy'],
+    [
+      /if \(!headers\.has\(name\)\)/,
+      'withDocumentSecurity overwrites headers a response set for itself — ' +
+        'the API has a stricter policy than a document and must keep it',
+    ],
+  ];
+  for (const [pattern, complaint] of checks) {
+    if (!pattern.test(worker)) failures.push(complaint);
+  }
 }
 
 /*
@@ -176,7 +220,10 @@ if (/async function serveAsset\(/.test(worker)) {
       "a script with src is already covered by 'self' and must not also be given a nonce",
     ],
     [/EXECUTABLE_TYPES/, 'only executable script types should receive the grant'],
-    [/script-src \$\{sources\.trim\(\)\} 'nonce-/, 'the nonce must be ADDED to script-src, not replace it'],
+    [
+      /script-src \$\{sources\.trim\(\)\} 'nonce-/,
+      'the nonce must be ADDED to script-src, not replace it',
+    ],
   ];
   for (const [pattern, why] of nonceChecks) {
     if (!pattern.test(worker)) failures.push(`nonce CSP: ${why}`);

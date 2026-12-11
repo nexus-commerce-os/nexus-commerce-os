@@ -179,7 +179,17 @@ function documentHeaders(nonce: string): Record<string, string> {
     'referrer-policy': 'strict-origin-when-cross-origin',
     'content-security-policy':
       `default-src 'self'; script-src 'self' 'nonce-${nonce}'; ` +
-      "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
+      /*
+       * STYLE-SRC TAKES THE NONCE TOO, where `public/_headers` has to allow
+       * 'unsafe-inline'. That file covers Next's static export, which inlines
+       * critical CSS the build generates and no nonce can reach. These
+       * documents are generated HERE and emit exactly one <style>, so it can
+       * carry the same nonce as the script — and `scripts/verify-headers.mjs`
+       * refuses 'unsafe-inline' anywhere in this file for precisely this
+       * reason: the nonce exists to avoid it. The guard was right.
+       */
+      `style-src 'self' 'nonce-${nonce}'; ` +
+      "img-src 'self' data:; font-src 'self'; " +
       "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; " +
       "base-uri 'none'; object-src 'none'; upgrade-insecure-requests",
     'strict-transport-security': 'max-age=31536000; includeSubDomains',
