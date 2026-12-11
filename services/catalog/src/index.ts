@@ -393,3 +393,18 @@ export {
   type CjAdvertiser,
   type RelationshipVerdict,
 } from './retrieval/cj-relationship';
+
+/*
+ * Commission reporting, where ZERO AND UNKNOWN ARE DIFFERENT TYPES — both
+ * render as "$0.00" in anything that stores a number, and one means the links
+ * work while the other means nobody knows whether they do.
+ */
+export {
+  commissionQuery,
+  describeCommissionReport,
+  fetchCommissionReport,
+  type CommissionAmount,
+  type CommissionQuery,
+  type CommissionReport,
+  type CommissionTotals,
+} from './retrieval/cj-commission';
