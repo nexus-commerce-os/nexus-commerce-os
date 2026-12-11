@@ -22,8 +22,8 @@
  * It needs `wrangler` on PATH and an authenticated session, so it belongs in
  * a deploy step rather than in CI, which has neither.
  */
-import { execSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 const argv = process.argv.slice(2);
@@ -108,15 +108,53 @@ for (const file of files) {
 }
 
 /*
- * `execSync` with a shell, not `execFileSync`: wrangler is a `.cmd` shim on
- * Windows and spawning one without a shell fails with EINVAL. The SQL is
- * written by this file and contains no interpolated input beyond table names
- * that came out of the migrations, so double-quoting it is sufficient.
+ * WRANGLER WITHOUT A SHELL.
+ *
+ * The obvious spelling — build one command string and hand it to a shell — is
+ * a command injection, and CodeQL said so at high severity on the first push
+ * of this file. The table names below come from the repository's own
+ * migrations rather than from anyone untrusted, so it was not exploitable
+ * today; it was one careless caller away from being so, and the fix is
+ * cheaper than the argument.
+ *
+ * `execFileSync` with no shell is also why the binary is resolved by hand:
+ * `npx wrangler` resolves through a `.cmd` shim on Windows, which cannot be
+ * spawned without one (EINVAL). Running node on wrangler's own entry point
+ * sidesteps both problems.
  */
+const wranglerEntry = (() => {
+  let dir = resolve(wranglerCwd);
+  for (;;) {
+    const candidate = join(dir, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir) {
+      console.error(
+        `check-schema-drift: no wrangler installed at or above ${wranglerCwd}.\n` +
+          '  It is not a dependency of this repository root — pass --cwd apps/web,\n' +
+          '  or any directory that has it.',
+      );
+      process.exit(2);
+    }
+    dir = parent;
+  }
+})();
+
 const query = (sql) => {
-  const raw = execSync(
-    `npx wrangler d1 execute ${databaseName} --remote --config "${configPath}" --json ` +
-      `--command "${sql.replace(/"/g, '\\"')}"`,
+  const raw = execFileSync(
+    process.execPath,
+    [
+      wranglerEntry,
+      'd1',
+      'execute',
+      databaseName,
+      '--remote',
+      '--config',
+      configPath,
+      '--json',
+      '--command',
+      sql,
+    ],
     {
       cwd: wranglerCwd,
       encoding: 'utf8',
@@ -131,6 +169,7 @@ const query = (sql) => {
   const parsed = JSON.parse(raw.slice(start));
   return parsed[0].results;
 };
+
 
 
 let live;

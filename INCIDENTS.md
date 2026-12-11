@@ -136,6 +136,17 @@ database whether it has them. Against production it reports 23 tables and 7
 added columns present. Proved to fail by adding a probe migration naming a
 table and a column that do not exist — it listed both and exited non-zero.
 
+**And the check itself had a high-severity flaw on its first push.** The
+obvious spelling of "run wrangler" — build one command string, hand it to a
+shell — is a command injection, and CodeQL blocked the merge saying so. The
+table names it interpolates come from this repository's own migrations, so it
+was not exploitable; it was one careless caller away from being so. Fixed by
+dropping the shell entirely: `execFileSync` on node with wrangler's own entry
+point and an argument array. That is also why the binary is resolved by hand —
+`npx wrangler` goes through a `.cmd` shim on Windows, which cannot be spawned
+without a shell (EINVAL). **The gate caught a real fault in the code written
+to close an incident, which is the gate working.**
+
 **Honest limits.** It needs an authenticated wrangler session, so it belongs
 in a deploy step and not in CI, which has neither — `--cwd` exists because
 wrangler is not a dependency of this repository's root. And like the smoke
