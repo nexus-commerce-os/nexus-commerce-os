@@ -22,6 +22,12 @@
  * of the pipeline are currently broken — which is exactly the thing an
  * attacker would most like to read.
  *
+ * ITS OWN PULSE. When the pipeline is healthy this writes no alert, so an
+ * empty alert table would mean either "checked, all well" or "this Worker has
+ * not run since November" — the very ambiguity it was built to remove, turned
+ * on itself. So every run also stamps one row in `catalog_watchdog_run`,
+ * last, after the alert writes. Stale heartbeat, dead watchdog.
+ *
  * WHERE THE ALERTS GO. Into `catalog_alert`, which persists them, and into
  * this Worker's own log. No delivery channel is wired up because adding one
  * would mean either a paid service or a destination only the founder can
@@ -30,7 +36,11 @@
  * later is a secret and not a rewrite.
  */
 import type { D1Like } from '../../../services/catalog/dist/worker.js';
-import { boundEnvironment, runWatchdog } from '../../../services/catalog/dist/worker.js';
+import {
+  boundEnvironment,
+  recordHeartbeat,
+  runWatchdog,
+} from '../../../services/catalog/dist/worker.js';
 
 interface Env {
   readonly CATALOG: D1Database;
@@ -74,6 +84,24 @@ export default {
         outcome: 'refused',
         detail: `the bound database says environment=${String(environment)}`,
       });
+      /*
+       * A refusal still counts as a pulse, and it is recorded in whichever
+       * database this Worker is actually bound to. Someone reading the
+       * staging database then sees that the watchdog ran and declined; and if
+       * production was mis-bound, ITS heartbeat goes stale, which is the
+       * signal. Its own failure must not mask the refusal above, so it is
+       * logged rather than thrown.
+       */
+      try {
+        await recordHeartbeat(db, new Date(event.scheduledTime), 0, 'refused');
+      } catch (error) {
+        log({
+          at,
+          cron: event.cron,
+          outcome: 'heartbeat-failed',
+          detail: (error as Error).message,
+        });
+      }
       return;
     }
 

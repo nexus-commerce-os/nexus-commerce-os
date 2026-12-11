@@ -23,6 +23,7 @@ import {
   SOURCE_FAILING_AFTER,
   assess,
   plan,
+  recordHeartbeat,
   runWatchdog,
 } from '../dist/index.js';
 import { createSqliteD1, d1Schema } from './helpers/sqlite-d1.mjs';
@@ -400,4 +401,98 @@ test('A SKIPPED IMPORT IS NOT CONSULTED, because it did not look', async () => {
     'the no-op run must be passed over in favour of the one that imported',
   );
   assert.match(result.raised[0].detail, /60 of 218/);
+});
+
+/*
+ * ITS OWN PULSE.
+ *
+ * A healthy watchdog writes no alert, so an empty alert table means either
+ * "checked, all well" or "this Worker has not run since November" — the very
+ * ambiguity the watchdog was built to remove, turned on itself. Measured on
+ * 11 Dec 2026: the table was legitimately empty and there was no way to tell
+ * from the data whether the 16:41 check had happened at all.
+ */
+test('A HEALTHY CHECK STILL LEAVES A PULSE', async () => {
+  const db = await dbWithCycle(hoursAgo(2));
+
+  const result = await runWatchdog(db, NOW);
+  assert.deepEqual(result.raised, [], 'nothing should be wrong in this fixture');
+
+  const beat = await db.prepare('SELECT * FROM catalog_watchdog_run').first();
+  assert.ok(beat, 'a run that raises nothing must still say that it ran');
+  assert.equal(beat.last_checked_at, NOW.toISOString());
+  assert.equal(Number(beat.conditions_open), 0);
+  assert.equal(beat.outcome, 'checked');
+});
+
+test('THE PULSE IS ONE ROW, NOT A HISTORY', async () => {
+  /*
+   * An hourly cron would put nine thousand rows a year into a table nobody
+   * queries for trends. How often it ran is not the question; whether it ran
+   * RECENTLY is.
+   */
+  const db = await dbWithCycle(hoursAgo(2));
+  await runWatchdog(db, NOW);
+  const later = new Date(NOW.getTime() + 3_600_000);
+  await runWatchdog(db, later);
+
+  const rows = await db.prepare('SELECT * FROM catalog_watchdog_run').all();
+  assert.equal(rows.results.length, 1, 'one row, overwritten');
+  assert.equal(rows.results[0].last_checked_at, later.toISOString());
+});
+
+test('THE PULSE CARRIES WHAT WAS FOUND, so one read answers both questions', async () => {
+  const db = await dbWithCycle(hoursAgo(20)); // long enough to be a missed cycle
+
+  const result = await runWatchdog(db, NOW);
+  assert.ok(result.open > 0, 'this fixture must raise something');
+
+  const beat = await db.prepare('SELECT * FROM catalog_watchdog_run').first();
+  assert.equal(
+    Number(beat.conditions_open),
+    result.open,
+    'the heartbeat must agree with the alert table it was written beside',
+  );
+});
+
+test('A PULSE IS NOT STAMPED WHEN THE ALERT WRITES FAIL', async () => {
+  /*
+   * THE WHOLE POINT. If the watchdog cannot record what it found, it must not
+   * report itself healthy — a fresh heartbeat over failed writes is a lie in
+   * the reassuring direction, which is the kind this project keeps finding.
+   *
+   * So the heartbeat is written last. Here the alert table is removed to make
+   * the writes fail; the call throws, and no pulse is left behind.
+   */
+  const db = await dbWithCycle(hoursAgo(20)); // will try to raise a missed cycle
+  await db.prepare('DROP TABLE catalog_alert').run();
+
+  await assert.rejects(() => runWatchdog(db, NOW));
+
+  const beat = await db.prepare('SELECT * FROM catalog_watchdog_run').first();
+  assert.equal(beat, null, 'a watchdog that could not record its findings is not healthy');
+});
+
+test('A REFUSAL IS A PULSE TOO', async () => {
+  /*
+   * Refusing a non-production database is correct behaviour, not death. The
+   * Worker records it in whichever database it is actually bound to, so a
+   * mis-bound production database shows a STALE pulse — which is the signal.
+   */
+  const db = await dbWithCycle(hoursAgo(2));
+
+  await recordHeartbeat(db, NOW, 0, 'refused');
+
+  const beat = await db.prepare('SELECT * FROM catalog_watchdog_run').first();
+  assert.equal(beat.outcome, 'refused');
+  assert.equal(beat.last_checked_at, NOW.toISOString());
+});
+
+test('THE PULSE REJECTS AN OUTCOME IT DOES NOT UNDERSTAND', async () => {
+  const db = await dbWithCycle(hoursAgo(2));
+  await assert.rejects(
+    () => recordHeartbeat(db, NOW, 0, 'probably fine'),
+    /CHECK|constraint/i,
+    'the column is constrained in the migration, not only in TypeScript',
+  );
 });

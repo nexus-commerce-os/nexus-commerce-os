@@ -168,6 +168,44 @@ problem this was built to solve in the first place.
 **Cost:** zero for a webhook. Zero for email on a free tier, which at a few
 alerts a month will not be exceeded.
 
+### Until you pick one, here is how to look
+
+Two commands. You need neither an account nor a paid tier for either; they
+read the production database you already own.
+
+**Is anything wrong right now?**
+
+```sh
+npx wrangler d1 execute honesttotal-catalog-prod --remote \
+  --config tools/catalog-watchdog/wrangler.toml \
+  --command "SELECT kind, severity, first_seen_at, seen_count, detail
+             FROM catalog_alert WHERE resolved_at IS NULL"
+```
+
+No rows means nothing is wrong — **but only if the watchdog is alive**, which
+is the second command.
+
+**Is the watchdog itself alive?**
+
+```sh
+npx wrangler d1 execute honesttotal-catalog-prod --remote \
+  --config tools/catalog-watchdog/wrangler.toml \
+  --command "SELECT last_checked_at, conditions_open, outcome
+             FROM catalog_watchdog_run"
+```
+
+A healthy watchdog raises no alert, so an empty alert table on its own means
+either "checked, all well" or "this Worker has not run since November" — and
+those are not the same thing. So every run stamps that one row. The cron is
+hourly: **`last_checked_at` more than about two hours old means the watchdog
+is dead and its silence means nothing at all.**
+
+This was added after 11 December, when the alert table was legitimately empty
+and there was no way to tell from the data whether the check had run.
+
+**Why this is not a substitute for item 4.** It makes the question answerable
+in one command instead of unanswerable. It still requires you to ask.
+
 ---
 
 ## 5 — Decide what the site is for, commercially
