@@ -72,10 +72,24 @@ quiet version of this bug is an `undefined` call inside a `try`. Verified
 against the broken bundle, where it exits 1 with the exact message, and against
 the fixed one, where both Workers pass.
 
+**Now enforced, not merely documented.** The Unit tests job builds both
+scheduled Workers the way wrangler really builds them and invokes each bundled
+`scheduled()` against a stand-in database, failing on a throw and on a handler
+that logs nothing. `--dry-run` needs no Cloudflare credentials, so it runs on
+fork pull requests too.
+
+The step has to `cd` into each Worker's directory first: every wrangler.toml
+reaches the compiler as `../../node_modules/typescript/bin/tsc`, and wrangler
+runs the `[build]` command in the INVOCATION directory rather than the
+config's — from the repo root those two levels escape the checkout. My first
+attempt did exactly that and failed with `Cannot find module
+'.../node_modules/typescript/bin/tsc'`, which is worth recording because it is
+also why a dry-run can succeed from one directory and fail from another.
+
 **What is still not covered, stated plainly.** The smoke test uses a stand-in
-database, so it proves the handler runs — not that it is correct. And it is a
-script, not yet a required CI step for the two Worker bundles; running it is
-currently part of deploying them. That is the next thing to close.
+database, so it proves the handler runs — not that it is correct. Nothing
+asserts the two entry points export the same symbols, so a Worker importing
+from `index.ts` instead of `worker.ts` is still caught only by invoking it.
 
 **Recovery.** The missed window was run once via
 `wrangler deploy --triggers "* * * * *"`, as the runner's own README documents,
