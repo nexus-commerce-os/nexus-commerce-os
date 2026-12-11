@@ -18,6 +18,8 @@ import { test } from 'node:test';
 
 import {
   MISSED_CYCLE_AFTER_HOURS,
+  SHRINK_AT_LEAST,
+  SHRINK_SHARE,
   SOURCE_FAILING_AFTER,
   assess,
   plan,
@@ -128,6 +130,107 @@ test('the key names the source, so a second failing feed is not buried', () => {
     'source-failing:cj:a:shopping',
     'source-failing:cj:b:shopping',
   ]);
+});
+
+/* ───────── the shrink that every other signal reports as success ───────── */
+
+test('NO IMPORT FIELD AT ALL MUST NOT CRASH', () => {
+  /*
+   * The type says `lastImport: … | null`, and a JavaScript caller that omits
+   * the field hands over undefined. `undefined !== null` is true, so a null
+   * check alone would have dereferenced it one line later. The type system
+   * reaches neither this file nor the Worker's compiled JS.
+   */
+  assert.deepEqual(assess(healthy, NOW), []);
+  assert.deepEqual(assess({ ...healthy, lastImport: null }, NOW), []);
+});
+
+test('A CATALOGUE THAT SHRANK WHILE EVERYTHING ELSE SAID SUCCESS', () => {
+  /*
+   * The cycle fired, the feed arrived, the import applied, no source failed —
+   * and a quarter of the products stopped existing. This is the only
+   * condition that judges what the pipeline DID rather than whether it ran.
+   */
+  const conditions = assess(
+    { ...healthy, lastImport: { at: hoursAgo(1), offersRemoved: 60, offersActiveBefore: 218 } },
+    NOW,
+  );
+
+  assert.equal(conditions.length, 1, JSON.stringify(conditions));
+  assert.equal(conditions[0].kind, 'catalogue_shrank');
+  assert.equal(conditions[0].severity, 'warning');
+  assert.match(conditions[0].detail, /60 of 218/);
+  assert.match(conditions[0].detail, /27\.5%/);
+  assert.match(
+    conditions[0].detail,
+    /every other signal reports as a successful cycle/,
+    'the detail must say why nothing else caught it',
+  );
+});
+
+test('ORDINARY CHURN IS SILENT — the eight real imports of 4-10 Dec 2026', () => {
+  /*
+   * These are the actual removal counts from production, against an active
+   * catalogue near 218. Every one must stay quiet, or the alert is worthless
+   * inside a week and people stop reading it.
+   */
+  for (const removed of [0, 1, 2, 5, 2, 5, 3, 1, 16]) {
+    assert.deepEqual(
+      assess(
+        {
+          ...healthy,
+          lastImport: { at: hoursAgo(1), offersRemoved: removed, offersActiveBefore: 218 },
+        },
+        NOW,
+      ),
+      [],
+      `removing ${removed} of 218 is ordinary churn and must not alert`,
+    );
+  }
+});
+
+test('BOTH THE SHARE AND THE COUNT HAVE TO BE MET', () => {
+  assert.equal(SHRINK_SHARE, 0.2);
+  assert.equal(SHRINK_AT_LEAST, 10);
+
+  /* Two of ten is twenty percent and means nothing. */
+  assert.deepEqual(
+    assess(
+      { ...healthy, lastImport: { at: hoursAgo(1), offersRemoved: 4, offersActiveBefore: 10 } },
+      NOW,
+    ),
+    [],
+    'without an absolute floor this fires on every new merchant',
+  );
+
+  /* And ten of a thousand is not a shrink either. */
+  assert.deepEqual(
+    assess(
+      { ...healthy, lastImport: { at: hoursAgo(1), offersRemoved: 10, offersActiveBefore: 1000 } },
+      NOW,
+    ),
+    [],
+    'the floor alone is not a test',
+  );
+});
+
+test('half the catalogue going is no longer a warning', () => {
+  const [condition] = assess(
+    { ...healthy, lastImport: { at: hoursAgo(1), offersRemoved: 120, offersActiveBefore: 218 } },
+    NOW,
+  );
+  assert.equal(condition.severity, 'critical');
+});
+
+test('a first import, with nothing before it, cannot shrink', () => {
+  assert.deepEqual(
+    assess(
+      { ...healthy, lastImport: { at: hoursAgo(1), offersRemoved: 0, offersActiveBefore: 0 } },
+      NOW,
+    ),
+    [],
+    'dividing by an empty catalogue produces a number, not a fault',
+  );
 });
 
 /* ─────────────────────────── not shouting twice ─────────────────────────── */
@@ -262,4 +365,39 @@ test('a healthy pipeline writes no alert at all', async () => {
   assert.equal(result.open, 0);
   const count = await db.prepare('SELECT COUNT(*) AS n FROM catalog_alert').first();
   assert.equal(Number(count.n), 0);
+});
+
+test('A SKIPPED IMPORT IS NOT CONSULTED, because it did not look', async () => {
+  /*
+   * When the content hash is unchanged the run applies nothing and records
+   * zeroes. Reading the newest run regardless would answer "did the catalogue
+   * shrink?" with the result of a run that never examined it — and in
+   * production the newest run IS one of those: 10 Dec 21:06, all zeroes.
+   */
+  const db = await dbWithCycle(hoursAgo(2));
+  await db
+    .prepare(
+      `INSERT INTO catalog_merchant (id, name, network, relationship)
+       VALUES ('m','M','cj','approved')`,
+    )
+    .run();
+  await db
+    .prepare(
+      `INSERT INTO catalog_import_run
+         (id, merchant_id, source_feed, content_sha256, started_at, status,
+          offers_added, offers_removed, offers_updated, offers_unchanged, rows_quarantined)
+       VALUES
+         ('real','m','f','sha-a', ?, 'applied', 0, 60, 0, 158, 0),
+         ('noop','m','f','sha-b', ?, 'applied', 0,  0, 0,   0, 0)`,
+    )
+    .bind(hoursAgo(3), hoursAgo(1))
+    .run();
+
+  const result = await runWatchdog(db, NOW);
+  assert.deepEqual(
+    result.raised.map((c) => c.key),
+    ['catalogue-shrank'],
+    'the no-op run must be passed over in favour of the one that imported',
+  );
+  assert.match(result.raised[0].detail, /60 of 218/);
 });

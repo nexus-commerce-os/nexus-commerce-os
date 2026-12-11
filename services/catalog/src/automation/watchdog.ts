@@ -36,11 +36,21 @@ export interface PipelineObservation {
     readonly consecutiveFailures: number;
     readonly lastFailureReason: string | null;
   }[];
+  /*
+   * THE NEWEST APPLIED IMPORT, which is the only place a SILENT SHRINK is
+   * visible. Null when no import has ever been applied.
+   */
+  readonly lastImport: {
+    readonly at: string;
+    readonly offersRemoved: number;
+    /** Offers active BEFORE that import, so a share can be computed. */
+    readonly offersActiveBefore: number;
+  } | null;
 }
 
 export interface AlertCondition {
   readonly key: string;
-  readonly kind: 'missed_cron' | 'cycle_failed' | 'source_failing';
+  readonly kind: 'missed_cron' | 'cycle_failed' | 'source_failing' | 'catalogue_shrank';
   readonly severity: 'warning' | 'critical';
   readonly detail: string;
 }
@@ -66,6 +76,29 @@ export const MISSED_CYCLE_AFTER_HOURS = 14;
  * schedule it means a day and a half of a merchant's prices going stale.
  */
 export const SOURCE_FAILING_AFTER = 3;
+
+/*
+ * A CATALOGUE THAT SHRINKS WHILE EVERY CHECK SAYS "OK".
+ *
+ * This is the failure none of the conditions above can see. The cycle fires,
+ * the feed is retrieved, the import applies, zero sources fail — and forty
+ * percent of the products quietly stop existing, because the provider
+ * truncated its export, or changed a column, or an advertiser pulled a
+ * product line. Every signal the pipeline emits says success. The site is
+ * simply smaller, and nobody is told.
+ *
+ * CALIBRATED, not guessed. The eight scheduled imports from 4 to 10 Dec 2026
+ * removed 0, 1, 2, 5, 2, 5, 3 and 1 offers against an active catalogue of
+ * ~218 — so ordinary churn peaks near 2.3%. Twenty percent is an order of
+ * magnitude above that: it cannot fire on a merchant discontinuing a few
+ * items, and it cannot miss a feed that lost a quarter of its rows.
+ *
+ * THE FLOOR MATTERS AS MUCH AS THE SHARE. With ten offers, losing two is
+ * twenty percent and means nothing. Requiring an absolute count as well is
+ * what stops this alerting constantly on a small or new merchant.
+ */
+export const SHRINK_SHARE = 0.2;
+export const SHRINK_AT_LEAST = 10;
 
 /** What is wrong right now, as judged from what could be observed. */
 export function assess(observation: PipelineObservation, now: Date): readonly AlertCondition[] {
@@ -134,6 +167,37 @@ export function assess(observation: PipelineObservation, now: Date): readonly Al
         `${source.id} has failed ${source.consecutiveFailures} times in a row` +
         (source.lastFailureReason === null ? '' : `: ${source.lastFailureReason}`),
     });
+  }
+
+  /* ── a catalogue that shrank while everything reported success ── */
+  const seen = observation.lastImport;
+  /*
+   * `if (seen)` and not `seen !== null`: the type says null, and a JavaScript
+   * caller that simply omits the field hands over undefined, which is not
+   * null and would have dereferenced it one line later. The type system does
+   * not reach the tests or the Worker's own JS.
+   */
+  if (seen && seen.offersActiveBefore > 0) {
+    const share = seen.offersRemoved / seen.offersActiveBefore;
+    if (seen.offersRemoved >= SHRINK_AT_LEAST && share >= SHRINK_SHARE) {
+      const percent = (share * 100).toFixed(1);
+      conditions.push({
+        key: 'catalogue-shrank',
+        kind: 'catalogue_shrank',
+        /*
+         * A WARNING, NOT CRITICAL, and the distinction is honest rather than
+         * cautious. Nothing is broken that anyone here can fix: the provider
+         * sent fewer rows and the pipeline did exactly as it was told. What
+         * this says is "a human should look at why", which is what a warning
+         * is for. Half the catalogue going is a different matter.
+         */
+        severity: share >= 0.5 ? 'critical' : 'warning',
+        detail:
+          `the import at ${seen.at} removed ${seen.offersRemoved} of ` +
+          `${seen.offersActiveBefore} active offers (${percent}%), which every other ` +
+          'signal reports as a successful cycle — ordinary churn here is under 3%',
+      });
+    }
   }
 
   return conditions;
@@ -229,9 +293,44 @@ export async function observe(db: Db): Promise<PipelineObservation> {
     )
     .all<{ id: string; consecutive_failures: number; last_failure_reason: string | null }>();
 
+  /*
+   * The newest APPLIED import. A skipped one (unchanged content hash) removes
+   * nothing and reports zeroes, so judging on it would answer "did the
+   * catalogue shrink?" with the result of a run that did not look.
+   */
+  const imported = await db
+    .prepare(
+      `SELECT started_at, offers_removed, offers_added, offers_updated, offers_unchanged
+         FROM catalog_import_run
+        WHERE status = 'applied'
+          AND (offers_added + offers_removed + offers_updated + offers_unchanged) > 0
+        ORDER BY started_at DESC LIMIT 1`,
+    )
+    .first<{
+      started_at: string;
+      offers_removed: number | null;
+      offers_added: number | null;
+      offers_updated: number | null;
+      offers_unchanged: number | null;
+    }>();
+
+  /*
+   * The denominator is what was active BEFORE the import, reconstructed from
+   * the run's own counters: everything it touched and kept, plus what it took
+   * away. `rows_total` would be the obvious column and it is NULL on every
+   * row in production, so it cannot be used.
+   */
+  const removed = Number(imported?.offers_removed ?? 0);
+  const before =
+    removed + Number(imported?.offers_updated ?? 0) + Number(imported?.offers_unchanged ?? 0);
+
   return {
     lastScheduledCycleAt: cycle?.started_at ?? null,
     lastScheduledOutcome: cycle?.outcome ?? null,
+    lastImport:
+      imported === null
+        ? null
+        : { at: imported.started_at, offersRemoved: removed, offersActiveBefore: before },
     sources: sources.results.map((row) => ({
       id: row.id,
       consecutiveFailures: Number(row.consecutive_failures ?? 0),
