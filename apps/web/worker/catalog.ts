@@ -97,7 +97,20 @@ const MAX_AGE_SECONDS = 60;
  * NOT `no-store`: that is for the nonce-bearing HTML the asset path serves,
  * and these responses carry no nonce.
  */
-function cacheHeaders(): Record<string, string> {
+function cacheHeaders(status = 200): Record<string, string> {
+  /*
+   * A FAILURE IS NEVER CACHED.
+   *
+   * Every response went out with the same sixty-second edge cache, including
+   * the 503 that says the catalogue could not be read. So a transient
+   * database fault kept the site down for up to a minute after the database
+   * had recovered — five, counting the stale window — and a 404 for a product
+   * that has just been published would keep saying 404.
+   *
+   * Caching an answer is a claim that it will still be true shortly. That is
+   * a reasonable claim about a price and an unreasonable one about an outage.
+   */
+  if (status >= 400) return { 'cache-control': 'no-store' };
   return {
     'cache-control': `public, max-age=0, s-maxage=${MAX_AGE_SECONDS}, stale-while-revalidate=300`,
   };
@@ -108,7 +121,7 @@ function json(body: unknown, status = 200, extra: Record<string, string> = {}): 
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
-      ...cacheHeaders(),
+      ...cacheHeaders(status),
       ...extra,
     },
   });
@@ -874,7 +887,6 @@ function clampTitle(value: string, max: number): string {
 }
 
 function page(body: string, nonce: string, status: number, meta: PageMeta): Response {
-  void nonce;
   /*
    * The site name is attached AFTER the trim, never trimmed with it. Trimming
    * the joined string preserved the wrong tail — " — Honest Total", which
@@ -901,7 +913,7 @@ ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''
 <meta property="og:description" content="${escapeHtml(description)}">
 <meta property="og:url" content="${escapeHtml(meta.canonical)}">
 <meta name="twitter:card" content="summary">
-<style>${STYLE}</style>${structured}
+<style nonce="${nonce}">${STYLE}</style>${structured}
 </head><body>
 <header class="ht-top">
   <a class="ht-brand" href="/">Honest&nbsp;Total</a>
@@ -919,7 +931,7 @@ ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''
       status,
       headers: {
         'content-type': 'text/html; charset=utf-8',
-        ...cacheHeaders(),
+        ...cacheHeaders(status),
       },
     },
   );
