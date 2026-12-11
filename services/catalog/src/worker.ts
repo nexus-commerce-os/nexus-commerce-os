@@ -150,6 +150,27 @@ export {
 export { cleanSecret } from './retrieval/feed-source';
 
 /*
+ * Commission reporting, where ZERO AND UNKNOWN ARE DIFFERENT TYPES.
+ *
+ * THIS BLOCK IS WHY THE 14:17 CYCLE OF 11 DEC 2026 NEVER RAN. The symbols
+ * were exported from `index.ts` and not from here, the runner imports from
+ * `dist/worker.js`, and esbuild bundles a missing named export as `undefined`
+ * rather than failing — so `wrangler deploy --dry-run` passed, the deploy
+ * passed, and the Worker threw "fetchCommissionReport is not a function" on
+ * its first scheduled run. Anything the runner or the watchdog imports has to
+ * be listed in BOTH entry points.
+ */
+export {
+  commissionQuery,
+  describeCommissionReport,
+  fetchCommissionReport,
+  type CommissionAmount,
+  type CommissionQuery,
+  type CommissionReport,
+  type CommissionTotals,
+} from './retrieval/cj-commission';
+
+/*
  * The watchdog, for the Worker that asks whether the pipeline is still
  * running — a question the pipeline's own records cannot answer, because a
  * cycle that never happened writes nothing.

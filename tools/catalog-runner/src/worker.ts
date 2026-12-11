@@ -120,42 +120,6 @@ export default {
       return typeof env[ref] === 'string' ? cleanSecret(env[ref] as string) : undefined;
     };
 
-    /*
-     * WHAT THE SITE EARNED, asked here because this is the only place the
-     * reporting credential exists — it is a Worker secret, so nothing on a
-     * laptop can read it.
-     *
-     * AND ZERO IS NOT UNKNOWN. With no credential configured this makes NO
-     * request and reports "not known", which is the honest state today: the
-     * live products may have earned nothing, or may have earned something
-     * nobody has asked about, and a dashboard showing $0.00 asserts the
-     * first. They are different variants in the type, so the line below
-     * cannot print one as the other.
-     *
-     * Read-only. No click, order or impression is created by asking — the
-     * network's rule, and the only way the number means anything.
-     */
-    const thirtyDays = (() => {
-      const end = new Date(event.scheduledTime);
-      const start = new Date(end.getTime() - 30 * 86_400_000);
-      const day = (d: Date): string => d.toISOString().slice(0, 10);
-      return { from: day(start), to: day(end) };
-    })();
-
-    const commissions = await fetchCommissionReport({
-      token: typeof env.CJ_API_TOKEN === 'string' ? cleanSecret(env.CJ_API_TOKEN) : '',
-      publisherCid: PUBLISHER_CID,
-      ...thirtyDays,
-      now: () => new Date(event.scheduledTime),
-    });
-    log({
-      at,
-      cron: event.cron,
-      outcome: 'commissions',
-      state: commissions.state,
-      detail: describeCommissionReport(commissions),
-    });
-
     let result;
     try {
       result = await runSyncCycle(db, {
@@ -201,5 +165,64 @@ export default {
       productsPublished: result.publication?.counts.products ?? null,
       rowsWritten: result.cost.rowsWritten,
     });
+
+    /*
+     * WHAT THE SITE EARNED — AFTER the cycle, and inside its own `try`.
+     *
+     * IT WAS BEFORE THE CYCLE AND UNPROTECTED, and that cost the 14:17 window
+     * of 11 Dec 2026: the call threw, `scheduled()` unwound, and NO CYCLE ROW
+     * WAS WRITTEN AT ALL — which looks exactly like a cron that never fired.
+     * A reporting nicety was able to stop the ingestion the whole site runs
+     * on, and the ordering alone made that possible.
+     *
+     * Now nothing it does can reach the pipeline. Prices are the product;
+     * knowing what they earned is not, and it must never be able to say
+     * otherwise.
+     *
+     * AND ZERO IS NOT UNKNOWN. With no credential configured this makes NO
+     * request and reports "not known", which is the honest state today: the
+     * live products may have earned nothing, or may have earned something
+     * nobody has asked about, and a dashboard showing $0.00 asserts the
+     * first. They are different variants in the type, so the line below
+     * cannot print one as the other.
+     *
+     * Read-only. No click, order or impression is created by asking — the
+     * network's rule, and the only way the number means anything.
+     */
+    try {
+      const thirtyDays = (() => {
+        const end = new Date(event.scheduledTime);
+        const start = new Date(end.getTime() - 30 * 86_400_000);
+        const day = (d: Date): string => d.toISOString().slice(0, 10);
+        return { from: day(start), to: day(end) };
+      })();
+
+      const commissions = await fetchCommissionReport({
+        token: typeof env.CJ_API_TOKEN === 'string' ? cleanSecret(env.CJ_API_TOKEN) : '',
+        publisherCid: PUBLISHER_CID,
+        ...thirtyDays,
+        now: () => new Date(event.scheduledTime),
+      });
+      log({
+        at,
+        cron: event.cron,
+        outcome: 'commissions',
+        state: commissions.state,
+        detail: describeCommissionReport(commissions),
+      });
+    } catch (error) {
+      /*
+       * A watchdog-visible line rather than a throw. The cycle has already
+       * finished and been recorded by this point; turning a reporting failure
+       * into a handler failure now would only hide a successful import.
+       */
+      log({
+        at,
+        cron: event.cron,
+        outcome: 'commissions',
+        state: 'unknown',
+        detail: `the commission read itself failed: ${(error as Error).message}`,
+      });
+    }
   },
 };
