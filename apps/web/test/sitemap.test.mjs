@@ -276,14 +276,50 @@ test('NO ELIGIBLE CATEGORY MEANS NO CATEGORY SITEMAP', async () => {
   assert.doesNotMatch(await categories.text(), /<urlset/);
 });
 
-test('THE STALE WINDOW IS BOUNDED, so a withdrawal cannot linger for a day', () => {
+test("THE DIRECTIVE BINDS DOWNSTREAM CACHES, NOT CLOUDFLARE'S EDGE", async () => {
+  /*
+   * Measured on production, 11 Dec 2026: repeated requests to
+   * /sitemap-products-1.xml carry no `cf-cache-status` and no `age`, while
+   * /robots.txt — a static asset — answers HIT. Cloudflare does not put a
+   * Worker's own responses in its edge cache.
+   *
+   * So this header governs browsers and anything downstream of us, and the
+   * sitemap a crawler is served is always built from the current generation.
+   * A test cannot assert Cloudflare's behaviour, which is exactly why this
+   * one asserts the part that IS ours: no directive here may imply a cache
+   * we do not control is holding the document for us.
+   */
+  const db = await publishedD1(3);
+  const response = await handleSitemap(get('/sitemap-products-1.xml'), {
+    CATALOG: db,
+    ASSETS: staticAssets(),
+  });
+  const policy = response.headers.get('cache-control') ?? '';
+
+  assert.match(policy, /max-age=0/, 'a browser must revalidate');
+  assert.doesNotMatch(policy, /immutable/, 'a sitemap is the opposite of immutable');
+  assert.doesNotMatch(policy, /no-store/, 'and it is not uncacheable either');
+});
+
+test('THE STALE WINDOW IS BOUNDED, so a withdrawal cannot linger for a day', async () => {
   /*
    * A sitemap that still lists a product the site has already withdrawn is
    * the sitemap contradicting the site. `stale-while-revalidate=86400` let
    * that last twenty-five hours; the publication runs twice a day, so the
    * disagreement is now bounded at two.
    */
-  const header = 'public, max-age=0, s-maxage=3600, stale-while-revalidate=3600';
+  /*
+   * Read from a real response, not from a literal declared here. The earlier
+   * version parsed a string it had just written, so it bounded a constant of
+   * its own and would have gone on passing while the Worker served anything
+   * at all.
+   */
+  const db = await publishedD1(3);
+  const response = await handleSitemap(get('/sitemap-products-1.xml'), {
+    CATALOG: db,
+    ASSETS: staticAssets(),
+  });
+  const header = response.headers.get('cache-control') ?? '';
   const fresh = Number(/s-maxage=(\d+)/.exec(header)[1]);
   const stale = Number(/stale-while-revalidate=(\d+)/.exec(header)[1]);
   assert.ok(fresh + stale <= 7200, `${fresh + stale}s of possible staleness is too long`);
