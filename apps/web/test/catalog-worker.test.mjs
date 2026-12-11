@@ -763,7 +763,15 @@ test('PAGINATION: each page is its own canonical, with prev and next', async () 
     await handleCatalogPage(get('/products/category/home/drinkware'), env, 'n')
   ).text();
   assert.match(first, /Page 1 of 2/);
-  assert.match(first, /rel="next" href="\/products\/category\/home\/drinkware\?page=2"/);
+
+  /*
+   * AN ORDINARY LINK, not a rel hint. Google stopped treating rel=prev/next
+   * as an indexing signal in 2019, so page 2 has to be reachable by a plain
+   * anchor a crawler that ignores rel will still follow.
+   */
+  assert.match(first, /<a[^>]*href="\/products\/category\/home\/drinkware\?page=2"[^>]*>2<\/a>/);
+  assert.match(first, /rel="next"/, 'the sequence is still described');
+  assert.match(first, /aria-current="page"/, 'and the current page is marked');
 
   const second = await (
     await handleCatalogPage(get('/products/category/home/drinkware?page=2'), env, 'n')

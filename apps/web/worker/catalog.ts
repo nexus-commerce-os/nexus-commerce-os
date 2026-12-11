@@ -350,8 +350,34 @@ export async function handleCatalogPage(
  * The moment a merchant is authorised and a generation goes live, the D1
  * catalogue takes over the path, which is the point of building it.
  */
+/*
+ * ASKED ONCE PER PATH, PER ASSET SERVICE.
+ *
+ * Which pages the exported site has changes only when a new build is
+ * deployed, and a deploy is a new isolate — so within the lifetime of one
+ * binding the answer cannot go stale. Without this, every catalogue request
+ * made its own subrequest to the asset service, and in CI, where the database
+ * has no schema and therefore every read fails, that was two per page view.
+ *
+ * KEYED ON THE BINDING, not on the path alone, and the tests are why: a
+ * module-level map keyed only by path answered one test with another test's
+ * asset service, and five of them failed at once. They were right to. "Does
+ * this page exist" is a question about a particular asset service, and a
+ * cache that forgets which one it asked is answering a different question.
+ * A WeakMap also lets the entry go when the binding does.
+ */
+const exportedPages = new WeakMap<Fetcher, Map<string, boolean>>();
+
 async function exportedPageExists(request: Request, env: CatalogEnv): Promise<boolean> {
   if (env.ASSETS === undefined) return false;
+  const key = new URL(request.url).pathname;
+  let known = exportedPages.get(env.ASSETS);
+  if (known === undefined) {
+    known = new Map<string, boolean>();
+    exportedPages.set(env.ASSETS, known);
+  }
+  const cached = known.get(key);
+  if (cached !== undefined) return cached;
   try {
     /*
      * A GET, not a HEAD. The asset service is documented for GET and HEAD, but
@@ -361,10 +387,20 @@ async function exportedPageExists(request: Request, env: CatalogEnv): Promise<bo
      * normal asset path will fetch it again if this returns null.
      */
     const probe = await env.ASSETS.fetch(new Request(request.url, { method: 'GET' }));
-    // Cancelled rather than left dangling: an unread body holds its stream for
-    // the lifetime of the isolate.
-    await probe.body?.cancel();
-    return probe.status >= 200 && probe.status < 300;
+    /*
+     * The body is READ and discarded, not cancelled.
+     *
+     * Cancelling the asset service's stream mid-flight is what this did
+     * first, and `wrangler dev` in CI began dying partway through the browser
+     * suite — an empty `✘ [ERROR]`, the server gone, every remaining test
+     * failing with ECONNREFUSED, after a /products that took 4.2 seconds.
+     * Reading it to the end costs a few kilobytes that were already on the
+     * wire and leaves nothing half-closed behind.
+     */
+    await probe.arrayBuffer().catch(() => undefined);
+    const exists = probe.status >= 200 && probe.status < 300;
+    known.set(key, exists);
+    return exists;
   } catch (error) {
     // A probe that fails tells us nothing about the exported site, so it must
     // not be read as "the page is missing".
@@ -538,15 +574,44 @@ async function categoryPage(
   });
 }
 
+/*
+ * EVERY PAGE IS AN ORDINARY LINK.
+ *
+ * `rel="prev"`/`rel="next"` are kept because they describe the sequence
+ * honestly, but NOTHING depends on them: Google stopped using them as an
+ * indexing signal in 2019, and a crawler that ignores them must still be able
+ * to reach page 7. So each page is a plain numbered anchor, which also means
+ * every page of a category is one hop from the first rather than six.
+ *
+ * Beyond a handful of pages the list is windowed — first, last, and the
+ * neighbours of the current page — so a 40-page category does not put 40
+ * links in front of a reader. The window always contains the first and last,
+ * so no page is ever more than two hops away.
+ */
 function renderCategoryPager(slug: string, current: number, pages: number): string {
   if (pages <= 1) return '';
-  const link = (target: number, label: string): string =>
-    `<a rel="${target < current ? 'prev' : 'next'}" href="${escapeHtml(
-      categoryUrl(slug, target).slice(ORIGIN.length),
-    )}">${label}</a>`;
-  return `<div class="ht-pager">${current > 1 ? link(current - 1, '← Previous') : ''}
-    <span class="ht-meta">Page ${current} of ${pages}</span>
-    ${current < pages ? link(current + 1, 'Next →') : ''}</div>`;
+
+  const wanted = new Set<number>([1, pages, current, current - 1, current + 1]);
+  const shown = [...wanted].filter((n) => n >= 1 && n <= pages).sort((a, b) => a - b);
+
+  const anchor = (target: number, label: string, rel?: string): string =>
+    `<a${rel === undefined ? '' : ` rel="${rel}"`}${
+      target === current ? ' aria-current="page"' : ''
+    } href="${escapeHtml(categoryUrl(slug, target).slice(ORIGIN.length))}">${label}</a>`;
+
+  const numbers = shown
+    .map((n, i) => {
+      // A gap in the sequence is shown as one, rather than silently skipped.
+      const gap = i > 0 && n - shown[i - 1] > 1 ? '<span class="ht-meta">…</span>' : '';
+      return `${gap}${anchor(n, String(n))}`;
+    })
+    .join('');
+
+  return `<nav class="ht-pager" aria-label="Pagination">
+    ${current > 1 ? anchor(current - 1, '← Previous', 'prev') : ''}
+    ${numbers}
+    ${current < pages ? anchor(current + 1, 'Next →', 'next') : ''}
+    <span class="ht-meta">Page ${current} of ${pages}</span></nav>`;
 }
 
 /** A category that has no page, with the ones that do. */

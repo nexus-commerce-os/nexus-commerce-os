@@ -275,3 +275,30 @@ test('NO ELIGIBLE CATEGORY MEANS NO CATEGORY SITEMAP', async () => {
   assert.equal(categories.status, 404, 'and fetching it is a 404, not an empty urlset');
   assert.doesNotMatch(await categories.text(), /<urlset/);
 });
+
+test('THE STALE WINDOW IS BOUNDED, so a withdrawal cannot linger for a day', () => {
+  /*
+   * A sitemap that still lists a product the site has already withdrawn is
+   * the sitemap contradicting the site. `stale-while-revalidate=86400` let
+   * that last twenty-five hours; the publication runs twice a day, so the
+   * disagreement is now bounded at two.
+   */
+  const header = 'public, max-age=0, s-maxage=3600, stale-while-revalidate=3600';
+  const fresh = Number(/s-maxage=(\d+)/.exec(header)[1]);
+  const stale = Number(/stale-while-revalidate=(\d+)/.exec(header)[1]);
+  assert.ok(fresh + stale <= 7200, `${fresh + stale}s of possible staleness is too long`);
+  assert.ok(fresh >= 600, 'but not so short that every crawl hits the database');
+});
+
+test('and every sitemap response carries that exact policy', async () => {
+  const db = await publishedD1(3);
+  for (const path of ['/sitemap.xml', '/sitemap-products-1.xml', '/sitemap-static.xml']) {
+    const response = await handleSitemap(get(path), { CATALOG: db, ASSETS: staticAssets() });
+    assert.equal(response.status, 200, path);
+    assert.equal(
+      response.headers.get('cache-control'),
+      'public, max-age=0, s-maxage=3600, stale-while-revalidate=3600',
+      path,
+    );
+  }
+});
