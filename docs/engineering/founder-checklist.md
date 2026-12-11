@@ -40,6 +40,37 @@ yet.
 
 **Cost:** free, permanently. No paid tier exists.
 
+### One thing you should know before you look at the robots.txt report
+
+**Measured 11 Dec 2026: 97% of the site's `robots.txt` is not in the
+repository.** The repo generates four lines:
+
+```
+User-Agent: *
+Allow: /
+Disallow: /api/
+Sitemap: https://honesttotal.com/sitemap.xml
+```
+
+What is actually served is about 120 lines. Everything above those four is
+injected by **Cloudflare's managed robots.txt / AI-crawler controls**, marked
+in the file itself as `# BEGIN Cloudflare Managed content`. It adds a
+`Content-Signal` header and `Disallow: /` for roughly thirty named crawlers.
+
+**Indexing is NOT blocked** — that is the question that matters and the answer
+is clean. None of the injected rules names `Googlebot`. Two of them,
+`Google-Extended` and `GoogleOther`, look alarming and are not: the first
+governs AI training only, the second Google's non-search crawls. Google's
+search crawler falls through to the permissive `User-agent: *` group.
+
+**What is worth knowing anyway:** who may crawl this site is currently
+controlled from a dashboard, not from the repository. It can change with no
+commit, no review and no CI, and nothing in this codebase would notice. That
+is a reasonable default for blocking AI training crawlers — it is a worse
+default for anything that affects search. If you would rather have it in the
+repo where a change is reviewable, say so and I will move it; that is a
+Cloudflare setting you control and not something I would switch off on my own.
+
 ---
 
 ## 2 — CJ Affiliate: one API credential
