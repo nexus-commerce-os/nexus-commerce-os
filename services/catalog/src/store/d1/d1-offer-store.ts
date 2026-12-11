@@ -309,10 +309,40 @@ class D1Writer implements OfferWriter {
     this.statements.push(
       this.db
         .prepare(
+          /*
+           * COALESCE, BECAUSE THIS TAKES A PATCH.
+           *
+           * It was plain assignment, which meant a field the caller did not
+           * mention was set to NULL. No caller passes `rowsTotal` here —
+           * `beginRun` is where it belongs — so this nulled it on every
+           * finish.
+           *
+           * That was the SECOND way the column was lost. The first was
+           * `beginRun` above, which omitted it from its INSERT entirely, and
+           * is why every rows_total in production is NULL. Fixing only one of
+           * them would have left the value written and then erased; a test in
+           * the shared contract suite found exactly that, one commit into
+           * this fix.
+           *
+           * The Postgres store has always used COALESCE here. The two
+           * implementations disagreed and the one in production was the wrong
+           * one; the shared contract suite calls `finishRun(id, { status })`
+           * a dozen times and never looked at what else that changed.
+           *
+           * Omitted means unchanged. No caller passes an explicit null to
+           * clear one of these, and `status` and `finished_at` are always
+           * supplied, so they stay plain assignments.
+           */
           `UPDATE catalog_import_run SET
-             status = ?, finished_at = ?, rows_total = ?, offers_added = ?,
-             offers_removed = ?, offers_updated = ?, offers_unchanged = ?,
-             rows_quarantined = ?, skip_reason = ?
+             status = ?,
+             finished_at = ?,
+             rows_total = COALESCE(?, rows_total),
+             offers_added = COALESCE(?, offers_added),
+             offers_removed = COALESCE(?, offers_removed),
+             offers_updated = COALESCE(?, offers_updated),
+             offers_unchanged = COALESCE(?, offers_unchanged),
+             rows_quarantined = COALESCE(?, rows_quarantined),
+             skip_reason = COALESCE(?, skip_reason)
            WHERE id = ?`,
         )
         .bind(
@@ -370,9 +400,23 @@ export class D1OfferStore implements OfferStore {
     // visible as `started`, which is what the job lease reads.
     await this.db
       .prepare(
+        /*
+         * `rows_total` IS IN THIS LIST NOW, and its absence was the reason
+         * every rows_total in production is NULL. `import-feed.ts` computes
+         * `rowsTotal: parse.rows.length` and hands it to `beginRun`, the
+         * Postgres store has always inserted it, and this one quietly
+         * dropped it on the floor — a column recorded nowhere while the
+         * value sat in the argument.
+         *
+         * How many rows the provider actually sent is the denominator for
+         * every question of the form "how much of the feed was that?", and
+         * without it the catalogue-shrink watchdog has to reconstruct it from
+         * the counters instead of reading it.
+         */
         `INSERT INTO catalog_import_run
-           (id, merchant_id, source_feed, content_sha256, feed_exported_at, started_at, status)
-         VALUES (?,?,?,?,?,?,'started')`,
+           (id, merchant_id, source_feed, content_sha256, feed_exported_at, started_at,
+            status, rows_total)
+         VALUES (?,?,?,?,?,?,'started',?)`,
       )
       .bind(
         run.id,
@@ -381,6 +425,7 @@ export class D1OfferStore implements OfferStore {
         run.contentSha256,
         run.feedExportedAt,
         run.startedAt,
+        run.rowsTotal ?? null,
       )
       .run();
   }

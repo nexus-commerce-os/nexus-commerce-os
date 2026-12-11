@@ -75,6 +75,45 @@ const run = (over = {}) => ({
 for (const impl of implementations) {
   const only = (name, fn) => test(`[${impl.name}] ${name}`, fn);
 
+  only('A PATCH LEAVES ALONE WHAT IT DOES NOT MENTION', async () => {
+    /*
+     * `finishRun` takes a `Partial<ImportRun>`, and every caller in the
+     * codebase passes a status and the counters it knows. None passes
+     * `rowsTotal`, because `beginRun` already recorded it.
+     *
+     * TWO SEPARATE WAYS THE VALUE WAS LOST, and this test found the second
+     * one after the first was fixed:
+     *
+     *   · the D1 `beginRun` INSERT omitted `rows_total` altogether, so the
+     *     computed value was handed to the store and dropped. This is why
+     *     every rows_total in production is NULL.
+     *   · `finishRun` used plain assignment, so it nulled every field the
+     *     patch did not mention — which would have erased the value again
+     *     the moment the first bug was fixed.
+     *
+     * The Postgres store inserts the column and uses COALESCE, and always
+     * has. The two implementations disagreed and the one in production was
+     * the wrong one. This test belongs in the shared contract because that is
+     * precisely what was missing: the suite calls finishRun(id, { status }) a
+     * dozen times and never asked what else that changed.
+     */
+    const store = await impl.make();
+    await store.beginRun(run({ rowsTotal: 228 }));
+    await store.applyRun(async (tx) => {
+      await tx.upsertOffer(offer());
+      await tx.finishRun('run-1', { status: 'applied', offersAdded: 1 });
+    });
+
+    const [found] = await store.listRuns(MERCHANT);
+    assert.equal(found.status, 'applied', 'what the patch DID mention changes');
+    assert.equal(found.offersAdded, 1);
+    assert.equal(
+      found.rowsTotal,
+      228,
+      'and what it did not mention survives — an omitted field is not a null one',
+    );
+  });
+
   only('an offer round-trips with its money intact', async () => {
     const store = await impl.make();
     await store.beginRun(run());
