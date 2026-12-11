@@ -210,6 +210,7 @@ export async function handleCatalogPage(
       unavailableState('The catalogue database is not connected in this deployment.'),
       nonce,
       503,
+      UNAVAILABLE_META,
     );
   }
 
@@ -227,7 +228,12 @@ export async function handleCatalogPage(
       if (summary.products === 0 && (await exportedPageExists(request, env))) {
         return null;
       }
-      return page(renderList({ summary, listed, categories, brands, url }), nonce, 200);
+      return page(
+        renderList({ summary, listed, categories, brands, url }),
+        nonce,
+        200,
+        listMeta(summary, url),
+      );
     }
 
     const slug = decodeURIComponent(url.pathname.slice('/products/'.length));
@@ -253,9 +259,9 @@ export async function handleCatalogPage(
       if (!(await catalogue.everPublished(slug)) && (await exportedPageExists(request, env))) {
         return null;
       }
-      return page(renderMissing(slug), nonce, 404);
+      return page(renderMissing(slug), nonce, 404, MISSING_META);
     }
-    return page(renderDetail(detail), nonce, 200);
+    return page(renderDetail(detail), nonce, 200, detailMeta(detail));
   } catch (error) {
     /*
      * A DATABASE FAILURE MUST NOT TAKE DOWN A CATALOGUE THAT WORKS.
@@ -280,6 +286,7 @@ export async function handleCatalogPage(
       unavailableState('The catalogue is temporarily unavailable. Please try again shortly.'),
       nonce,
       503,
+      UNAVAILABLE_META,
     );
   }
 }
@@ -358,16 +365,239 @@ function when(iso: string): string {
  * text. Scripts are NOT inline: these pages have none, which is why the nonce
  * is accepted and unused.
  */
-function page(body: string, nonce: string, status: number): Response {
+/*
+ * WHAT A PAGE SAYS ABOUT ITSELF.
+ *
+ * Every one of these pages shipped with the same `<title>Products — Honest
+ * Total</title>` and the same description — 218 product pages that, to a
+ * search engine, were one page repeated. No canonical, no Open Graph, no
+ * structured data. The catalogue was discoverable and indistinguishable.
+ *
+ * Each field below is DERIVED FROM THE RECORD, never invented: the title is
+ * the merchant's product name, the description states the real price and
+ * says "shipping not stated" where that is the truth. A page about a product
+ * with no price says so rather than guessing one.
+ */
+const SITE_NAME = 'Honest Total';
+const ORIGIN = 'https://honesttotal.com';
+
+/*
+ * STRUCTURED DATA, AND THE FIELDS DELIBERATELY ABSENT FROM IT.
+ *
+ * A Product block carries what the merchant published and nothing else. In
+ * particular it NEVER carries `aggregateRating` or `review`: this site has no
+ * reviews, and inventing them to win a rich result would be the single
+ * clearest way to make the catalogue dishonest — and the one Google most
+ * reliably penalises.
+ *
+ * `shippingDetails` is absent for the same reason. Soundcore's feed states no
+ * shipping, and an omitted `shippingDetails` means "unknown", while a zero
+ * would mean "free". The whole site exists to keep those apart.
+ *
+ * An Offer appears only when there is a real price and a real currency. A
+ * product with neither gets a Product block with no offer rather than an
+ * offer with an invented price.
+ */
+function jsonLd(value: unknown): string {
+  // `<` cannot appear raw inside a script element; the rest is plain JSON.
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
+
+/** schema.org availability, from the merchant's own word. */
+function availabilitySchema(availability: string): string | null {
+  switch (availability.trim().toLowerCase()) {
+    case 'in_stock':
+    case 'instock':
+      return 'https://schema.org/InStock';
+    case 'out_of_stock':
+    case 'outofstock':
+      return 'https://schema.org/OutOfStock';
+    case 'preorder':
+      return 'https://schema.org/PreOrder';
+    case 'backorder':
+      return 'https://schema.org/BackOrder';
+    default:
+      // An availability we do not recognise is left out, not guessed at.
+      return null;
+  }
+}
+
+/** Minor units back to the decimal string schema.org wants. */
+function priceText(amountMinor: number, currency: string): string | null {
+  if (!Number.isFinite(amountMinor)) return null;
+  const exponent = currency.toUpperCase() === 'JPY' ? 0 : 2;
+  return (amountMinor / 10 ** exponent).toFixed(exponent);
+}
+
+const UNAVAILABLE_META: PageMeta = {
+  title: 'Catalogue unavailable',
+  description: 'The catalogue could not be read. Please try again shortly.',
+  canonical: `${ORIGIN}/products`,
+  noindex: true,
+};
+
+const MISSING_META: PageMeta = {
+  title: 'Product not published',
+  description:
+    'No published product has that address. It may never have been published, or it may have been withdrawn.',
+  canonical: `${ORIGIN}/products`,
+  noindex: true,
+};
+
+/**
+ * The listing.
+ *
+ * A FILTERED OR SEARCHED VIEW IS `noindex`. It is real content and a visitor
+ * may link to it, but `?q=` and `?category=` produce an unbounded number of
+ * near-identical pages, which is the thin-duplicate problem exactly. The
+ * canonical always points at the unfiltered listing, so the crawl budget goes
+ * to one page and the links on it.
+ */
+function listMeta(
+  summary: { readonly products: number; readonly categories: number; readonly brands: number },
+  url: URL,
+): PageMeta {
+  const filtered = url.searchParams.has('q') || url.searchParams.has('category');
+  const counted =
+    summary.products === 0
+      ? 'No products are published yet.'
+      : `${summary.products} products from ${summary.brands} ${
+          summary.brands === 1 ? 'merchant' : 'merchants'
+        } across ${summary.categories} categories.`;
+  return {
+    title: 'Products',
+    description: `${counted} Every price is one a merchant has published, with the delivered cost stated or honestly marked unknown.`,
+    canonical: `${ORIGIN}/products`,
+    noindex: filtered,
+  };
+}
+
+/**
+ * A product page, described by its own record.
+ *
+ * The description states the price when there is one and says shipping is not
+ * stated when it is not — which is the same thing the page itself says, and
+ * the reason somebody searching an all-in price might want this result.
+ */
+function detailMeta(detail: ProductDetail): PageMeta {
+  const canonical = `${ORIGIN}/products/${detail.slug}`;
+  const offer = detail.offers[0];
+  const price =
+    offer?.itemPrice === null || offer?.itemPrice === undefined
+      ? null
+      : priceText(offer.itemPrice.amountMinor, offer.itemPrice.currency);
+  const priceSentence =
+    price === null || offer === undefined
+      ? 'No price is published for this product right now.'
+      : `${offer.merchantName ?? offer.merchantId} lists it at ${offer.itemPrice?.currency} ${price}` +
+        (detail.offers.some((o) => o.deliveredTotal !== null)
+          ? ', delivered cost included.'
+          : ', and has not stated shipping, so no delivered total is shown.');
+
+  const specs = detail.specifications
+    .slice(0, 2)
+    .map((spec) => `${spec.label}: ${spec.value}`)
+    .join('. ');
+
+  const product: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: detail.title,
+    url: canonical,
+  };
+  if (detail.brand !== null) product.brand = { '@type': 'Brand', name: detail.brand };
+  /*
+   * THE IDENTIFIER THE PIPELINE ACTUALLY MATCHED ON.
+   *
+   * `productId` is how products were identified across merchants —
+   * `gtin:0019…` when a GTIN passed its check digit, `brand-mpn:…` when it
+   * did not and brand+MPN carried the identity instead. Publishing it as
+   * `gtin` only in the first case keeps the claim exact: a GTIN here is a
+   * GTIN the importer verified, not a number scraped off a title.
+   */
+  const gtin = /^gtin:(\d{8,14})$/.exec(detail.productId);
+  if (gtin !== null) product.gtin = gtin[1];
+  if (specs !== '') product.description = clamp(specs, 300);
+
+  const offers = detail.offers
+    .map((candidate) => {
+      if (candidate.itemPrice === null) return null;
+      const amount = priceText(candidate.itemPrice.amountMinor, candidate.itemPrice.currency);
+      if (amount === null) return null;
+      const entry: Record<string, unknown> = {
+        '@type': 'Offer',
+        price: amount,
+        priceCurrency: candidate.itemPrice.currency,
+        seller: { '@type': 'Organization', name: candidate.merchantName ?? candidate.merchantId },
+        url: canonical,
+      };
+      const availability = availabilitySchema(candidate.availability);
+      if (availability !== null) entry.availability = availability;
+      return entry;
+    })
+    .filter((entry): entry is Record<string, unknown> => entry !== null);
+  if (offers.length > 0) product.offers = offers;
+
+  const breadcrumb = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Products', item: `${ORIGIN}/products` },
+      { '@type': 'ListItem', position: 2, name: detail.title, item: canonical },
+    ],
+  };
+
+  return {
+    title: detail.brand === null ? detail.title : `${detail.title} — ${detail.brand}`,
+    description: priceSentence,
+    canonical,
+    structuredData: [jsonLd(product), jsonLd(breadcrumb)],
+  };
+}
+
+interface PageMeta {
+  /** Without the brand suffix; `page()` adds it. */
+  readonly title: string;
+  readonly description: string;
+  /** Absolute, and the one URL this page wants to be known by. */
+  readonly canonical: string;
+  /** JSON-LD blocks, already serialised. */
+  readonly structuredData?: readonly string[];
+  /** True for a filtered or searched view: real content, but not a landing page. */
+  readonly noindex?: boolean;
+}
+
+/** Trimmed to a length a search result will actually show. */
+function clamp(value: string, max: number): string {
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max - 1);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+function page(body: string, nonce: string, status: number, meta: PageMeta): Response {
   void nonce;
+  const title = clamp(`${meta.title} — ${SITE_NAME}`, 70);
+  const description = clamp(meta.description, 160);
+  const structured = (meta.structuredData ?? [])
+    .map((json) => `<script type="application/ld+json">${json}</script>`)
+    .join('');
   return new Response(
     `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Products — Honest Total</title>
-<meta name="description" content="Every price we show is one a merchant has published, with the delivered cost stated or honestly marked unknown.">
-<style>${STYLE}</style>
+<title>${escapeHtml(title)}</title>
+<meta name="description" content="${escapeHtml(description)}">
+<link rel="canonical" href="${escapeHtml(meta.canonical)}">
+${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''}<meta property="og:type" content="website">
+<meta property="og:site_name" content="${SITE_NAME}">
+<meta property="og:title" content="${escapeHtml(title)}">
+<meta property="og:description" content="${escapeHtml(description)}">
+<meta property="og:url" content="${escapeHtml(meta.canonical)}">
+<meta name="twitter:card" content="summary">
+<style>${STYLE}</style>${structured}
 </head><body>
 <header class="ht-top">
   <a class="ht-brand" href="/">Honest&nbsp;Total</a>

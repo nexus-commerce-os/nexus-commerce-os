@@ -506,3 +506,168 @@ test('AND THE PIPELINE REFUSES ONE BEFORE IT EVER REACHES A PAGE', async () => {
   ).json();
   assert.equal(listed.total, 0, 'a row with a script url must never become a published product');
 });
+
+/* ─────────── what each page says about itself, and what it never says ─────────── */
+
+/** The one product page, parsed enough to assert on. */
+async function detailHead(db) {
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const listed = await (await handleCatalogApi(get('/api/catalog/products'), env)).json();
+  const body = await (
+    await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
+  ).text();
+  const pick = (re) => {
+    const m = re.exec(body);
+    return m === null ? null : m[1];
+  };
+  return {
+    body,
+    title: pick(/<title>([^<]*)<\/title>/),
+    description: pick(/<meta name="description" content="([^"]*)"/),
+    canonical: pick(/<link rel="canonical" href="([^"]*)"/),
+    ogTitle: pick(/<meta property="og:title" content="([^"]*)"/),
+    robots: pick(/<meta name="robots" content="([^"]*)"/),
+    ld: [...body.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/g)].map((m) =>
+      JSON.parse(m[1]),
+    ),
+    slug: listed.items[0].slug,
+  };
+}
+
+test('A PRODUCT PAGE IS NOT 218 COPIES OF THE SAME PAGE', async () => {
+  /*
+   * Every catalogue page shipped as `<title>Products — Honest Total</title>`
+   * with one shared description, no canonical and no structured data: 218
+   * pages that, to a search engine, were one page repeated.
+   */
+  const head = await detailHead(await publishedD1(3));
+
+  assert.match(head.title, /Northwind Item/, 'the product names itself');
+  assert.doesNotMatch(head.title, /^Products —/);
+  assert.match(head.title, /Honest Total$/, 'and still says whose site it is');
+  assert.equal(head.canonical, `https://honesttotal.com/products/${head.slug}`);
+  assert.equal(head.ogTitle, head.title, 'Open Graph agrees with the title');
+  assert.equal(head.robots, null, 'a product page is indexable');
+});
+
+test('the description states the real price, and the real absence of shipping', async () => {
+  const head = await detailHead(await publishedD1(1));
+  assert.match(head.description, /USD 19\.99/, "the merchant's own price");
+  assert.match(head.description, /has not stated shipping/, 'and the truth about the rest');
+  assert.ok(head.description.length <= 160, `${head.description.length} chars is too long`);
+});
+
+test('STRUCTURED DATA CARRIES NO REVIEW, NO RATING AND NO SHIPPING', async () => {
+  /*
+   * The three fields that would win a richer result and would all be
+   * invented. An omitted `shippingDetails` means unknown; a zero would mean
+   * free, and keeping those apart is the whole point of this site.
+   */
+  const head = await detailHead(await publishedD1(2));
+  const product = head.ld.find((block) => block['@type'] === 'Product');
+  assert.ok(product, 'a Product block is present');
+
+  for (const invented of ['aggregateRating', 'review', 'reviews', 'shippingDetails']) {
+    assert.equal(product[invented], undefined, `${invented} must never be published`);
+  }
+  assert.doesNotMatch(head.body, /aggregateRating|ratingValue|reviewCount/i);
+
+  assert.equal(product.name, 'Northwind Item 1');
+  assert.equal(product.brand.name, 'Northwind Trading');
+  assert.match(product.gtin, /^\d{8,14}$/, 'the GTIN the importer verified');
+
+  const offer = product.offers[0];
+  assert.equal(offer['@type'], 'Offer');
+  assert.equal(offer.price, '19.99', 'minor units rendered exactly, not floated');
+  assert.equal(offer.priceCurrency, 'USD');
+  assert.equal(offer.availability, 'https://schema.org/InStock');
+  assert.equal(offer.seller.name, 'Northwind Trading');
+});
+
+test('and a breadcrumb that matches the page it is on', async () => {
+  const head = await detailHead(await publishedD1(1));
+  const crumbs = head.ld.find((block) => block['@type'] === 'BreadcrumbList');
+  assert.ok(crumbs);
+  assert.equal(crumbs.itemListElement[0].item, 'https://honesttotal.com/products');
+  assert.equal(crumbs.itemListElement[1].item, head.canonical);
+});
+
+test('A FILTERED LISTING IS noindex AND CANONICALISES TO THE REAL ONE', async () => {
+  /*
+   * `?q=` and `?category=` produce an unbounded number of near-identical
+   * pages. They are real content and a visitor may link to one, so `follow`
+   * — but the crawl budget belongs to the listing itself.
+   */
+  const env = { CATALOG: await publishedD1(3), ASSETS: assets(false).binding };
+
+  const plain = await (await handleCatalogPage(get('/products'), env, 'n')).text();
+  assert.doesNotMatch(plain, /<meta name="robots"/, 'the listing itself is indexable');
+  assert.match(plain, /<link rel="canonical" href="https:\/\/honesttotal\.com\/products">/);
+
+  for (const path of ['/products?q=northwind', '/products?category=home%2Fdrinkware']) {
+    const filtered = await (await handleCatalogPage(get(path), env, 'n')).text();
+    assert.match(filtered, /<meta name="robots" content="noindex,follow">/, path);
+    assert.match(
+      filtered,
+      /<link rel="canonical" href="https:\/\/honesttotal\.com\/products">/,
+      path,
+    );
+  }
+});
+
+test('a 404 and a 503 are never indexable', async () => {
+  const env = { CATALOG: await publishedD1(1), ASSETS: assets(false).binding };
+  const missing = await handleCatalogPage(get('/products/no-such-thing'), env, 'n');
+  assert.equal(missing.status, 404);
+  assert.match(await missing.text(), /<meta name="robots" content="noindex,follow">/);
+
+  const broken = await handleCatalogPage(
+    get('/products'),
+    { CATALOG: brokenD1(), ASSETS: assets(false).binding },
+    'n',
+  );
+  assert.equal(broken.status, 503);
+  assert.match(await broken.text(), /<meta name="robots" content="noindex,follow">/);
+});
+
+test('A TITLE FROM A FEED CANNOT BREAK OUT OF THE TAG IT IS PRINTED IN', async () => {
+  /*
+   * Titles come from a merchant feed, and a feed is not trusted input. Two
+   * defences, and the test accepts whichever fires: the importer may
+   * quarantine the row outright, and if it does not, every value printed into
+   * an attribute must be escaped.
+   */
+  const db = createSqliteD1(SCHEMA);
+  await db
+    .prepare(
+      "INSERT INTO catalog_merchant (id, name, network, relationship) VALUES ('northwind','Northwind & Co','test','approved')",
+    )
+    .run();
+  const row = feedRow(1);
+  row.title = 'Mug & "Travel" 12" <Large>';
+  await importFeedArchive(zipOf(buildFeed([row])), new D1OfferStore(db), {
+    merchantId: 'northwind',
+    sourceFeed: 'test:shopping:0000',
+    now: new Date(STAMP),
+  });
+  await publishCatalogue(db, { now: new Date('2026-11-26T12:00:00.000Z') });
+
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const listed = await (await handleCatalogApi(get('/api/catalog/products'), env)).json();
+  if (listed.items.length === 0) return; // refused upstream, which is better
+
+  const body = await (
+    await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
+  ).text();
+
+  // The <title> and every content="" must still be one tag each.
+  const title = /<title>([^<]*)<\/title>/.exec(body);
+  assert.ok(title, 'the title element survived intact');
+  assert.doesNotMatch(body, /content="[^"]*"[^">]*"/, 'no attribute ended early');
+  assert.match(body, /&amp;|&quot;|&lt;/, 'the dangerous characters are escaped');
+
+  // And the JSON-LD is still parseable, which a raw quote would prevent.
+  for (const [, json] of body.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/g)) {
+    JSON.parse(json);
+  }
+});
