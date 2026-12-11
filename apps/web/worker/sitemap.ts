@@ -51,22 +51,43 @@ export const URLS_PER_SHARD = 5_000;
 const ORIGIN = 'https://honesttotal.com';
 
 /*
- * HOW STALE A SITEMAP IS ALLOWED TO BE, and why it is not a day.
+ * HOW STALE A SITEMAP IS ALLOWED TO BE — and MEASURED, which changed the
+ * answer to who this directive is even talking to.
  *
- * The first version said `s-maxage=3600, stale-while-revalidate=86400`, which
- * means that after a product is withdrawn the edge may keep serving a sitemap
- * that still lists it for up to TWENTY-FIVE HOURS. The page itself 404s the
- * moment the generation moves, so a crawler following that sitemap is sent to
- * a dead URL — not harmful, but it is the sitemap telling a crawler something
- * the site has already stopped saying, which is the one job a sitemap has.
+ * The first version said `stale-while-revalidate=86400`: after a withdrawal
+ * a cache could keep serving a sitemap listing the product for twenty-five
+ * hours, while the page itself 404s the moment the generation moves. That is
+ * the sitemap telling a crawler something the site has already stopped
+ * saying, which is the one job a sitemap has. An hour fresh plus an hour
+ * stale bounds the disagreement at two, short against a twelve-hour
+ * publication cycle.
  *
- * The publication runs twice a day. An hour of fresh plus an hour of stale
- * bounds the disagreement at two hours — short against a twelve-hour cycle —
- * while still absorbing a crawl burst without touching D1 for every fetch.
+ * WHAT THE MEASUREMENT SHOWED, on production, 11 Dec 2026. Repeated requests
+ * to /sitemap-products-1.xml carry NO `cf-cache-status` header and no `age`:
  *
- * A shorter window would be worse, not better: revalidating a 218-URL sitemap
- * on every crawler hit spends database reads to publish a document that only
- * changes twice a day.
+ *   /robots.txt            cf-cache-status: HIT       <- a static asset
+ *   /sitemap-products-1.xml  (header absent)          <- generated here
+ *   /products                (header absent)
+ *   /api/catalog/summary     (header absent)
+ *
+ * Cloudflare does not put a Worker's own responses in its edge cache; only
+ * the static assets go there. So an earlier version of this comment was
+ * wrong in BOTH directions, and wrong in the reassuring direction each time:
+ *
+ *   · it warned that "the edge may keep serving" a withdrawn product. At
+ *     Cloudflare's edge that cannot happen — every request reaches this
+ *     Worker, so a withdrawal is visible on the NEXT fetch. The directive
+ *     binds browsers and any cache downstream of us, and nothing here.
+ *   · it claimed the window absorbs a crawl burst "without touching D1 for
+ *     every fetch". D1 is touched on every fetch. The saving it described
+ *     does not exist.
+ *
+ * The value stays as it is. It is still correct for the caches that DO honour
+ * it, and the load it does not actually prevent is not a problem worth new
+ * machinery: a sitemap read is a handful of indexed rows, against a free
+ * tier of millions a day. If that stops being true, the fix is the Cache API
+ * here — deliberately, and with a test for withdrawal propagation — not a
+ * longer window that reads as protection while providing none.
  */
 const CACHE = 'public, max-age=0, s-maxage=3600, stale-while-revalidate=3600';
 
