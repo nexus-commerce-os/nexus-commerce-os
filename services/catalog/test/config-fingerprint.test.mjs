@@ -194,10 +194,15 @@ test('the fingerprint is stored from the row, not from what the caller claims', 
    * the row's own fingerprint rather than anything passed in.
    */
   const { db, store } = await storeWithSource();
-  await store.set(SOURCE.id, { lastSuccessAt: new Date('2026-12-11T02:17:00.000Z'), validators: {} });
+  await store.set(SOURCE.id, {
+    lastSuccessAt: new Date('2026-12-11T02:17:00.000Z'),
+    validators: {},
+  });
 
   const row = await db
-    .prepare('SELECT config_fingerprint, transport, url, format, auth_kind, auth_detail, credential_ref FROM catalog_feed_source WHERE id = ?')
+    .prepare(
+      'SELECT config_fingerprint, transport, url, format, auth_kind, auth_detail, credential_ref FROM catalog_feed_source WHERE id = ?',
+    )
     .bind(SOURCE.id)
     .first();
 
