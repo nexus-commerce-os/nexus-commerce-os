@@ -1,0 +1,19 @@
+-- A FEED SOURCE REMEMBERS THE CONFIGURATION IT WAS LAST READ UNDER.
+--
+-- The skip is based on the feed's own validators — ETag, Last-Modified, and a
+-- digest of the payload. All three describe the REMOTE DOCUMENT, and none of
+-- them moves when OUR configuration changes. So a change to how a feed is
+-- fetched or interpreted took effect only when the merchant happened to
+-- publish something new.
+--
+-- This was not theoretical. Adding the CJ publisher id, which is what turns a
+-- product link into a tracking link, changed nothing: the feed was unchanged,
+-- the digest matched, the cycle skipped, and the 218 products kept their
+-- untracked links. It was fixed by hand, with an UPDATE clearing etag,
+-- last_modified and payload_sha256 — and a fix that lives in an operator's
+-- shell history is not a fix.
+--
+-- With the configuration's own fingerprint stored here, a cycle can tell
+-- "the merchant has published nothing new" from "we are now reading it
+-- differently", and only the first of those is a reason to skip.
+ALTER TABLE catalog_feed_source ADD COLUMN config_fingerprint TEXT;
