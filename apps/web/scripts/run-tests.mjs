@@ -159,13 +159,44 @@ const addJsExtension = (code) =>
 // rewrite produced `distpublic/read.js`.
 const catalogDist = `${pathToFileURL(resolve(packageRoot, '../../services/catalog/dist')).href}/`;
 
-for (const file of [workerEntry, authEntry, join(workerOut, 'worker', 'catalog.js')]) {
-  if (!existsSync(file)) continue;
+/*
+ * EVERY EMITTED FILE, NOT A LIST OF THREE.
+ *
+ * This was a hand-written list — index, auth, catalog — and adding
+ * worker/sitemap.ts broke three suites at once: the new file kept its
+ * relative catalogue import, failed to load, and took down everything that
+ * imports the worker entry with it. The failure named csp-nonce and
+ * waitlist-worker, which had nothing to do with the change.
+ *
+ * A list that has to be updated whenever a file is added is a list that will
+ * not be. Walking the emit costs nothing and cannot be forgotten.
+ */
+for (const file of emittedJsFiles(workerOut)) {
   const code = addJsExtension(readFileSync(file, 'utf8')).replace(
     /'(?:\.\.\/)+services\/catalog\/dist\//g,
     `'${catalogDist}`,
   );
   writeFileSync(file, code);
+}
+
+/** Every .js the TypeScript emit produced, wherever it put it. */
+function emittedJsFiles(root) {
+  const out = [];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.js')) out.push(full);
+    }
+  };
+  walk(root);
+  return out;
 }
 
 console.log(`Running ${files.length} test files.`);
