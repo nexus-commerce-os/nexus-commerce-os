@@ -142,6 +142,37 @@ jobs:
           NEXUS_PG_TESTS: '1'
         run: pnpm -s test
 
+      - name: Scheduled Workers actually run (INC-0001)
+        # why: INC-0001. `tsc` checks the source and esbuild bundles a MISSING NAMED
+        # EXPORT AS `undefined` rather than failing, so a Worker can typecheck,
+        # dry-run, deploy, and then throw on its first invocation. That is exactly
+        # what happened on 11 Dec 2026: the runner's scheduled() handler unwound
+        # before it did anything, no cycle row was written, and the 14:17 window was
+        # lost. Every gate was green.
+        #
+        # So this builds each Worker the way wrangler really builds it and INVOKES
+        # the bundled scheduled() against a stand-in database. It fails on a throw
+        # and on a handler that logs nothing — the quiet form of the same bug.
+        #
+        # Pinned wrangler via npx rather than a root devDependency: this repository
+        # root does not depend on wrangler, and a lockfile change for a tool used
+        # only here would be the larger edit. --dry-run needs no Cloudflare
+        # credentials, so this runs on pull requests from forks too.
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          for worker in catalog-runner catalog-watchdog; do
+            echo "::group::$worker"
+            # `cd` first: each wrangler.toml's [build] command reaches the compiler
+            # as ../../node_modules/typescript/bin/tsc, and wrangler runs that
+            # command in the INVOCATION directory rather than the config's. Run it
+            # from the repo root and those two levels escape the checkout entirely.
+            ( cd "tools/$worker" \
+              && npx --yes wrangler@4.173.1 deploy --dry-run --outdir "$root/bundle-$worker" )
+            node "$root/tools/scripts/smoke-scheduled-worker.mjs" "$root/bundle-$worker/worker.js"
+            echo "::endgroup::"
+          done
+
   # ---------------------------------------------------------------------------
   # 4. SAST — CodeQL + Semgrep. High/critical finding blocks (NFR-SEC-01, docs/08 §5.5).
   # ---------------------------------------------------------------------------
