@@ -123,7 +123,7 @@ that happened to be on screen.
 | --- | --- |
 | **Date found** | 2026-12-11 |
 | **Severity** | High — the listing, the search results and the category pages published no price for any product, on a site whose entire claim is about published prices |
-| **Status** | Fixed in this commit; measured locally, and the two new tests fail on the parent commit. Not yet verified on production — that follows the deploy |
+| **Status** | Fixed and VERIFIED ON PRODUCTION, 2026-12-11, Worker version `56c45237-a40a-45df-a0d4-d2bf329cca70` (rollback target `61d7bcde-27af-4fc5-ba09-967845318192`) |
 | **Fix** | `fix(web): a card shows the price the merchant published` (this commit) |
 
 **1. Summary.** Every card's price block on production (Worker `a154852a`) contained only
@@ -179,6 +179,21 @@ figure equals the detail page's; both fail on the parent commit (confirmed by st
 source changes). `services/catalog`: 336 pass, 45 skipped, unchanged. Lint and both typechecks
 clean. The rendered block is now
 `<div class="ht-price">USD&nbsp;109.99<span class="ht-pricenote">item price</span><span class="ht-unknown">Shipping not stated</span></div>`.
+
+Then measured on production after the deploy, by fetching the two pages that were measured broken:
+on `/products` all **48** cards and on `/products/category/accessories` all **14** now carry a
+published price, all 62 still carry "Shipping not stated", all 62 are labelled "item price", and
+**none** claims a delivered total, says "No price published", or contains the word "free". The
+first card's figure (`USD&nbsp;109.99`) equals its own product page's item price and the sentence in
+that page's meta description, which is the drift this fix is shaped to make impossible. `/`,
+`/how-we-rank`, `/products`, the category page and `/sitemap.xml` all answer 200.
+
+A note on the deploy itself, because it reported a failure and still succeeded: `wrangler deploy`
+uploaded and deployed the version to 100%, then failed reconciling the custom-domain trigger with
+"fetch failed" and exited 1. The same session saw several Cloudflare API timeouts from this network.
+No trigger needed changing — `wrangler.toml` was untouched — and routing was confirmed intact
+afterwards. An exit code from that step is not evidence about what is serving; `wrangler deployments
+status` and the live HTML are.
 
 **8. Related defects checked.** `/api/catalog/products` served the same gap — its items carried only
 `fromPrice` — and now carries `fromItemPrice` from the same read. The product page was never
