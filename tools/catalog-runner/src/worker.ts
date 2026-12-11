@@ -15,7 +15,11 @@
  * public.
  */
 import type { D1Like } from '../../../services/catalog/dist/worker.js';
-import { cleanSecret, runSyncCycle } from '../../../services/catalog/dist/worker.js';
+import {
+  boundEnvironment,
+  cleanSecret,
+  runSyncCycle,
+} from '../../../services/catalog/dist/worker.js';
 
 interface Env {
   readonly CATALOG: D1Database;
@@ -43,12 +47,6 @@ const REQUIRED_ENVIRONMENT = 'production';
  * scheduler already uses to refuse fixture sources, so it is the right thing
  * to agree with, and disagreeing with it is a refusal rather than a warning.
  */
-async function boundEnvironment(db: D1Like): Promise<string | null> {
-  const row = await db
-    .prepare('SELECT environment FROM catalog_automation_config WHERE id = 1')
-    .first<{ environment: string | null }>();
-  return row?.environment ?? null;
-}
 
 /** One structured line per cycle: what happened, never what was in the feed. */
 function log(line: Record<string, unknown>): void {
