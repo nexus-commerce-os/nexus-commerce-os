@@ -116,11 +116,31 @@ function cacheHeaders(status = 200): Record<string, string> {
   };
 }
 
+/*
+ * THE API'S OWN POLICY, which is STRICTER than a document's.
+ *
+ * MEASURED ON PRODUCTION, Worker 1289169f: /api/catalog/summary came back
+ * with `default-src 'self'` and a script nonce — the policy written for
+ * DOCUMENTS. Better than the nothing it had before, and still wrong: these
+ * endpoints return JSON and never a document, so nothing legitimate should
+ * ever load from them, and `default-src 'none'` is what says so. The
+ * waitlist API has said that since November; the catalogue API never did,
+ * because it builds its responses here rather than through index.ts.
+ *
+ * `withDocumentSecurity` fills in only UNSET headers, which is exactly the
+ * rule that lets this stand — and the test asserting the API "keeps its own
+ * stricter policy" was passing against the document policy, because it
+ * checked that a CSP was PRESENT and never that it was the strict one. A test
+ * weaker than its own name is how this survived a review of its own fix.
+ */
+const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+
 function json(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
+      'content-security-policy': API_CSP,
       ...cacheHeaders(status),
       ...extra,
     },

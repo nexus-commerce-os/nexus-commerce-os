@@ -246,17 +246,56 @@ test('AN UNREADABLE CATALOGUE STILL ANSWERS WITH THE HEADERS, AND no-store', asy
   assert.match(response.headers.get('cache-control') ?? '', /no-store/);
 });
 
-test('the JSON API keeps its own stricter policy rather than the document one', async () => {
+test('THE JSON API KEEPS ITS OWN STRICTER POLICY, not the document one', async () => {
   /*
-   * `default-src 'none'` is right for an endpoint that returns JSON and never
-   * a document. Filling in only UNSET headers is what preserves that: the API
-   * already sets a CSP, so the document policy must not replace it.
+   * This test existed and PASSED while production served
+   * /api/catalog/summary with `default-src 'self'` and a script nonce — the
+   * policy written for documents. It asserted that a CSP was PRESENT and
+   * never that it was the strict one, so a test weaker than its own name let
+   * the fault through a review of its own fix. Measured on production,
+   * Worker 1289169f, before this was corrected.
+   *
+   * `default-src 'none'` is what an endpoint returning JSON and never a
+   * document should say: nothing legitimate ever loads from it. And filling
+   * in only UNSET headers is the rule that lets the API keep it.
    */
   const env = { CATALOG: await publishedD1(3), ASSETS: forbiddenAssets() };
+  for (const path of ['/api/catalog/summary', '/api/catalog/products?limit=1']) {
+    const response = await worker.fetch(get(path), env);
+    assert.equal(response.status, 200, path);
+    await assertHardened(response, path);
+    assert.match(response.headers.get('content-type') ?? '', /application\/json/, path);
+
+    const csp = response.headers.get('content-security-policy') ?? '';
+    assert.match(csp, /default-src 'none'/, `${path} must not take the document policy: ${csp}`);
+    assert.doesNotMatch(csp, /nonce-/, `${path} serves no document, so it grants no nonce`);
+  }
+});
+
+test('and a failed API read says so under the same strict policy', async () => {
+  const broken = {
+    prepare: () => ({
+      bind: () => ({
+        first: async () => {
+          throw new Error('D1_ERROR');
+        },
+        all: async () => {
+          throw new Error('D1_ERROR');
+        },
+      }),
+      first: async () => {
+        throw new Error('D1_ERROR');
+      },
+      all: async () => {
+        throw new Error('D1_ERROR');
+      },
+    }),
+  };
+  const env = { CATALOG: broken, ASSETS: forbiddenAssets() };
   const response = await worker.fetch(get('/api/catalog/summary'), env);
-  assert.equal(response.status, 200);
-  await assertHardened(response, '/api/catalog/summary');
-  assert.match(response.headers.get('content-type') ?? '', /application\/json/);
+  assert.equal(response.status, 503);
+  assert.match(response.headers.get('content-security-policy') ?? '', /default-src 'none'/);
+  assert.match(response.headers.get('cache-control') ?? '', /no-store/);
 });
 
 test('THE INLINE STYLE CARRIES THE SAME NONCE THE CSP GRANTS', async () => {
