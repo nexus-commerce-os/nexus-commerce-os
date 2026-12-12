@@ -54,6 +54,12 @@ export interface RejectedRow {
   /** The merchant's SKU when it could be read. Never a URL or a price. */
   readonly merchantOfferId: string | null;
   readonly reasons: readonly RejectionReason[];
+  /**
+   * `reason:defect` labels, e.g. `invalid-image-url:not-https`, so the record
+   * says which way the rule was broken. Classifications only — never the
+   * offending value, for the reason `urlDefect` gives.
+   */
+  readonly evidence: readonly string[];
 }
 
 export interface CatalogSource {
@@ -146,6 +152,44 @@ const HTTPS_URL = /^https:\/\/[^\s/?#\x00-\x1f]+(?:[/?#][^\s\x00-\x1f]*)?$/;
 
 export function isHttpsUrl(value: string): boolean {
   return HTTPS_URL.test(value);
+}
+
+/**
+ * WHY a URL was refused, as a closed vocabulary.
+ *
+ * Sixteen rows sat in `catalog_quarantined_row` saying `invalid-image-url` and
+ * nothing else — the same product, once per daily import run, for sixteen days.
+ * The record named the rule it broke and gave no way to tell WHICH way it broke
+ * it, so nobody could fix it and nothing could decide whether it was fixable.
+ * A rejection that cannot be diagnosed is a rejection that stays for ever.
+ *
+ * It is a classification and not the value, deliberately. The quarantine table
+ * states that it holds no URLs and no prices, and that is the right rule: a
+ * feed URL can carry a credential in its query string, and the table is read
+ * by more things than wrote it. A label is enough to act on.
+ *
+ * Order matters. A control character or a space is reported as such even when
+ * the scheme is also wrong, because that is the defect a human would fix first.
+ */
+export type UrlDefect =
+  | 'empty'
+  | 'control-character'
+  | 'whitespace'
+  | 'no-scheme'
+  | 'not-https'
+  | 'no-authority'
+  | 'unparseable';
+
+export function urlDefect(value: string): UrlDefect | null {
+  if (value === '') return 'empty';
+  // eslint-disable-next-line no-control-regex -- the point is to find them
+  if (/[\x00-\x1f]/.test(value)) return 'control-character';
+  if (/\s/.test(value)) return 'whitespace';
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(value);
+  if (scheme === null) return 'no-scheme';
+  if (scheme[1].toLowerCase() !== 'https') return 'not-https';
+  if (!/^https:\/\/[^\s/?#]/.test(value)) return 'no-authority';
+  return isHttpsUrl(value) ? null : 'unparseable';
 }
 
 /**
@@ -272,8 +316,33 @@ export function buildCatalog(parse: ShoppingFeedParse, source: CatalogSource): C
     const condition = CONDITION[f.condition.toLowerCase()];
     if (condition === undefined) reasons.push('invalid-condition');
 
-    if (!isHttpsUrl(f.link)) reasons.push('invalid-product-url');
-    if (!isHttpsUrl(f.imageLink)) reasons.push('invalid-image-url');
+    const evidence: string[] = [];
+
+    const linkDefect = urlDefect(f.link);
+    if (linkDefect !== null) {
+      reasons.push('invalid-product-url');
+      evidence.push(`invalid-product-url:${linkDefect}`);
+    }
+
+    /*
+     * A MISSING IMAGE IS NOT A BROKEN ONE.
+     *
+     * This rejected the whole offer when `IMAGEURL` was empty — a real,
+     * buyable product of an approved merchant, withheld from the catalogue
+     * because the merchant published no picture of it. The site renders no
+     * product images at all, so the missing field cost the reader nothing and
+     * cost them the product.
+     *
+     * A non-empty value that is not a valid https URL is still refused, and
+     * the SSRF rule behind that is untouched: `isHttpsUrl` has not changed,
+     * and nothing here starts accepting http, a space, or a scheme we did not
+     * ask for. The change is only that silence stops counting as a bad answer.
+     */
+    const imageDefect = urlDefect(f.imageLink);
+    if (imageDefect !== null && imageDefect !== 'empty') {
+      reasons.push('invalid-image-url');
+      evidence.push(`invalid-image-url:${imageDefect}`);
+    }
 
     const snapshotRaw = f.lastUpdated === '' ? source.feedSnapshotAt : f.lastUpdated;
     const snapshot = new Date(snapshotRaw);
@@ -301,6 +370,7 @@ export function buildCatalog(parse: ShoppingFeedParse, source: CatalogSource): C
         rowNumber: row.rowNumber,
         merchantOfferId: merchantOfferId === '' ? null : merchantOfferId,
         reasons,
+        evidence,
       });
       continue;
     }

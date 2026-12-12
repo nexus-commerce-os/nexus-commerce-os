@@ -67,6 +67,33 @@ if (OFFER_COLUMNS > MAX_BOUND_PARAMS) {
 type Row = Record<string, unknown>;
 
 const str = (v: unknown): string => (v === null || v === undefined ? '' : String(v));
+
+/**
+ * Two shapes, one reader.
+ *
+ * Quarantine detail was a bare JSON array of reasons until Dec 2026 and is
+ * `{reasons, evidence}` after it. Rows of the first shape are in production, so
+ * this reads both and a malformed one reads as "nothing recorded" rather than
+ * throwing — a corrupt detail string must not make the whole quarantine
+ * listing unreadable, which is the only way anyone sees these rows at all.
+ */
+function parseDetail(detail: string): { reasons: string[]; evidence: string[] } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(detail || '[]');
+  } catch {
+    return { reasons: [], evidence: [] };
+  }
+  if (Array.isArray(parsed)) return { reasons: parsed.map(String), evidence: [] };
+  if (parsed !== null && typeof parsed === 'object') {
+    const bag = parsed as { reasons?: unknown; evidence?: unknown };
+    return {
+      reasons: Array.isArray(bag.reasons) ? bag.reasons.map(String) : [],
+      evidence: Array.isArray(bag.evidence) ? bag.evidence.map(String) : [],
+    };
+  }
+  return { reasons: [], evidence: [] };
+}
 const nullable = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 
 function toStoredOffer(row: Row): StoredOffer {
@@ -296,7 +323,15 @@ class D1Writer implements OfferWriter {
               e.merchantId,
               e.merchantOfferId,
               e.reasons[0] ?? 'unspecified',
-              JSON.stringify(e.reasons),
+              /*
+               * `{reasons, evidence}` since Dec 2026; a bare array before
+               * that, and `listQuarantine` still reads both. The shape is
+               * versioned by its own structure rather than by a column,
+               * because sixteen rows of the old shape are in production and
+               * rewriting history to tidy a format would be worse than
+               * reading two.
+               */
+              JSON.stringify({ reasons: e.reasons, evidence: e.evidence ?? [] }),
               new Date().toISOString(),
             ),
         );
@@ -474,7 +509,7 @@ export class D1OfferStore implements OfferStore {
       merchantId: str(row.merchant_id),
       rowNumber: Number(String(row.id).split(':').pop() ?? 0),
       merchantOfferId: nullable(row.row_ref),
-      reasons: JSON.parse(str(row.detail) || '[]') as string[],
+      ...parseDetail(str(row.detail)),
     }));
   }
 
