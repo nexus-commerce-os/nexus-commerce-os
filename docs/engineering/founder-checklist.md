@@ -1,6 +1,6 @@
 # The founder's list — everything that is waiting on an account only you hold
 
-**One page, five items, in the order they unblock the most.** Each one says
+**One page, six items, in the order they unblock the most.** Each one says
 what it unblocks, what it costs, and — where it matters — *why nobody else can
 do it*, because "ask the founder" is sometimes a way of avoiding work and
 should be checked.
@@ -10,6 +10,12 @@ one is sufficient and is named.
 
 Everything that does *not* need you has been built, deployed and verified
 without you. This list is what remains.
+
+**If you only have twenty minutes, do 2 then 1.** Item 2 is the one that
+unblocks the most work by a wide margin — with it I can discover and rank
+merchants myself and report commission figures, and without it both are
+guesses. Item 1 takes one paste. Items 3 and 4 are each a two-minute lookup.
+Item 5 is yours alone and takes as long as you want to spend on it.
 
 ---
 
@@ -208,7 +214,59 @@ in one command instead of unanswerable. It still requires you to ask.
 
 ---
 
-## 5 — Decide what the site is for, commercially
+## 5 — The first merchant applications
+
+**What it unblocks.** Everything. One merchant cannot be the cheapest of
+anything: with a single seller the site orders a catalogue correctly and
+compares nothing. Every other item on this list is infrastructure for this one.
+
+**Why nobody else can do it.** An application is a commercial agreement made in
+your name. I will not enter one, and a network would be right to reject it if I
+did.
+
+### If you have done item 2 first
+
+Then this is mostly clicking. With a read credential I can search CJ's
+advertiser directory myself, rank candidates against the gates below, and hand
+you a shortlist of ten with the advertiser id, the feed status and the
+destination coverage already checked. You would only decide and click **Apply**.
+
+### If you have not
+
+Then the research is yours too. Sign in at
+<https://members.cj.com> and open **Advertisers → Find Advertisers**. For each
+candidate, three things decide it, in this order:
+
+1. **Does it publish a product feed?** Without one there is nothing to import,
+   and no amount of engineering substitutes. CJ shows this on the advertiser's
+   own page under its links/product-feed section.
+2. **Does the feed state shipping cost and destination?** This is the gate that
+   actually decides things. Soundcore's feed was measured at **0 of 228 rows**
+   carrying a US shipping cost — which is why this site cannot show a single
+   verified delivered total today, after everything else about it works. A
+   merchant whose feed omits shipping can be listed but can never be ranked
+   all-in, which is the thing we are for.
+3. **Does it sell things our existing products overlap with?** Two merchants
+   selling different catalogues produce two catalogues, not a comparison.
+
+Commission terms matter to the business and are **deliberately last**, because
+they never enter the ranking a reader sees. Check them; do not choose on them.
+
+The full criteria, with the measurement behind gate 2, are in
+`docs/engineering/merchant-shortlist.md`.
+
+### What I need back
+
+Per merchant you apply to: **the advertiser name, its CID, and the date you
+applied.** Nothing else — no credentials, no screenshots of account pages.
+Approval is the merchant's decision and can take days or never come; a
+submitted application is not an approval and I will not record it as one.
+
+Applying to ten at once is normal and costs nothing. Expect some to decline.
+
+---
+
+## 6 — Decide what the site is for, commercially
 
 **Not an account action, and the only item here I cannot narrow down for you.**
 

@@ -368,7 +368,17 @@ async function main() {
     process.exit(1);
   }
 
-  const drift = runGate('check-schema-drift.mjs', [configPath, DB, '--cwd', workerDir]);
+  // `--wrangler` rather than `--cwd` alone: the gate's own walk-up starts at
+  // the directory it is given, and a Worker's directory is not under the one
+  // that installed wrangler. We already resolved it; hand it over.
+  const drift = runGate('check-schema-drift.mjs', [
+    configPath,
+    DB,
+    '--cwd',
+    workerDir,
+    '--wrangler',
+    wranglerEntry,
+  ]);
   console.log(`[gate] schema drift: ${drift.ok ? 'OK' : 'FAILED'}`);
   if (!drift.ok) {
     console.error(drift.log.slice(-1200));
