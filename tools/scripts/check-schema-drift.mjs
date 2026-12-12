@@ -167,34 +167,76 @@ const wranglerEntry = (() => {
   }
 })();
 
+/*
+ * ONE QUERY, UP TO THREE ATTEMPTS.
+ *
+ * Found by using this gate in a real deploy: a single D1 request failed, the
+ * gate could not read the schema, and the deploy was refused. Failing closed is
+ * right — an unreadable schema is not a passed check — but a dropped
+ * connection is not drift, and a gate that aborts a correct deploy on one flaky
+ * request is a gate people learn to skip.
+ *
+ * So the network gets three chances and the SCHEMA gets none: a reply that
+ * parses is believed immediately, and a reply that says the column is missing
+ * is not retried in the hope of a nicer answer.
+ *
+ * The failure also carried no stderr, only the command line, which said nothing
+ * about what went wrong. It does now.
+ */
 const query = (sql) => {
-  const raw = execFileSync(
-    process.execPath,
-    [
-      wranglerEntry,
-      'd1',
-      'execute',
-      databaseName,
-      '--remote',
-      '--config',
-      configPath,
-      '--json',
-      '--command',
-      sql,
-    ],
-    {
-      cwd: wranglerCwd,
-      encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
-  const start = raw.indexOf('[');
-  if (start === -1) {
-    throw new Error(`wrangler printed no JSON: ${raw.trim().slice(0, 200)}`);
+  const attempts = 3;
+  let last = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const raw = execFileSync(
+        process.execPath,
+        [
+          wranglerEntry,
+          'd1',
+          'execute',
+          databaseName,
+          '--remote',
+          '--config',
+          configPath,
+          '--json',
+          '--command',
+          sql,
+        ],
+        {
+          cwd: wranglerCwd,
+          encoding: 'utf8',
+          maxBuffer: 32 * 1024 * 1024,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      const start = raw.indexOf('[');
+      if (start === -1) {
+        throw new Error(`wrangler printed no JSON: ${raw.trim().slice(0, 200)}`);
+      }
+      return JSON.parse(raw.slice(start))[0].results;
+    } catch (error) {
+      // stderr is where wrangler says what actually happened; `error.message`
+      // is just the command line, which is how a transient network failure
+      // came to look like a broken repository.
+      const detail = [error.stderr, error.stdout, error.message]
+        .map((part) => String(part ?? '').trim())
+        .filter(Boolean)
+        .join('\n')
+        .slice(-600);
+      last = new Error(detail || 'no output at all');
+      if (attempt < attempts) {
+        console.error(`check-schema-drift: attempt ${attempt} failed, retrying — ${detail.slice(-200)}`);
+        // A short, blocking pause. There is nothing else for this process to do
+        // and a deploy is waiting on the answer.
+        try {
+          execFileSync(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'ignore' });
+        } catch {
+          /* a failed sleep must not become the reported failure */
+        }
+      }
+    }
   }
-  const parsed = JSON.parse(raw.slice(start));
-  return parsed[0].results;
+  throw last ?? new Error('unreachable');
 };
 
 
