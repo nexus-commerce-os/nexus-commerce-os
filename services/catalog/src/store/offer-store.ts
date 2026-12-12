@@ -81,6 +81,12 @@ export interface QuarantineEntry {
   /** The merchant's SKU when readable. Never a URL and never a price. */
   readonly merchantOfferId: string | null;
   readonly reasons: readonly string[];
+  /**
+   * `reason:defect` labels saying WHICH way each rule was broken, e.g.
+   * `invalid-image-url:not-https`. Classifications, never the offending value
+   * — see `urlDefect`. Empty for rows written before this existed.
+   */
+  readonly evidence?: readonly string[];
 }
 
 export type ImportStatus = 'started' | 'applied' | 'skipped_duplicate' | 'skipped_stale' | 'failed';

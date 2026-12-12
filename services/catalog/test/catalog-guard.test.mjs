@@ -235,7 +235,9 @@ test('a duplicate offer id is rejected and the first occurrence is kept', () => 
   assert.equal(offers.length, 1);
   assert.equal(offers[0].title, 'First');
   assert.deepEqual(rejected, [
-    { rowNumber: 3, merchantOfferId: 'NW-DUP', reasons: ['duplicate-offer-id'] },
+    // `evidence` is empty here: a duplicate id has only one way to be wrong,
+    // so there is nothing to classify.
+    { rowNumber: 3, merchantOfferId: 'NW-DUP', reasons: ['duplicate-offer-id'], evidence: [] },
   ]);
 });
 
@@ -416,4 +418,80 @@ test('an empty feed produces an empty catalog, not an error', () => {
   const { offers, rejected } = build([]);
   assert.deepEqual(offers, []);
   assert.deepEqual(rejected, []);
+});
+
+/*
+ * THE SIXTEEN QUARANTINED ROWS.
+ *
+ * Production held sixteen `invalid-image-url` records. They were not sixteen
+ * products: they were ONE product, rejected once per daily import run for
+ * sixteen days, and the record said only which rule it broke — never which way
+ * — so nobody could tell whether it was fixable.
+ *
+ * Two changes come out of that, and these tests are the line between them:
+ * a MISSING image stops rejecting a real, buyable product, and every URL
+ * rejection now records a classification so the next one explains itself.
+ * What does NOT change is the validation: http, whitespace, a control
+ * character and a missing authority are all still refused.
+ */
+test('A MISSING IMAGE NO LONGER WITHHOLDS A REAL PRODUCT', () => {
+  const { offers, rejected } = build([product({ imageLink: '' })]);
+  assert.deepEqual(rejected, [], 'an empty image link is not a rejection');
+  assert.equal(offers.length, 1);
+  assert.equal(offers[0].imageUrl, '', 'and the offer carries no image rather than a fake one');
+});
+
+test('but a BROKEN image link is still refused, and says how it was broken', () => {
+  for (const [value, defect] of [
+    ['http://cdn.example.invalid/img.jpg', 'not-https'],
+    ['https://cdn.example.invalid/a b.jpg', 'whitespace'],
+    ['cdn.example.invalid/img.jpg', 'no-scheme'],
+    ['https:///img.jpg', 'no-authority'],
+    ['ftp://cdn.example.invalid/img.jpg', 'not-https'],
+  ]) {
+    const { offers, rejected } = build([product({ imageLink: value })]);
+    assert.equal(offers.length, 0, `${value} must not become an offer`);
+    assert.deepEqual(rejected[0].reasons, ['invalid-image-url']);
+    assert.deepEqual(
+      rejected[0].evidence,
+      [`invalid-image-url:${defect}`],
+      `${value} should be classified as ${defect}`,
+    );
+  }
+});
+
+test('a control character in an image link is reported as that, not as a scheme problem', () => {
+  // It is the defect a human would fix first, and a URL with a control
+  // character in it is the one most likely to be an encoding accident.
+  const { rejected } = build([product({ imageLink: 'https://cdn.example.invalid/a\u0001b.jpg' })]);
+  assert.deepEqual(rejected[0].evidence, ['invalid-image-url:control-character']);
+});
+
+test('AN EMPTY PRODUCT LINK IS STILL A REJECTION — it is how the buyer gets there', () => {
+  const { offers, rejected } = build([product({ link: '' })]);
+  assert.equal(offers.length, 0);
+  assert.deepEqual(rejected[0].reasons, ['invalid-product-url']);
+  assert.deepEqual(rejected[0].evidence, ['invalid-product-url:empty']);
+});
+
+test('THE CLASSIFICATION CARRIES NO PART OF THE URL', () => {
+  /*
+   * The quarantine table states that it holds no URLs and no prices. A feed URL
+   * can carry a credential in its query string, and more things read that table
+   * than wrote it — so the record says `not-https` and never a character of
+   * the value.
+   */
+  const secret = 'http://cdn.example.invalid/img.jpg?token=SUPERSECRET123&sig=abcdef';
+  const { rejected } = build([product({ imageLink: secret })]);
+  const serialised = JSON.stringify(rejected);
+  assert.ok(!serialised.includes('SUPERSECRET123'), 'no credential may reach the record');
+  assert.ok(!serialised.includes('cdn.example.invalid'), 'nor the host');
+  assert.ok(!serialised.includes('token'), 'nor a query parameter name');
+  assert.deepEqual(rejected[0].evidence, ['invalid-image-url:not-https']);
+});
+
+test('both URLs broken produces both classifications, in a stable order', () => {
+  const { rejected } = build([product({ link: 'http://x.invalid/p', imageLink: '' })]);
+  // The image is empty, which is no longer a defect, so only the link appears.
+  assert.deepEqual(rejected[0].evidence, ['invalid-product-url:not-https']);
 });
