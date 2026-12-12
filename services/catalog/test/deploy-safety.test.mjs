@@ -25,7 +25,7 @@ import {
   acquireLockSql,
   checked,
   expiryFrom,
-  holderName,
+  newDeployerId,
   lastDeploymentsSql,
   lockHolderSql,
   recordDeploymentSql,
@@ -119,14 +119,14 @@ test('INC-0004: TWO DEPLOYERS RACING, AND ONLY ONE WINS', async () => {
   const sql = (holder, now) =>
     acquireLockSql({ worker: 'catalog-runner', holder, now, expires: expiryFrom(now) });
 
-  const first = await db.prepare(sql('laptop', AT)).run();
-  const second = await db.prepare(sql('ci-999', '2026-12-12T00:00:01.000Z')).run();
+  const first = await db.prepare(sql('deploy-00000000aa', AT)).run();
+  const second = await db.prepare(sql('deploy-00000000bb', '2026-12-12T00:00:01.000Z')).run();
 
   assert.equal(first.meta.changes, 1, 'the first deployer must get the lock');
   assert.equal(second.meta.changes, 0, 'the second deployer must NOT get the lock');
 
   const held = await db.prepare(lockHolderSql('catalog-runner')).first();
-  assert.equal(held.holder, 'laptop', 'and the lock must still name the first one');
+  assert.equal(held.holder, 'deploy-00000000aa', 'and the lock must still name the first one');
 });
 
 test('a different Worker is not blocked by the lock on this one', async () => {
@@ -135,7 +135,7 @@ test('a different Worker is not blocked by the lock on this one', async () => {
     .prepare(
       acquireLockSql({
         worker: 'catalog-runner',
-        holder: 'laptop',
+        holder: 'deploy-00000000aa',
         now: AT,
         expires: expiryFrom(AT),
       }),
@@ -145,7 +145,7 @@ test('a different Worker is not blocked by the lock on this one', async () => {
     .prepare(
       acquireLockSql({
         worker: 'catalog-watchdog',
-        holder: 'ci-1',
+        holder: 'deploy-00000000cc',
         now: AT,
         expires: expiryFrom(AT),
       }),
@@ -161,7 +161,7 @@ test('a dead deployer does not wedge deployment for ever', async () => {
     .prepare(
       acquireLockSql({
         worker: 'catalog-runner',
-        holder: 'crashed',
+        holder: 'deploy-00000000dd',
         now: AT,
         expires: expiryFrom(AT),
       }),
@@ -172,7 +172,7 @@ test('a dead deployer does not wedge deployment for ever', async () => {
     .prepare(
       acquireLockSql({
         worker: 'catalog-runner',
-        holder: 'next',
+        holder: 'deploy-00000000ee',
         now: later,
         expires: expiryFrom(later),
       }),
@@ -180,7 +180,7 @@ test('a dead deployer does not wedge deployment for ever', async () => {
     .run();
   assert.equal(taken.meta.changes, 1, 'an expired lease must be takeable');
   const held = await db.prepare(lockHolderSql('catalog-runner')).first();
-  assert.equal(held.holder, 'next');
+  assert.equal(held.holder, 'deploy-00000000ee');
 });
 
 test("a late finisher cannot release somebody else's lock", async () => {
@@ -189,18 +189,18 @@ test("a late finisher cannot release somebody else's lock", async () => {
     .prepare(
       acquireLockSql({
         worker: 'catalog-runner',
-        holder: 'current',
+        holder: 'deploy-00000000ff',
         now: AT,
         expires: expiryFrom(AT),
       }),
     )
     .run();
   const wrong = await db
-    .prepare(releaseLockSql({ worker: 'catalog-runner', holder: 'stale' }))
+    .prepare(releaseLockSql({ worker: 'catalog-runner', holder: 'deploy-0000000011' }))
     .run();
   assert.equal(wrong.meta.changes, 0);
   const right = await db
-    .prepare(releaseLockSql({ worker: 'catalog-runner', holder: 'current' }))
+    .prepare(releaseLockSql({ worker: 'catalog-runner', holder: 'deploy-00000000ff' }))
     .run();
   assert.equal(right.meta.changes, 1);
 });
@@ -218,7 +218,7 @@ test('the ledger records the full sha, the digest, the version and the rollback 
         artifactDigest: DIGEST,
         workerVersion: '8a9c7413-0000-0000-0000-000000000000',
         rollbackTarget: '521e378f-0000-0000-0000-000000000000',
-        holder: 'laptop',
+        holder: 'deploy-00000000aa',
         recordedAt: AT,
         outcome: 'activated',
         detail: 'digest-matched wrangler-exit-0',
@@ -242,7 +242,7 @@ test('an outcome the schema does not know is rejected TWICE — by the builder a
       artifactDigest: DIGEST,
       workerVersion: null,
       rollbackTarget: null,
-      holder: 'laptop',
+      holder: 'deploy-00000000aa',
       recordedAt: AT,
       outcome: 'probably-fine',
     }),
@@ -255,7 +255,7 @@ test('an outcome the schema does not know is rejected TWICE — by the builder a
       .prepare(
         `INSERT INTO catalog_deployment (worker, git_sha, shipping_branch, artifact_digest, ` +
           `holder, recorded_at, outcome) VALUES ('catalog-runner', '${TIP}', 'main', '${DIGEST}', ` +
-          `'laptop', '${AT}', 'probably-fine')`,
+          `'deploy-00000000aa', '${AT}', 'probably-fine')`,
       )
       .run(),
   );
@@ -267,6 +267,11 @@ test('a value that could change the shape of the SQL is refused, not escaped', (
   assert.throws(() => checked('timestamp', 'now'));
   // The holder is the one value that comes from the environment, so it is
   // reduced rather than refused — but it cannot carry a quote out.
-  assert.equal(holderName("rob'; DROP TABLE x; --"), 'rob___DROP_TABLE_x__--');
-  assert.ok(!holderName("a'b").includes("'"));
+  // The holder is the one value that used to come from the environment. It
+  // does not any more: it is random, so it cannot carry a quote and cannot
+  // carry a user name into a shared production table either.
+  assert.throws(() => checked('holder', "rob'; DROP TABLE x; --"));
+  assert.throws(() => checked('holder', 'DESKTOP-PC\\rob'));
+  assert.match(newDeployerId(), /^deploy-[0-9a-f]{10}$/);
+  assert.notEqual(newDeployerId(), newDeployerId(), 'two deployers must not collide');
 });

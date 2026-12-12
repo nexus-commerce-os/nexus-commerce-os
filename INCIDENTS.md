@@ -246,8 +246,16 @@ agent are indistinguishable to it, and none of them can see each other.
 `catalog_deployment_lock`, one row per Worker, taken by a single `INSERT … ON
 CONFLICT DO UPDATE … WHERE expires_at <= now`. SQLite applies that atomically,
 so two racing deployers produce exactly one `changes = 1` and one
-`changes = 0`; the loser is told who holds the lock and since when, and stops.
-D1 is the arbiter because it is the one place all three deployers can reach.
+`changes = 0`; the loser is told when the lock was taken and when its lease
+expires, and stops. D1 is the arbiter because it is the one place all three
+deployers can reach.
+
+The holder is a random id, not a user or machine name. The first version built
+it from the environment, and code scanning was right to flag that: a user name
+written into a table three deployers can read is personal data the deployment
+record has no use for. The lock needs uniqueness, not identity — and "which
+commit went out?" is answered by `git_sha`, which is the provenance that
+matters.
 
 The lease expires after twenty minutes so a deployer that crashes cannot wedge
 deployment for ever, and a release only deletes the row if the holder matches,

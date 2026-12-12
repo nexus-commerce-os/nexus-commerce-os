@@ -47,8 +47,8 @@ import { decideProvenance, short } from './lib/deploy-provenance.mjs';
 import {
   acquireLockSql,
   expiryFrom,
-  holderName,
   lockHolderSql,
+  newDeployerId,
   recordDeploymentSql,
   releaseLockSql,
 } from './lib/deploy-ledger.mjs';
@@ -304,11 +304,12 @@ function versionTag(versionId) {
 
 /* ------------------------------------------------------------------ main -- */
 
-const holder = holderName(
-  process.env.GITHUB_RUN_ID
-    ? `ci-${process.env.GITHUB_RUN_ID}`
-    : `${process.env.USERNAME ?? process.env.USER ?? 'local'}@${process.env.COMPUTERNAME ?? 'host'}`,
-);
+/*
+ * Unique to this attempt, and derived from nothing about the machine or the
+ * person at it — see `newDeployerId`. It goes into a production table three
+ * different deployers can read.
+ */
+const holder = newDeployerId();
 
 let lockHeld = false;
 

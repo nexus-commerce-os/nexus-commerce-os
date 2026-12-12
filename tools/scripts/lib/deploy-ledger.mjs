@@ -14,6 +14,8 @@
  * `changes = 0`. Nothing here depends on reading-then-writing, which is the
  * shape that caused INC-0004.
  */
+import { randomBytes } from 'node:crypto';
+
 
 const PATTERNS = {
   worker: /^[a-z][a-z0-9-]{0,48}$/,
@@ -23,6 +25,7 @@ const PATTERNS = {
   timestamp: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/,
   version: /^[0-9a-f-]{1,64}$/,
   outcome: /^(?:started|activated|failed)$/,
+  holder: /^deploy-[0-9a-f]{10}$/,
   /** Free-ish text, but still no quotes, newlines or backslashes. */
   safeText: /^[A-Za-z0-9 ._@:;,=+()\/-]{1,200}$/,
 };
@@ -42,10 +45,28 @@ function checkedOrNull(kind, value) {
   return value === null || value === undefined ? 'NULL' : `'${checked(kind, value)}'`;
 }
 
-/** Whoever is deploying, reduced to characters that cannot break out. */
-export function holderName(raw) {
-  const cleaned = String(raw ?? 'unknown').replace(/[^A-Za-z0-9._@-]/g, '_');
-  return cleaned.slice(0, 60) || 'unknown';
+/*
+ * WHO HOLDS THE LOCK — AND DELIBERATELY NOT WHO THAT IS.
+ *
+ * The first version of this built the holder out of the environment: the
+ * Windows user name, the machine name, the CI run id. Code scanning called
+ * that what it is — process-environment values written to a log and, worse,
+ * into a shared production table. Three deployers can read
+ * `catalog_deployment`, and a user name in it is personal data that the
+ * deployment record has no need for.
+ *
+ * What the lock actually needs is weaker than identity: a value unique to this
+ * attempt, so the holder can release its own lock and nobody else's. A random
+ * id does that, and the question a blocked deployer really asks — "since when,
+ * and when does the lease expire?" — is answered by the row's timestamps. The
+ * question "which commit went out?" is answered by `git_sha`, which is the
+ * provenance that matters.
+ *
+ * It is also unquotable by construction rather than by escaping: the pattern
+ * admits nothing but a literal prefix, a hyphen and hex.
+ */
+export function newDeployerId() {
+  return `deploy-${randomBytes(5).toString('hex')}`;
 }
 
 export const LOCK_TTL_MINUTES = 20;
@@ -63,7 +84,7 @@ export function expiryFrom(nowIso, minutes = LOCK_TTL_MINUTES) {
 export function acquireLockSql({ worker, holder, now, expires }) {
   return (
     `INSERT INTO catalog_deployment_lock (worker, holder, acquired_at, expires_at) ` +
-    `VALUES ('${checked('worker', worker)}', '${holderName(holder)}', ` +
+    `VALUES ('${checked('worker', worker)}', '${checked('holder', holder)}', ` +
     `'${checked('timestamp', now)}', '${checked('timestamp', expires)}') ` +
     `ON CONFLICT(worker) DO UPDATE SET holder = excluded.holder, ` +
     `acquired_at = excluded.acquired_at, expires_at = excluded.expires_at ` +
@@ -75,7 +96,7 @@ export function acquireLockSql({ worker, holder, now, expires }) {
 export function releaseLockSql({ worker, holder }) {
   return (
     `DELETE FROM catalog_deployment_lock WHERE worker = '${checked('worker', worker)}' ` +
-    `AND holder = '${holderName(holder)}'`
+    `AND holder = '${checked('holder', holder)}'`
   );
 }
 
@@ -98,7 +119,7 @@ export function recordDeploymentSql(row) {
     `'${checked('digest', row.artifactDigest)}', ` +
     `${checkedOrNull('version', row.workerVersion)}, ` +
     `${checkedOrNull('version', row.rollbackTarget)}, ` +
-    `'${holderName(row.holder)}', ` +
+    `'${checked('holder', row.holder)}', ` +
     `'${checked('timestamp', row.recordedAt)}', ` +
     `'${checked('outcome', row.outcome)}', ` +
     `${checkedOrNull('safeText', row.detail)})`
