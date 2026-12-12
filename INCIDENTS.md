@@ -6,6 +6,25 @@ is a bug whose detection failed too.
 
 ---
 
+## Two files, two series — read the number with its lineage
+
+This repository ships two things from two branches that share no files: the
+**website** (`release/product-catalog`, `apps/web`) and the **catalogue
+pipeline** (`main`, `services/catalog` and `tools/`). Each has its own
+`INCIDENTS.md` and each numbers from INC-0001, so **a bare "INC-0004" is
+ambiguous**.
+
+The numbers below are the website's. `main`'s INC-0001 to INC-0004 are
+different incidents — an ingestion runner that threw before doing anything, a
+migration that was never applied to production, and two deploy faults of its
+own. The deploy faults on the two sides are the same class and the guards
+against them are now deliberately symmetrical; the lock is literally the same
+row in the same database.
+
+Renaming either series would invalidate dozens of references in code comments,
+CI step names and test titles on both sides, which is a worse outcome than one
+paragraph of explanation.
+
 ## INC-0001 — The primary call-to-action button could not be clicked
 
 | Field | Value |
@@ -278,7 +297,30 @@ exists and would have made this impossible, because a workflow deploys what the 
 `workflow_dispatch`-only and, checked today, **has never been run even once**. Every deploy of this
 site is still a laptop run.
 
-**9. Prevention.** Two guards, neither of which exists and both of which are small. **`deploy:cf`
+**9. Prevention — BUILT, 12 December 2026.** Both guards now exist, plus a third the
+incident did not ask for.
+
+- **`verify-deploy-provenance.mjs` fetches `origin/release/product-catalog` and refuses unless
+  `HEAD` IS its tip.** `--contains` was the hole: it is true for an ancestor. The new check reports
+  how many commits behind, names this incident, and **fails closed** — a fetch that does not run is
+  a refusal, because a stale answer being trusted is the whole fault being prevented. Six tests
+  drive the decision directly, including the three-commits-behind case by name.
+- **Every version is deployed with `--tag <full sha>` and a message**, by `scripts/deploy-cf.mjs`,
+  which `deploy:cf` now ends with. So "which commit is live?" is answerable from Cloudflare rather
+  than from memory — the thing item 8 found to be unrecoverable for `61d7bcde`.
+- **The version that ends up live is read back from Cloudflare and its tag compared with the commit
+  we meant to ship**, because a nonzero wrangler exit is not evidence the upload failed and a zero
+  exit is not evidence it is serving. The deployment is recorded in `catalog_deployment` with the
+  full sha, the version, the rollback target and the time, written once before activation and again
+  after, so a deploy that dies halfway leaves evidence instead of silence.
+- **A lock row in production D1 serialises deploys** — one atomic upsert, twenty-minute lease,
+  release only by the holder. A laptop, a CI runner and a parallel agent cannot see each other; the
+  database is the one place they can. Five tests, including the race itself.
+
+Nothing here rolls anything back: a newer valid release is somebody else's deliberate act.
+
+**The original note, kept because the reasoning is the point.** Two guards, neither of which exists
+and both of which are small. **`deploy:cf`
 should refuse to run when `HEAD` is not the remote branch head** — a `git fetch` and a comparison,
 in the same script that already refuses a dirty tree; the check it is missing is the one that would
 have stopped this exact run. And **each version should be deployed with a tag naming its commit**, so
