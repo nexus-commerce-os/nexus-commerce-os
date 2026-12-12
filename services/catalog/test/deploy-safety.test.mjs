@@ -132,10 +132,24 @@ test('INC-0004: TWO DEPLOYERS RACING, AND ONLY ONE WINS', async () => {
 test('a different Worker is not blocked by the lock on this one', async () => {
   const db = await freshDb();
   const a = await db
-    .prepare(acquireLockSql({ worker: 'catalog-runner', holder: 'laptop', now: AT, expires: expiryFrom(AT) }))
+    .prepare(
+      acquireLockSql({
+        worker: 'catalog-runner',
+        holder: 'laptop',
+        now: AT,
+        expires: expiryFrom(AT),
+      }),
+    )
     .run();
   const b = await db
-    .prepare(acquireLockSql({ worker: 'catalog-watchdog', holder: 'ci-1', now: AT, expires: expiryFrom(AT) }))
+    .prepare(
+      acquireLockSql({
+        worker: 'catalog-watchdog',
+        holder: 'ci-1',
+        now: AT,
+        expires: expiryFrom(AT),
+      }),
+    )
     .run();
   assert.equal(a.meta.changes, 1);
   assert.equal(b.meta.changes, 1);
@@ -144,12 +158,24 @@ test('a different Worker is not blocked by the lock on this one', async () => {
 test('a dead deployer does not wedge deployment for ever', async () => {
   const db = await freshDb();
   await db
-    .prepare(acquireLockSql({ worker: 'catalog-runner', holder: 'crashed', now: AT, expires: expiryFrom(AT) }))
+    .prepare(
+      acquireLockSql({
+        worker: 'catalog-runner',
+        holder: 'crashed',
+        now: AT,
+        expires: expiryFrom(AT),
+      }),
+    )
     .run();
   const later = '2026-12-12T00:21:00.000Z'; // past the 20-minute lease
   const taken = await db
     .prepare(
-      acquireLockSql({ worker: 'catalog-runner', holder: 'next', now: later, expires: expiryFrom(later) }),
+      acquireLockSql({
+        worker: 'catalog-runner',
+        holder: 'next',
+        now: later,
+        expires: expiryFrom(later),
+      }),
     )
     .run();
   assert.equal(taken.meta.changes, 1, 'an expired lease must be takeable');
@@ -160,11 +186,22 @@ test('a dead deployer does not wedge deployment for ever', async () => {
 test("a late finisher cannot release somebody else's lock", async () => {
   const db = await freshDb();
   await db
-    .prepare(acquireLockSql({ worker: 'catalog-runner', holder: 'current', now: AT, expires: expiryFrom(AT) }))
+    .prepare(
+      acquireLockSql({
+        worker: 'catalog-runner',
+        holder: 'current',
+        now: AT,
+        expires: expiryFrom(AT),
+      }),
+    )
     .run();
-  const wrong = await db.prepare(releaseLockSql({ worker: 'catalog-runner', holder: 'stale' })).run();
+  const wrong = await db
+    .prepare(releaseLockSql({ worker: 'catalog-runner', holder: 'stale' }))
+    .run();
   assert.equal(wrong.meta.changes, 0);
-  const right = await db.prepare(releaseLockSql({ worker: 'catalog-runner', holder: 'current' })).run();
+  const right = await db
+    .prepare(releaseLockSql({ worker: 'catalog-runner', holder: 'current' }))
+    .run();
   assert.equal(right.meta.changes, 1);
 });
 
