@@ -174,3 +174,97 @@ That is the stale-window question settled on real data rather than a fixture:
 there is no window, because Cloudflare does not edge-cache this Worker's
 responses.
 
+
+## INC-0003 — a Worker was deployed from a tree that was behind the branch, and the deploy reported success
+
+**When.** 11 Dec 2026, ~16:20 UTC. Noticed within about half an hour, by
+reading production data rather than by any alert.
+
+**Impact.** No customer impact and no data lost. The harm was to the truth: for
+roughly twenty-five minutes the production runner was **not running the commit
+that had been merged to fix INC-0001**, while every signal a deploy produces
+said it had been deployed successfully.
+
+**What broke.** The runner was redeployed from a worktree whose `HEAD` predated
+`#171`. `wrangler deploy` does not know or care which commit a directory is at.
+It compiled what was there, uploaded it, printed a new version id, and exited 0.
+
+**How it was found.** `rows_total` — a column `#171` added — was **NULL on every
+new `catalog_import_run` row.** The cycles were running; the field that proves
+which code ran was empty. Had that column not existed, nothing would have
+distinguished the stale deploy from the intended one.
+
+**Why no gate caught it.** There was no gate. CI runs before a merge, against
+the merge commit; deployment happened afterwards, from a local directory, and
+nothing in between asked "is this directory the commit that CI passed on?"
+
+**The fix.** `tools/scripts/deploy-worker.mjs` is now the only sanctioned route
+to production for these Workers. It fetches the shipping branch, refuses unless
+local `HEAD` **is** the branch tip, refuses a dirty tree, asks GitHub whether
+the commit's signature is verified, requires `ci-gate` to be `success` **for
+that exact sha** and no other check to have failed, and asks all of it a second
+time immediately before activation. Every unknown refuses: a failed `git fetch`
+or an unreachable GitHub is a stop, not a shrug.
+
+Every deployed version is now **tagged with its full commit sha**
+(`wrangler deploy --tag <sha>`), so the question "which commit is live?" has an
+answer that does not depend on anyone's memory, and the script reads that tag
+back after deploying to confirm the version it intended is the version serving.
+
+**What catches it now.** Six tests in
+`services/catalog/test/deploy-safety.test.mjs` drive the decision directly,
+including the stale-head case by name and the five fail-closed unknowns. The
+decision is a pure function precisely because the incident is not reproducible
+against Cloudflare — you cannot ask the API to be four commits behind.
+
+**Honest limits.** Nothing stops a human from typing `wrangler deploy` in the
+worker directory and bypassing all of it; Cloudflare has no way to require a
+provenance check. The guard is a route that is easier and safer than the bare
+command, not a wall. And the web Worker on the release lineage still deploys
+without it — that script lives on `main`.
+
+## INC-0004 — two deployers wrote the same Worker's configuration at the same time
+
+**When.** 11 Dec 2026, during the INC-0001 recovery, while restoring the
+runner's cron schedule after a temporary one-minute trigger.
+
+**Impact.** None, by luck: both deployers were writing the **same** intended
+schedule. The risk, had they disagreed, was a production cron set by whichever
+API call happened to land last.
+
+**What broke.** A background task and an interactive session were both
+restoring the schedule. The first attempt timed out at Cloudflare's API, so
+retries overlapped. Afterwards the only way to learn which schedule was
+actually live was to query Cloudflare — the deploy output of either deployer
+was not evidence, because neither knew about the other.
+
+**Why nothing caught it.** Deployment had no notion of exclusion. `wrangler
+deploy` is a last-writer-wins API call; a laptop, a CI runner and a parallel
+agent are indistinguishable to it, and none of them can see each other.
+
+**The fix.** A lock row in the production database —
+`catalog_deployment_lock`, one row per Worker, taken by a single `INSERT … ON
+CONFLICT DO UPDATE … WHERE expires_at <= now`. SQLite applies that atomically,
+so two racing deployers produce exactly one `changes = 1` and one
+`changes = 0`; the loser is told who holds the lock and since when, and stops.
+D1 is the arbiter because it is the one place all three deployers can reach.
+
+The lease expires after twenty minutes so a deployer that crashes cannot wedge
+deployment for ever, and a release only deletes the row if the holder matches,
+so a late finisher cannot free somebody else's lock.
+
+Alongside it, `catalog_deployment` records the full sha, the shipping branch,
+the artifact's sha256, the Worker version, the rollback target, who deployed
+and when — written once before activation and again after, so a deploy that
+dies halfway leaves evidence instead of silence.
+
+**What catches it now.** Four tests, including the race itself: two acquires
+one second apart, asserting one win, one refusal, and that the lock still names
+the first deployer.
+
+**Honest limits.** Same as INC-0003: the lock binds whoever uses the script. It
+also cannot protect a deploy made from the Cloudflare dashboard. `--strict` is
+passed to `wrangler deploy` as a second line of defence, since Cloudflare
+itself will reject an upload that conflicts with remote changes it did not
+expect — but that check is Cloudflare's, and its exact scope is not documented
+in terms this repository can rely on.

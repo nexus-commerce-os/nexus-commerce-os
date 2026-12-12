@@ -1,0 +1,464 @@
+/*
+ * THE ONLY WAY A WORKER SHOULD REACH PRODUCTION.
+ *
+ * `wrangler deploy` ships whatever is in the directory. It does not care which
+ * commit that is, whether the commit is on the shipping branch, whether CI ever
+ * passed on it, or whether somebody else is deploying the same Worker from
+ * another machine at the same second. Both production incidents of 11-Dec came
+ * out of that gap:
+ *
+ *   INC-0003  a Worker was deployed from a tree four commits behind main. The
+ *             deploy succeeded. The code was stale. Nothing said so.
+ *   INC-0004  two deployers restored the same cron schedule concurrently; the
+ *             winner was whoever's API call landed last.
+ *
+ * So this script asks the questions first, in this order, and FAILS CLOSED on
+ * every unknown:
+ *
+ *   1  fetch the shipping branch from origin, right now
+ *   2  local HEAD must BE the branch tip (not an ancestor, not a descendant)
+ *   3  the working tree must be clean
+ *   4  GitHub must call the commit's signature verified
+ *   5  ci-gate must be 'success' for THAT sha, and no check may have failed
+ *   6  take a lock in production D1, so no second deployer can proceed
+ *   7  build, digest the artifact, and run the INC-0001/INC-0002 gates on it
+ *   8  ASK ALL OF 1-5 AGAIN, immediately before activation
+ *   9  deploy, tagged with the sha
+ *  10  read back what is actually live and what traffic it has — even if
+ *      wrangler exited nonzero, because a nonzero exit does not mean the
+ *      upload failed
+ *  11  write the ledger row, release the lock
+ *
+ * It never force-pushes, never rolls back a newer release, and never deploys
+ * from a tree it cannot prove.
+ *
+ * Usage:
+ *   node tools/scripts/deploy-worker.mjs --worker catalog-runner [--branch main]
+ *        [--dry-run] [--no-strict] [--wrangler <path to wrangler.js>]
+ *        [--triggers "<cron>"]
+ */
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { decideProvenance, short } from './lib/deploy-provenance.mjs';
+import {
+  acquireLockSql,
+  expiryFrom,
+  holderName,
+  lockHolderSql,
+  recordDeploymentSql,
+  releaseLockSql,
+} from './lib/deploy-ledger.mjs';
+
+const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+
+/* ------------------------------------------------------------------ args -- */
+
+const argv = process.argv.slice(2);
+const flag = (name, fallback = null) => {
+  const i = argv.indexOf(`--${name}`);
+  return i === -1 ? fallback : (argv[i + 1] ?? null);
+};
+const has = (name) => argv.includes(`--${name}`);
+
+const workerKey = flag('worker');
+const branch = flag('branch', 'main');
+const dryRun = has('dry-run');
+const strict = !has('no-strict');
+const triggers = flag('triggers');
+
+/** The Workers this script knows how to deploy, and where each one lives. */
+const KNOWN = {
+  'catalog-runner': { dir: 'tools/catalog-runner', name: 'honesttotal-catalog-runner' },
+  'catalog-watchdog': { dir: 'tools/catalog-watchdog', name: 'honesttotal-catalog-watchdog' },
+};
+
+if (!workerKey || !KNOWN[workerKey]) {
+  console.error(`usage: --worker <${Object.keys(KNOWN).join('|')}> [--branch main] [--dry-run]`);
+  process.exit(2);
+}
+const target = KNOWN[workerKey];
+const workerDir = join(REPO_ROOT, target.dir);
+const configPath = join(workerDir, 'wrangler.toml');
+const DB = 'honesttotal-catalog-prod';
+
+/* ------------------------------------------------------------- processes -- */
+
+function capture(file, args, cwd = REPO_ROOT) {
+  try {
+    const out = execFileSync(file, args, {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 48 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { code: 0, out, err: '' };
+  } catch (error) {
+    return {
+      code: typeof error.status === 'number' ? error.status : 1,
+      out: error.stdout ?? '',
+      err: error.stderr ?? String(error.message ?? error),
+    };
+  }
+}
+
+const git = (...args) => capture('git', args);
+
+/* GitHub's API drops connections from here often enough that one failed call
+ * must not be read as "the commit is unverified". Retried, and only then
+ * treated as unknown — which refuses the deploy rather than allowing it. */
+function gh(args, attempts = 4) {
+  let last = { code: 1, out: '', err: 'not attempted' };
+  for (let i = 0; i < attempts; i += 1) {
+    last = capture('gh', args);
+    if (last.code === 0) return last;
+    execFileSync(process.execPath, ['-e', 'setTimeout(()=>{},2500)'], { stdio: 'ignore' });
+  }
+  return last;
+}
+
+/** wrangler, resolved to a .js entry: `npx.cmd` is not spawnable here (EINVAL). */
+const wranglerEntry = (() => {
+  const explicit = flag('wrangler');
+  if (explicit) {
+    const p = resolve(explicit);
+    if (!existsSync(p)) {
+      console.error(`--wrangler ${p} does not exist`);
+      process.exit(2);
+    }
+    return p;
+  }
+  let dir = REPO_ROOT;
+  for (;;) {
+    const candidate = join(dir, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir) {
+      console.error(
+        'wrangler not found. Install it, or pass --wrangler <path to node_modules/wrangler/bin/wrangler.js>.',
+      );
+      process.exit(2);
+    }
+    dir = parent;
+  }
+})();
+
+/* The [build] command in both wrangler.toml files is relative to the INVOCATION
+ * directory, not to the config. Running from anywhere else produces "Cannot
+ * find module .../typescript/bin/tsc" and NO BUNDLE. Hence cwd: workerDir. */
+const wrangler = (...args) =>
+  capture(process.execPath, [wranglerEntry, ...args], workerDir);
+
+/** One statement against production D1. Returns { results, meta } or throws. */
+function d1(sql) {
+  const r = wrangler('d1', 'execute', DB, '--remote', '--config', configPath, '--json', '--command', sql);
+  const raw = `${r.out}\n${r.err}`;
+  const start = r.out.indexOf('[');
+  if (r.code !== 0 || start === -1) {
+    throw new Error(`D1 unavailable: ${raw.trim().slice(0, 300)}`);
+  }
+  const parsed = JSON.parse(r.out.slice(start))[0];
+  return { results: parsed.results ?? [], meta: parsed.meta ?? {} };
+}
+
+/* ------------------------------------------------------------ provenance -- */
+
+function gatherFacts() {
+  const fetched = git('fetch', 'origin', branch);
+  const localHead = git('rev-parse', 'HEAD').out.trim() || null;
+  const remoteHead = git('rev-parse', `origin/${branch}`).out.trim() || null;
+  const status = git('status', '--porcelain');
+  const dirtyPaths =
+    status.code === 0 ? status.out.split('\n').map((l) => l.trim()).filter(Boolean) : null;
+
+  let signatureVerified = null;
+  let signatureReason = null;
+  let ciGate = null;
+  let failedChecks = null;
+
+  if (localHead) {
+    const commit = gh([
+      'api',
+      `repos/${repoSlug()}/commits/${localHead}`,
+      '--jq',
+      '.commit.verification.verified|tostring',
+    ]);
+    if (commit.code === 0) {
+      signatureVerified = commit.out.trim() === 'true';
+      if (!signatureVerified) {
+        const why = gh([
+          'api',
+          `repos/${repoSlug()}/commits/${localHead}`,
+          '--jq',
+          '.commit.verification.reason',
+        ]);
+        signatureReason = why.code === 0 ? why.out.trim() : null;
+      }
+    }
+
+    const checks = gh([
+      'api',
+      `repos/${repoSlug()}/commits/${localHead}/check-runs`,
+      '--paginate',
+      '--jq',
+      '.check_runs[]|"\\(.name)\\t\\(.conclusion)"',
+    ]);
+    if (checks.code === 0) {
+      const rows = checks.out
+        .split('\n')
+        .map((l) => l.split('\t'))
+        .filter((p) => p.length === 2);
+      const gate = rows.find(([name]) => name === 'ci-gate');
+      ciGate = gate ? gate[1] : 'missing';
+      const bad = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'stale']);
+      failedChecks = rows.filter(([, c]) => bad.has(c)).map(([name]) => name);
+    }
+  }
+
+  return {
+    fetchOk: fetched.code === 0,
+    localHead,
+    remoteHead,
+    dirtyPaths,
+    signatureVerified,
+    signatureReason,
+    ciGate,
+    failedChecks,
+    branch,
+  };
+}
+
+let cachedSlug = null;
+function repoSlug() {
+  if (cachedSlug) return cachedSlug;
+  const r = capture('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner']);
+  cachedSlug = r.code === 0 && r.out.trim() ? r.out.trim() : 'nexus-commerce-os/nexus-commerce-os';
+  return cachedSlug;
+}
+
+function requireProvenance(label) {
+  const facts = gatherFacts();
+  const verdict = decideProvenance(facts);
+  console.log(
+    `[${label}] head=${short(facts.localHead)} origin/${branch}=${short(facts.remoteHead)} ` +
+      `clean=${facts.dirtyPaths ? facts.dirtyPaths.length === 0 : 'unknown'} ` +
+      `signed=${facts.signatureVerified} ci-gate=${facts.ciGate}`,
+  );
+  if (!verdict.ok) {
+    console.error(`\nREFUSING TO DEPLOY ${target.name} (${label}):`);
+    for (const r of verdict.refusals) console.error(`  · ${r}`);
+    process.exit(1);
+  }
+  return facts;
+}
+
+/* ----------------------------------------------------------------- build -- */
+
+function buildBundle(outdir, extra = []) {
+  rmSync(outdir, { recursive: true, force: true });
+  const r = wrangler('deploy', ...extra, '--outdir', outdir);
+  const bundle = join(outdir, 'worker.js');
+  if (!existsSync(bundle)) {
+    return { ok: false, digest: null, log: `${r.out}\n${r.err}`.trim(), code: r.code };
+  }
+  const digest = createHash('sha256').update(readFileSync(bundle)).digest('hex');
+  return { ok: true, digest, log: `${r.out}\n${r.err}`.trim(), code: r.code };
+}
+
+function runGate(script, args) {
+  const r = capture(process.execPath, [join(REPO_ROOT, 'tools/scripts', script), ...args]);
+  return { ok: r.code === 0, log: `${r.out}\n${r.err}`.trim() };
+}
+
+/* -------------------------------------------------------------- liveness -- */
+
+/** What is actually live, asked of Cloudflare rather than inferred from exit codes. */
+function readLive() {
+  const r = wrangler('deployments', 'list', '--name', target.name, '--json');
+  const start = r.out.indexOf('[');
+  if (start === -1) return { ok: false, detail: `${r.out}\n${r.err}`.trim().slice(0, 300) };
+  const list = JSON.parse(r.out.slice(start));
+  const newest = list[list.length - 1] ?? null;
+  if (!newest) return { ok: false, detail: 'no deployments listed' };
+  const versions = (newest.versions ?? []).map((v) => ({
+    id: v.version_id ?? v.id ?? null,
+    percentage: v.percentage ?? null,
+  }));
+  return { ok: true, deploymentId: newest.id ?? null, versions };
+}
+
+function versionTag(versionId) {
+  const r = wrangler('versions', 'view', versionId, '--name', target.name, '--json');
+  const start = r.out.indexOf('{');
+  if (start === -1) return null;
+  try {
+    const v = JSON.parse(r.out.slice(start));
+    return v.annotations?.['workers/tag'] ?? v.tag ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/* ------------------------------------------------------------------ main -- */
+
+const holder = holderName(
+  process.env.GITHUB_RUN_ID
+    ? `ci-${process.env.GITHUB_RUN_ID}`
+    : `${process.env.USERNAME ?? process.env.USER ?? 'local'}@${process.env.COMPUTERNAME ?? 'host'}`,
+);
+
+let lockHeld = false;
+
+function releaseLock() {
+  if (!lockHeld) return;
+  try {
+    d1(releaseLockSql({ worker: workerKey, holder }));
+    console.log('[lock] released');
+  } catch (error) {
+    console.error(`[lock] could not release: ${error.message}`);
+  }
+}
+
+process.on('exit', releaseLock);
+
+async function main() {
+  console.log(`\n=== deploy ${target.name} (${dryRun ? 'DRY RUN' : 'PRODUCTION'}) ===`);
+  const facts = requireProvenance('pre-flight');
+  const sha = facts.localHead;
+
+  if (!dryRun) {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, '.000Z');
+    let acquired;
+    try {
+      acquired = d1(acquireLockSql({ worker: workerKey, holder, now, expires: expiryFrom(now) }));
+    } catch (error) {
+      console.error(`\nREFUSING TO DEPLOY: the deployment lock is unreachable — ${error.message}`);
+      process.exit(1);
+    }
+    if (Number(acquired.meta.changes ?? 0) !== 1) {
+      const who = d1(lockHolderSql(workerKey)).results[0] ?? {};
+      console.error(
+        `\nREFUSING TO DEPLOY: ${workerKey} is already being deployed by ` +
+          `${who.holder ?? 'someone'} since ${who.acquired_at ?? '?'} (lease to ${who.expires_at ?? '?'}). ` +
+          `This is INC-0004; wait for them or for the lease to expire.`,
+      );
+      process.exit(1);
+    }
+    lockHeld = true;
+    console.log(`[lock] held by ${holder}`);
+  }
+
+  // 7. Build once, measure it, and run both existing gates on that measurement.
+  const stageA = join(REPO_ROOT, `.deploy-bundle-${workerKey}-pre`);
+  const built = buildBundle(stageA, ['--dry-run']);
+  if (!built.ok) {
+    console.error(`\nBUILD PRODUCED NO BUNDLE:\n${built.log.slice(-1200)}`);
+    process.exit(1);
+  }
+  console.log(`[build] artifact sha256 ${built.digest.slice(0, 16)}…`);
+
+  const smoke = runGate('smoke-scheduled-worker.mjs', [join(stageA, 'worker.js')]);
+  console.log(`[gate] scheduled handler runs: ${smoke.ok ? 'OK' : 'FAILED'}`);
+  if (!smoke.ok) {
+    console.error(smoke.log.slice(-1200));
+    process.exit(1);
+  }
+
+  const drift = runGate('check-schema-drift.mjs', [configPath, DB, '--cwd', workerDir]);
+  console.log(`[gate] schema drift: ${drift.ok ? 'OK' : 'FAILED'}`);
+  if (!drift.ok) {
+    console.error(drift.log.slice(-1200));
+    process.exit(1);
+  }
+
+  if (dryRun) {
+    console.log(`\nDRY RUN COMPLETE — ${short(sha)} is deployable. Nothing was uploaded.`);
+    return;
+  }
+
+  // 8. Ask again. Between pre-flight and here, a merge could have landed.
+  requireProvenance('pre-activation');
+
+  const live0 = readLive();
+  const rollbackTarget = live0.ok ? (live0.versions[0]?.id ?? null) : null;
+  console.log(`[rollback] target if this goes wrong: ${rollbackTarget ?? 'unknown'}`);
+
+  const startedAt = new Date().toISOString().replace(/\.\d{3}Z$/, '.000Z');
+  d1(
+    recordDeploymentSql({
+      worker: workerKey,
+      gitSha: sha,
+      branch,
+      artifactDigest: built.digest,
+      workerVersion: null,
+      rollbackTarget,
+      holder,
+      recordedAt: startedAt,
+      outcome: 'started',
+      detail: `digest ${built.digest.slice(0, 12)} pre-activation checks passed`,
+    }),
+  );
+
+  // 9. Activate, tagged with the commit. The tag is the fix for INC-0003 that
+  // survives this script: anyone can ask Cloudflare which commit is live.
+  const stageB = join(REPO_ROOT, `.deploy-bundle-${workerKey}-live`);
+  const extra = ['--tag', sha, '--message', `${branch}@${short(sha)} digest=${built.digest.slice(0, 12)}`];
+  if (strict) extra.push('--strict');
+  if (triggers) extra.push('--triggers', triggers);
+  const shipped = buildBundle(stageB, extra);
+  console.log(`[deploy] wrangler exit ${shipped.code}`);
+
+  // 10. A nonzero exit is not evidence the upload failed. Ask Cloudflare.
+  const live = readLive();
+  const liveId = live.ok ? (live.versions[0]?.id ?? null) : null;
+  const liveTag = liveId ? versionTag(liveId) : null;
+  const activated = liveTag === sha;
+  console.log(
+    `[live] version ${liveId ?? '?'} tag ${liveTag ?? 'none'} traffic ` +
+      `${live.ok ? live.versions.map((v) => `${v.id?.slice(0, 8)}=${v.percentage}%`).join(' ') : '?'}`,
+  );
+
+  const digestNote =
+    shipped.ok && shipped.digest !== built.digest ? 'digest-mismatch-rebuild' : 'digest-matched';
+
+  d1(
+    recordDeploymentSql({
+      worker: workerKey,
+      gitSha: sha,
+      branch,
+      artifactDigest: shipped.digest ?? built.digest,
+      workerVersion: liveId,
+      rollbackTarget,
+      holder,
+      recordedAt: new Date().toISOString().replace(/\.\d{3}Z$/, '.000Z'),
+      outcome: activated ? 'activated' : 'failed',
+      detail: `${digestNote} wrangler-exit-${shipped.code}`,
+    }),
+  );
+
+  if (!activated) {
+    console.error(
+      `\nDEPLOY DID NOT ACTIVATE ${short(sha)}. Live tag is ${liveTag ?? 'none'}.\n` +
+        `${(shipped.log ?? '').slice(-1200)}`,
+    );
+    process.exit(1);
+  }
+
+  if (digestNote !== 'digest-matched') {
+    console.error(
+      `\nWARNING: the uploaded bundle (${shipped.digest.slice(0, 12)}) is not byte-identical to the ` +
+        `one the gates ran on (${built.digest.slice(0, 12)}). The build is not reproducible; the gates ` +
+        `checked a different artifact than the one now live. Recorded, not hidden.`,
+    );
+  }
+
+  console.log(`\nACTIVATED ${target.name} version ${liveId} from ${short(sha)} (${branch}).`);
+}
+
+main().catch((error) => {
+  console.error(`\nDEPLOY ABORTED: ${error.message}`);
+  process.exit(1);
+});
