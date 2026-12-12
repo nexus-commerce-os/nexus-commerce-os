@@ -451,3 +451,84 @@ test('a rollback is immediately visible to the read path', async () => {
   assert.equal(page.total, 2, 'the read path follows the pointer, with no cache to invalidate');
   assert.equal(page.generation, firstGeneration);
 });
+
+/* ───────────────── the watchdog's pulse, published ───────────────── */
+
+/*
+ * WHY THESE LIVE IN THE PUBLIC READ SUITE.
+ *
+ * The watchdog alerts on faults, so a healthy one writes nothing, so silence
+ * cannot be told apart from a Worker that stopped running weeks ago. Nothing
+ * inside our own infrastructure can settle that question — a monitor cannot
+ * report its own death. The one thing an outside observer can read is this
+ * endpoint, which is why the pulse is published here and tested here.
+ */
+
+const pulse = async (db, at, outcome = 'checked') =>
+  db
+    .prepare(
+      `INSERT INTO catalog_watchdog_run (id, last_checked_at, conditions_open, outcome)
+       VALUES (1, ?, 0, ?)
+       ON CONFLICT(id) DO UPDATE SET last_checked_at = excluded.last_checked_at,
+                                     outcome = excluded.outcome`,
+    )
+    .bind(at, outcome)
+    .run();
+
+test('the summary carries the watchdog last check', async () => {
+  const { db, catalogue } = await world({ products: 2 });
+  await pulse(db, '2026-12-12T03:41:11.000Z');
+
+  const summary = await catalogue.summary();
+  assert.equal(summary.watchdogCheckedAt, '2026-12-12T03:41:11.000Z');
+  assert.equal(summary.watchdogOutcome, 'checked');
+});
+
+test('A WATCHDOG THAT HAS NEVER RUN IS NULL, NOT ABSENT', async () => {
+  const { catalogue } = await world({ products: 2 });
+
+  const summary = await catalogue.summary();
+  // The KEY is present and the VALUE is null. An outside observer must be able
+  // to tell "this deployment publishes no pulse" (key missing — an old build)
+  // from "nothing has ever checked" (key present, null — alarming). Collapsing
+  // those two is how a dead watchdog stays quiet.
+  assert.ok('watchdogCheckedAt' in summary, 'the field exists even with no row');
+  assert.equal(summary.watchdogCheckedAt, null);
+  assert.equal(summary.watchdogOutcome, null);
+});
+
+test('a refusal is reported as a refusal, not as a check', async () => {
+  const { db, catalogue } = await world({ products: 2 });
+  await pulse(db, '2026-12-12T03:41:11.000Z', 'refused');
+
+  // A Worker that woke, declined to run and said so is alive but not
+  // watching. Reporting that as `checked` would be a lie of exactly the kind
+  // this field exists to prevent.
+  assert.equal((await catalogue.summary()).watchdogOutcome, 'refused');
+});
+
+test('an empty catalogue still reports the pulse', async () => {
+  const { db, catalogue } = await world({ products: 2 });
+  await pulse(db, '2026-12-12T03:41:11.000Z');
+  await db.prepare('UPDATE catalog_publication_pointer SET live_generation = NULL').run();
+
+  // No live generation is a legitimate state. It must not also silence the
+  // monitor: that would turn one problem into an unmonitored one.
+  const summary = await catalogue.summary();
+  assert.equal(summary.generation, null);
+  assert.equal(summary.products, 0);
+  assert.equal(summary.watchdogCheckedAt, '2026-12-12T03:41:11.000Z');
+});
+
+test('the page that does not show the pulse can decline to read it', async () => {
+  const { db, catalogue } = await world({ products: 2 });
+  await pulse(db, '2026-12-12T03:41:11.000Z');
+
+  const lean = await catalogue.summary({ withWatchdog: false });
+  assert.equal(lean.products, 2, 'the counts are unaffected');
+  assert.equal(lean.watchdogCheckedAt, null, 'and the row was not read');
+  // Only an EXPLICIT false declines. Anything else reads the pulse, so a
+  // caller that forgets wastes one row read instead of blinding the monitor.
+  assert.equal((await catalogue.summary({})).watchdogCheckedAt, '2026-12-12T03:41:11.000Z');
+  assert.equal((await catalogue.summary()).watchdogCheckedAt, '2026-12-12T03:41:11.000Z');
+});

@@ -553,14 +553,43 @@ export class PublicCatalogue {
     };
   }
 
-  /** Counts for a status page. Reads only the published side. */
-  async summary(): Promise<{
+  /**
+   * Counts for a status page. Reads only the published side.
+   *
+   * It also carries the watchdog's own last check, which is not a count and
+   * not about the catalogue at all. It is here because this is the one thing
+   * the site publishes that an observer OUTSIDE our infrastructure can read,
+   * and a watchdog that has stopped running is invisible from inside: it
+   * alerts on faults, so silence is either "all well" or "dead since
+   * November". An external check cannot tell those apart unless the pulse is
+   * where it can reach it.
+   *
+   * Nothing here is private. A timestamp and the word `checked` say the
+   * monitor ran; they do not say what it found. The count of open conditions
+   * is deliberately NOT published — our internal faults are not the public's
+   * business, and the external observer does not need them to tell a living
+   * watchdog from a stopped one.
+   */
+  async summary(options?: { withWatchdog?: boolean }): Promise<{
     generation: number | null;
     products: number;
     categories: number;
     brands: number;
     newestVerifiedAt: string | null;
+    watchdogCheckedAt: string | null;
+    watchdogOutcome: string | null;
   }> {
+    /*
+     * The pulse is one more row read, and the rendered product list does not
+     * show it. A caller that does not need it can say so — but the DEFAULT is
+     * to read it, because the cost of forgetting must fall on the page that
+     * wastes a read, not on the external monitor that would silently stop
+     * being able to see whether anything is alive.
+     */
+    const watchdog =
+      options?.withWatchdog === false
+        ? { watchdogCheckedAt: null, watchdogOutcome: null }
+        : await this.watchdogPulse();
     const live = await this.liveGeneration();
     if (live === null) {
       return {
@@ -569,6 +598,10 @@ export class PublicCatalogue {
         categories: 0,
         brands: 0,
         newestVerifiedAt: null,
+        // The pulse is reported even with no live catalogue. An empty
+        // catalogue is a legitimate state; it is not a reason to also go
+        // quiet about whether anything is still watching.
+        ...watchdog,
       };
     }
     const row = await this.db
@@ -588,6 +621,35 @@ export class PublicCatalogue {
       brands: exactInteger(row?.brands ?? 0, 'brands'),
       newestVerifiedAt:
         row?.newest === null || row?.newest === undefined ? null : String(row.newest),
+      ...watchdog,
+    };
+  }
+
+  /**
+   * The watchdog's one row, if it has ever written one.
+   *
+   * No try/catch. If this read fails the whole status endpoint fails, which is
+   * the honest outcome: a database we cannot read is not a watchdog we can
+   * vouch for, and answering `null` would report a dead monitor on the
+   * strength of a broken query.
+   */
+  private async watchdogPulse(): Promise<{
+    watchdogCheckedAt: string | null;
+    watchdogOutcome: string | null;
+  }> {
+    const row = await this.db
+      .prepare(`SELECT last_checked_at, outcome FROM catalog_watchdog_run WHERE id = 1`)
+      .first<Record<string, unknown>>();
+    if (row === null || row === undefined) {
+      return { watchdogCheckedAt: null, watchdogOutcome: null };
+    }
+    return {
+      watchdogCheckedAt:
+        row.last_checked_at === null || row.last_checked_at === undefined
+          ? null
+          : String(row.last_checked_at),
+      watchdogOutcome:
+        row.outcome === null || row.outcome === undefined ? null : String(row.outcome),
     };
   }
 }

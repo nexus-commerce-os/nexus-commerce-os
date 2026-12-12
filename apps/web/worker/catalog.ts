@@ -282,7 +282,8 @@ export async function handleCatalogPage(
     if (isList) {
       const query = queryFrom(url);
       const [summary, listed, categories, brands] = await Promise.all([
-        catalogue.summary(),
+        // The rendered page shows counts, not the monitor's pulse.
+        catalogue.summary({ withWatchdog: false }),
         catalogue.list({ ...query, limit: query.limit ?? 48 }),
         catalogue.categories(),
         catalogue.brands(),
