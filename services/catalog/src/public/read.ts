@@ -19,6 +19,7 @@
 import type { D1Like } from '../store/d1/d1-client';
 import { exactInteger } from '../store/d1/d1-client';
 import type { Money } from '../money';
+import { type ProductSort, orderByFor } from './sort.js';
 
 /**
  * The interval filter. Both placeholders bind the live generation.
@@ -95,7 +96,7 @@ export interface ListQuery {
   readonly q?: string | null;
   readonly limit?: number;
   readonly offset?: number;
-  readonly sort?: 'title' | 'freshest' | 'cheapest';
+  readonly sort?: ProductSort;
 }
 
 /** 48 rows is one screen of cards; 100 is the ceiling a URL may ask for. */
@@ -216,6 +217,9 @@ export class PublicCatalogue {
       return { items: [], total: 0, limit, offset, generation: null };
     }
 
+    // Folded exactly as `search_text` was, so the phrase can match it.
+    const phrase = query.q ? normaliseQuery(query.q) : '';
+
     const where: string[] = [LIVE_WINDOW];
     const bind: unknown[] = [live, live];
 
@@ -261,9 +265,7 @@ export class PublicCatalogue {
        * and an unbounded query would let a visitor choose how much work the
        * database does.
        */
-      const terms = normaliseQuery(query.q)
-        .split(' ')
-        .filter((term) => term !== '');
+      const terms = phrase.split(' ').filter((term) => term !== '');
       if (terms.length === 0) {
         return { items: [], total: 0, limit, offset, generation: live };
       }
@@ -274,7 +276,13 @@ export class PublicCatalogue {
     }
 
     const clause = where.join(' AND ');
-    const order = orderBy(query.sort);
+    /*
+     * The ORDER BY may need values bound (the search phrase, the price-drop
+     * window), so it comes back as sql + bind and its binds go in BETWEEN the
+     * WHERE's and the LIMIT's. Getting that order wrong binds a date into a
+     * LIKE and returns nothing, silently.
+     */
+    const order = orderByFor(query.sort ?? 'title', { phrase });
 
     const counted = await this.db
       .prepare(`SELECT COUNT(*) AS n FROM catalog_published_product WHERE ${clause}`)
@@ -284,9 +292,9 @@ export class PublicCatalogue {
     const rows = await this.db
       .prepare(
         `SELECT ${LIST_COLUMNS} FROM catalog_published_product
-          WHERE ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`,
+          WHERE ${clause} ORDER BY ${order.sql} LIMIT ? OFFSET ?`,
       )
-      .bind(...bind, limit, offset)
+      .bind(...bind, ...order.bind, limit, offset)
       .all<Record<string, unknown>>();
 
     /*
@@ -589,24 +597,6 @@ export class PublicCatalogue {
 function clamp(limit: number | undefined): number {
   if (limit === undefined || !Number.isFinite(limit)) return DEFAULT_LIMIT;
   return Math.min(MAX_LIMIT, Math.max(1, Math.floor(limit)));
-}
-
-function orderBy(sort: ListQuery['sort']): string {
-  switch (sort) {
-    case 'freshest':
-      return 'data_verified_at DESC, title ASC';
-    case 'cheapest':
-      /*
-       * NULLS LAST, explicitly. Most products have no verified delivered cost,
-       * and SQLite sorts NULL first — so "cheapest" would otherwise lead with
-       * every product whose price is unknown, which reads as a list of free
-       * things.
-       */
-      return 'from_price_minor IS NULL, from_price_minor ASC, title ASC';
-    case 'title':
-    default:
-      return 'title ASC';
-  }
 }
 
 /** Escapes LIKE wildcards so a search for `50%` is not a search for anything. */
