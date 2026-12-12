@@ -1042,3 +1042,81 @@ test('a short title is left exactly as it is', async () => {
   ).text();
   assert.match(body, /<title>Soundcore Travel Mug — Honest Total<\/title>/);
 });
+
+/*
+ * THE SORT MENU, AND THE PRICE A CARD IS ALLOWED TO PRINT.
+ *
+ * The menu used to offer "Cheapest delivered" — the one figure this catalogue
+ * almost never has, so the control looked like a price sort and did nothing
+ * visible. These two tests are about the control telling the truth: that every
+ * option it offers is an order the database actually performs, that the option
+ * shown as selected is the one the rows came back in, and that the figure on a
+ * card is the same figure the product's own page shows.
+ */
+test('THE SORT MENU OFFERS ONLY ORDERS THE DATABASE IMPLEMENTS', async () => {
+  const db = await publishedD1();
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const body = await (await handleCatalogPage(get('/products'), env, 'n')).text();
+
+  for (const [value, label] of [
+    ['item_price_asc', 'Lowest item price'],
+    ['item_price_desc', 'Highest item price'],
+    ['delivered_total_asc', 'Lowest verified delivered total'],
+    ['price_drop', 'Biggest verified price drop'],
+    ['newest', 'Newest products'],
+    ['freshest', 'Most recently verified'],
+    ['title', 'Name A–Z'],
+  ]) {
+    assert.match(body, new RegExp(`value="${value}"[^>]*>${label}<`), `missing option ${value}`);
+  }
+  // Relevance is not offered with nothing typed: it would order by nothing.
+  assert.ok(!body.includes('Search relevance'), 'relevance must not be offered without a search');
+  assert.ok(!body.includes('Cheapest delivered'), 'the ambiguous option is gone');
+});
+
+test('the option shown as selected is the one the rows were ordered by', async () => {
+  const db = await publishedD1();
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+
+  // `?sort=cheapest` is in the wild. It MEANT lowest verified delivered total,
+  // so it still does — and the menu says which option that is rather than
+  // silently showing A-Z selected while ordering by something else.
+  const legacy = await (await handleCatalogPage(get('/products?sort=cheapest'), env, 'n')).text();
+  assert.match(legacy, /value="delivered_total_asc" selected>/);
+
+  const typo = await (await handleCatalogPage(get('/products?sort=nonsense'), env, 'n')).text();
+  assert.match(typo, /value="title" selected>/, 'an unknown sort falls back, visibly');
+
+  const searched = await (await handleCatalogPage(get('/products?q=northwind'), env, 'n')).text();
+  assert.match(searched, /value="relevance" selected>/, 'a search defaults to relevance');
+});
+
+test('A CARD AND THE PRODUCT PAGE QUOTE THE SAME FIGURE', async () => {
+  const db = await publishedD1(1);
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+
+  const listing = await (await handleCatalogPage(get('/products'), env, 'n')).text();
+  const slug = /href="\/products\/([^"]+)"/.exec(listing)?.[1];
+  assert.ok(slug, 'the listing must link to a product');
+  const detail = await (await handleCatalogPage(get(`/products/${slug}`), env, 'n')).text();
+
+  // The fixture's only offer is 19.99 USD with no stated shipping, so BOTH
+  // surfaces must show that figure, and the card must keep saying what it is
+  // and is not.
+  // Rendered as the ISO code and a non-breaking space — never a bare `$`,
+  // which would claim a currency the feed did not state.
+  assert.ok(listing.includes('USD&nbsp;19.99'), 'the card shows the published item price');
+  assert.ok(detail.includes('USD&nbsp;19.99'), 'and so does the product page');
+  assert.match(listing, />item price</, 'labelled as an item price, not a total');
+  assert.match(listing, /Shipping not stated/, 'with the unknown shipping still stated');
+  // Scoped to the price lines: the words "delivered total" also appear in the
+  // sort menu, where they name an option rather than claim a figure.
+  const priceLines = [...listing.matchAll(/<div class="ht-price">([\s\S]*?)<\/div>/g)].map(
+    (m) => m[1],
+  );
+  assert.ok(priceLines.length > 0, 'the listing must render price lines');
+  assert.ok(
+    priceLines.every((line) => !line.includes('delivered total')),
+    'and NO card claims a delivered total, because no merchant stated one',
+  );
+});

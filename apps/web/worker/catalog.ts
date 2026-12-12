@@ -39,6 +39,13 @@ import type {
   PublishedProduct,
 } from '../../../services/catalog/dist/public/read.js';
 import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
+/*
+ * The sort menu comes from the same module that builds the ORDER BY, so the
+ * options a visitor is offered and the orders the database can actually
+ * perform are one list. A menu that offers a sort nothing implements is the
+ * decorative control this project refuses to ship.
+ */
+import { PRODUCT_SORTS, normaliseSort } from '../../../services/catalog/dist/public/sort.js';
 
 /*
  * The adapter's own D1 shape, imported rather than restated.
@@ -214,14 +221,20 @@ function queryFrom(url: URL): ListQuery {
     const value = Number(raw);
     return Number.isFinite(value) ? value : undefined;
   };
-  const sort = url.searchParams.get('sort');
+  const q = url.searchParams.get('q');
   return {
     category: url.searchParams.get('category'),
     brand: url.searchParams.get('brand'),
-    q: url.searchParams.get('q'),
+    q,
     limit: number('limit'),
     offset: number('offset'),
-    sort: sort === 'freshest' || sort === 'cheapest' || sort === 'title' ? sort : undefined,
+    /*
+     * One resolver, shared with the menu. An unknown `?sort=` value falls back
+     * rather than erroring — a URL someone typed wrong should still show the
+     * catalogue — and `?sort=cheapest`, which is in the wild, keeps meaning
+     * what it meant: lowest verified delivered total.
+     */
+    sort: normaliseSort(url.searchParams.get('sort'), q !== null && q.trim() !== ''),
   };
 }
 
@@ -1122,7 +1135,9 @@ function renderList(input: {
   const { summary, listed, categories, url } = input;
   const q = url.searchParams.get('q') ?? '';
   const category = url.searchParams.get('category');
-  const sort = url.searchParams.get('sort') ?? 'title';
+  // Resolved, not raw: the option shown as selected must be the one the rows
+  // were actually ordered by, or the control lies about what it did.
+  const sort = normaliseSort(url.searchParams.get('sort'), q !== '');
 
   if (summary.products === 0 && q === '' && category === null) {
     return `<h1>Products</h1>
@@ -1178,11 +1193,16 @@ function renderList(input: {
     <form class="ht-search" method="get" action="/products">
       <input type="search" name="q" placeholder="Search products" value="${escapeHtml(q)}" aria-label="Search products">
       ${category === null ? '' : `<input type="hidden" name="category" value="${escapeHtml(category)}">`}
-      <select name="sort" aria-label="Sort">
-        <option value="title"${sort === 'title' ? ' selected' : ''}>Name</option>
-        <option value="cheapest"${sort === 'cheapest' ? ' selected' : ''}>Cheapest delivered</option>
-        <option value="freshest"${sort === 'freshest' ? ' selected' : ''}>Most recently verified</option>
-      </select>
+      <select name="sort" aria-label="Sort">${PRODUCT_SORTS.filter(
+        // Relevance with nothing typed would order by nothing, so it is not
+        // offered until there is something to be relevant to.
+        (option) => option.key !== 'relevance' || q !== '',
+      )
+        .map(
+          (option) =>
+            `<option value="${option.key}"${option.key === sort ? ' selected' : ''}>${escapeHtml(option.label)}</option>`,
+        )
+        .join('')}</select>
       <button type="submit">Search</button>
     </form>
     ${chips}

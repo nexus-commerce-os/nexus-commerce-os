@@ -316,6 +316,20 @@ export {
 } from './public/read';
 
 /*
+ * The sort menu and the ORDER BY behind it. Exported because the listing page
+ * renders the options and the API validates them: one list, so a URL cannot
+ * ask for a sort the menu does not offer and the menu cannot offer one the
+ * database does not implement.
+ */
+export {
+  DROP_WINDOW_DAYS,
+  PRODUCT_SORTS,
+  type ProductSort,
+  normaliseSort,
+  orderByFor,
+} from './public/sort';
+
+/*
  * SCHEDULED SYNCHRONISATION against D1: feed sources read from the database
  * rather than from a deploy, a daily write budget that distinguishes a
  * measured estimate from Cloudflare's own figure, and a cycle log that records

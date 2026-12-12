@@ -422,10 +422,78 @@ export default function HowWeRankPage() {
         </section>
 
         {/* 8 — disclosure summary */}
+        {/* 07 — the orders a reader can ask for */}
+        <section id="ordering">
+          <div className="wrap">
+            <div className="sec-head">
+              <p className="eyebrow">07 · Ordering</p>
+              <h2>What each sort actually orders by.</h2>
+            </div>
+            <div className="card">
+              <ul className="tick-list">
+                <li>
+                  <strong>Lowest / highest item price</strong> — the price the merchant published
+                  for the item. Shipping is excluded, and the card says so in the same breath.
+                </li>
+                <li>
+                  <strong>Lowest verified delivered total</strong> — item plus shipping plus
+                  mandatory fees, every part of it stated by the merchant. Products whose delivered
+                  total nobody stated are not ranked here; they follow the ranked ones, labelled.
+                </li>
+                <li>
+                  <strong>Biggest verified price drop</strong> — measured against{' '}
+                  <em>that offer&rsquo;s own</em> highest price we observed in the last 90 days.
+                  Another merchant being cheaper is a cheaper merchant, not a drop, and is never
+                  ranked as one.
+                </li>
+                <li>
+                  <strong>Newest products</strong> — first published, not last re-checked, so
+                  re-verifying the catalogue does not make all of it new again.
+                </li>
+                <li>
+                  <strong>Most recently verified</strong> — when we last confirmed the offer.
+                </li>
+                <li>
+                  <strong>Search relevance</strong> — offered only when you have typed something.
+                  Rows containing your phrase as a phrase come first, then the shortest title. It is
+                  a tie-break, not a scoring engine, and we would rather say that than imply more.
+                </li>
+              </ul>
+            </div>
+            <div className="two-col">
+              <div className="card blind">
+                <h3>Three rules every one of them obeys</h3>
+                <ul className="tick-list">
+                  <li>
+                    An unknown price is not zero. Unknowns go last — including in the descending
+                    order, where the naive answer would put them first.
+                  </li>
+                  <li>
+                    Unknown shipping is not free. A missing part of a total is never treated as 0.
+                  </li>
+                  <li>
+                    Two currencies are not compared. We hold no authorised exchange rate, so prices
+                    are grouped by currency rather than converted. There is no &ldquo;lower&rdquo;
+                    between $9 and &euro;9 that we are entitled to assert.
+                  </li>
+                </ul>
+              </div>
+              <div className="card blind blind-out">
+                <h3>What no sort reads</h3>
+                <ul className="cross-list">
+                  <li>Commission, payout, or expected earnings</li>
+                  <li>Any placement fee or merchant bid</li>
+                  <li>Which link we are paid more for</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section id="disclosure">
           <div className="wrap">
             <div className="sec-head">
-              <p className="eyebrow">07 · Money and status</p>
+              <p className="eyebrow">08 · Money and status</p>
               <h2>How we would be paid, and what is not connected.</h2>
             </div>
             <div className="two-col">
@@ -442,19 +510,34 @@ export default function HowWeRankPage() {
                 </ul>
               </div>
               <div className="card blind blind-out">
-                <h3>Not connected today</h3>
+                <h3>What is not true yet</h3>
                 <ul className="cross-list">
-                  <li>No merchant feed, catalogue, or product API is live</li>
-                  <li>No affiliate partnership is active</li>
-                  <li>No live ranking runs — every figure on this site is illustrative</li>
-                  <li>No shopper has used the product, because it is not open yet</li>
+                  <li>
+                    One merchant, so nothing is actually being compared — a single seller cannot be
+                    the cheapest of anything
+                  </li>
+                  <li>
+                    No merchant has stated shipping for any product, so there is no verified
+                    delivered total on the site at all
+                  </li>
+                  <li>
+                    Commission reporting is not connected, so our own earnings are{' '}
+                    <strong>unavailable</strong> — which is not the same as zero, and we will not
+                    print a zero we cannot stand behind
+                  </li>
+                  <li>No ratings or reviews, because we have none to show</li>
                 </ul>
               </div>
             </div>
             <p className="note">
-              This section will read differently once something is connected. Until then it says the
-              plain thing, because a methodology page that overstates its own status has already
-              broken the rule it is describing.
+              This section used to say nothing was connected at all. As of 12 December 2026 one
+              authorised feed is live — Soundcore, through CJ Affiliate — and the catalogue on this
+              site is built from it: 217 real offers, each price one that merchant published, with
+              581 price observations recorded behind them. The links out are real affiliate links.
+              What has not changed is the part above: a page that overstates its own status has
+              already broken the rule it is describing, and the honest headline today is that there
+              is one merchant and no stated shipping, so the all-in comparison this site exists for
+              cannot be performed yet.
             </p>
           </div>
         </section>
@@ -463,7 +546,7 @@ export default function HowWeRankPage() {
         <section id="faq">
           <div className="wrap">
             <div className="sec-head">
-              <p className="eyebrow">08 · Questions</p>
+              <p className="eyebrow">09 · Questions</p>
               <h2>The awkward ones.</h2>
             </div>
             <div className="faq">
