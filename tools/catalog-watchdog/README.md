@@ -98,7 +98,23 @@ of unanswerable. It does not page anybody. Nothing reads this row
 automatically, because every destination that could be read from it is either
 a paid service or a value only the founder can supply (checklist item 4).
 
-## Before you deploy this Worker
+## Deploying this Worker
+
+**One command. Not `wrangler deploy`.**
+
+```sh
+node tools/scripts/deploy-worker.mjs --worker catalog-watchdog \
+  --wrangler <path to node_modules/wrangler/bin/wrangler.js>
+```
+
+It runs both checks below for you, and four more that exist because of
+INC-0003 and INC-0004: the tree must BE the tip of `main`, clean, signed, with
+`ci-gate` green for that exact sha, and it takes a lock in production D1 so a
+second deployer cannot land on top of you. Every unknown refuses. Add
+`--dry-run` for the verdict and the artifact digest without uploading, and the
+deployed version is tagged with the commit sha.
+
+### The two checks it runs for you
 
 ```sh
 # 1. is the database the one the code expects?

@@ -145,9 +145,27 @@ npx wrangler d1 execute honesttotal-catalog-prod --remote \
   --command "SELECT id, outcome, detail, finished_at FROM catalog_sync_cycle ORDER BY started_at DESC LIMIT 5"
 ```
 
-## Before you deploy this Worker
+## Deploying this Worker
 
-Two checks, in this order. Both exist because of faults that passed every
+**One command. Not `wrangler deploy`.**
+
+```sh
+node tools/scripts/deploy-worker.mjs --worker catalog-runner \
+  --wrangler <path to node_modules/wrangler/bin/wrangler.js>
+```
+
+It runs both checks below for you, and four more that exist because of
+INC-0003 and INC-0004: the tree must BE the tip of `main`, clean, signed, with
+`ci-gate` green for that exact sha, and it takes a lock in production D1 so a
+second deployer cannot land on top of you. Every unknown refuses. Add
+`--dry-run` to get the verdict and the artifact digest without uploading.
+
+The deployed version is tagged with the commit sha, so `wrangler versions view`
+answers "which commit is live?" without anyone having to remember.
+
+### The two checks it runs for you
+
+Both exist because of faults that passed every
 other gate on 11 Dec 2026 (INC-0001 and INC-0002).
 
 ```sh
