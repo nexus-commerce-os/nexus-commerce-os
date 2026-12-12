@@ -35,12 +35,31 @@ const cwdFlag = argv.indexOf('--cwd');
  * Point this at a directory that already has it.
  */
 const wranglerCwd = cwdFlag === -1 ? process.cwd() : argv[cwdFlag + 1];
-const [configPath, databaseName] = argv.filter(
-  (_, i) => i !== cwdFlag && i !== cwdFlag + 1,
+/*
+ * Or say outright where wrangler is. `--cwd` walks UP from the directory it is
+ * given, which works when that directory is under the one that installed
+ * wrangler and not otherwise — and the deploy script has to run this gate with
+ * `--cwd` pointed at a Worker's own directory, which is not. So the caller that
+ * already knows the path can hand it over instead of making this guess again.
+ */
+const wranglerFlag = argv.indexOf('--wrangler');
+const wranglerGiven = wranglerFlag === -1 ? null : argv[wranglerFlag + 1];
+const positional = argv.filter(
+  (_, i) =>
+    i !== cwdFlag && i !== cwdFlag + 1 && i !== wranglerFlag && i !== wranglerFlag + 1,
 );
+/*
+ * Resolved against the caller's cwd BEFORE wrangler is run from somewhere else.
+ * A relative `--config` plus a `--cwd` elsewhere makes wrangler look for
+ * `tools/catalog-watchdog/tools/catalog-watchdog/wrangler.toml` and report a
+ * missing file, which reads like a broken repository rather than a bad path.
+ */
+const [configGiven, databaseName] = positional;
+const configPath = configGiven === undefined ? undefined : resolve(configGiven);
 if (configPath === undefined || databaseName === undefined) {
   console.error(
-    'usage: check-schema-drift.mjs <wrangler.toml> <database-name> [--cwd <dir-with-wrangler>]',
+    'usage: check-schema-drift.mjs <wrangler.toml> <database-name> [--cwd <dir-with-wrangler>]\n' +
+      '                            [--wrangler <path to wrangler.js>]',
   );
   process.exit(2);
 }
@@ -123,6 +142,14 @@ for (const file of files) {
  * sidesteps both problems.
  */
 const wranglerEntry = (() => {
+  if (wranglerGiven !== null) {
+    const given = resolve(wranglerGiven);
+    if (!existsSync(given)) {
+      console.error(`check-schema-drift: --wrangler ${given} does not exist.`);
+      process.exit(2);
+    }
+    return given;
+  }
   let dir = resolve(wranglerCwd);
   for (;;) {
     const candidate = join(dir, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
