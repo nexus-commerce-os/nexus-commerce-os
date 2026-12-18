@@ -23,6 +23,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
+import { headIsTipProblems } from './lib/deploy-decision.mjs';
+
 const DEPLOY_COMMANDS = ['deploy', 'versions upload', 'versions deploy'];
 const SHIPPABLE_BRANCHES = ['release/product-catalog', 'main'];
 
@@ -91,7 +93,52 @@ if (head) {
       `commit ${head.slice(0, 8)} is on ${remoteBranches.join(', ')}, none of which ship. ` +
         `Production comes from ${SHIPPABLE_BRANCHES.join(' or ')}.`,
     );
-  } else if (!inCi) {
+  } else {
+    /*
+     * IS IT THE RIGHT COMMIT — not merely a good one?
+     *
+     * `--contains` above is true for an ANCESTOR, which is how INC-0004
+     * happened: a commit three behind the branch head was clean, pushed, on a
+     * shipping branch and green, and deploying it took two merged commits off
+     * production. Nothing asked the remote what the branch head actually was.
+     *
+     * So: fetch now, and require HEAD to BE the tip. This runs inside CI too.
+     * A workflow usually checks out the tip anyway, but "usually" is the word
+     * that cost twenty-three minutes of a weaker header.
+     */
+    const branch =
+      remoteBranches.find((b) => SHIPPABLE_BRANCHES.includes(b)) ?? SHIPPABLE_BRANCHES[0];
+
+    let fetchOk = false;
+    try {
+      git('fetch', 'origin', branch);
+      fetchOk = true;
+    } catch {
+      /* reported by the decision below, which fails closed */
+    }
+
+    let tip = null;
+    if (fetchOk) {
+      try {
+        tip = git('rev-parse', `origin/${branch}`);
+      } catch {
+        /* same */
+      }
+    }
+
+    let behind = null;
+    if (tip && tip !== head) {
+      try {
+        behind = Number(git('rev-list', '--count', `${head}..${tip}`));
+      } catch {
+        /* a count is a nicety; its absence does not change the verdict */
+      }
+    }
+
+    problems.push(...headIsTipProblems({ fetchOk, head, tip, branch, behind }));
+  }
+
+  if (problems.length === 0 && !inCi) {
     // Ask GitHub what CI concluded for this exact commit.
     let conclusion = null;
     try {
@@ -160,6 +207,6 @@ if (problems.length > 0) {
 }
 
 console.log(
-  `verify-deploy-provenance: OK — ${head.slice(0, 8)} is pushed, on a shipping branch, ` +
-    `clean, and ${inCi ? 'running inside CI' : 'green in CI'}.`,
+  `verify-deploy-provenance: OK — ${head.slice(0, 8)} is clean, pushed, THE TIP of its ` +
+    `shipping branch, and ${inCi ? 'running inside CI' : 'green in CI'}.`,
 );
