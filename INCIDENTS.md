@@ -9,6 +9,29 @@ Most of these will be us.
 
 ---
 
+## Two files, two series — read the number with its lineage
+
+This repository ships two things from two branches that share no files: the
+**catalogue pipeline** (`main` — `services/catalog`, `tools/`) and the
+**website** (`release/product-catalog` — `apps/web`). Each branch has its own
+`INCIDENTS.md` and each numbers from INC-0001, so **a bare "INC-0004" is
+ambiguous**.
+
+The numbers below are the pipeline's. The website's INC-0001 to INC-0004 are
+different incidents: a call-to-action that could not be clicked, a button
+invisible in dark mode, a catalogue where every card showed no price, and a
+deploy from a stale head that reverted two merged commits.
+
+That last one and INC-0003 below are the same class of fault found twice, on
+either side of the split, within hours of each other — and the guards are now
+deliberately symmetrical. The deployment lock is not merely the same design on
+both sides: it is literally the same row in the same database, because that is
+the only place a laptop, a CI runner and a parallel agent can see each other.
+
+Renaming either series would invalidate dozens of references in code comments,
+CI step names and test titles on both sides, which is a worse outcome than one
+paragraph of explanation.
+
 ## INC-0001 — the ingestion runner threw before it did anything, and one window was lost
 
 **When.** Deployed 11 Dec 2026 ~08:00 UTC. Failed at the 14:17 UTC window.

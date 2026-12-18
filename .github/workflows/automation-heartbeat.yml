@@ -1,0 +1,163 @@
+# AN OBSERVER THAT IS NOT CLOUDFLARE.
+#
+# The pipeline watches itself: a Worker on a cron looks for missed cycles,
+# failing feeds, stale prices and expiring permissions, and since 11 December it
+# also stamps a heartbeat row so that "no alerts" can be told apart from "the
+# watchdog is dead".
+#
+# All of which runs on Cloudflare. If Cloudflare's scheduler stops firing, the
+# watchdog stops too, and a dead watchdog raises nothing — the exact silence it
+# was built to break, one level up. Nothing inside the system can report that
+# the system has stopped.
+#
+# So this runs somewhere else. It is a different vendor, on a different
+# schedule, and it asks the one question an outsider can ask without any
+# credential: IS THE PUBLIC SITE STILL SAYING SOMETHING RECENT?
+#
+# WHY THIS NEEDS NO ACCOUNT ACTION, WHICH IS THE POINT.
+#   * It reads a public URL. No Cloudflare token, no secret, nothing for the
+#     founder to provision — the alert destination is the only item on the
+#     founder's checklist this does not wait for.
+#   * When it fails, GitHub emails the repository owner. That is delivery,
+#     through a notification path that already exists and already works.
+#
+# WHAT IT CANNOT SEE, said plainly:
+#   * It cannot distinguish "ingestion is fine but the watchdog is dead" until
+#     `watchdogCheckedAt` ships in the summary — handled below, as a warning
+#     rather than a failure, so this workflow is useful now and stronger later.
+#   * If GitHub Actions is the thing that is down, nobody is watching. There is
+#     no third observer and this does not pretend to be one.
+#   * A cron here is best-effort: GitHub delays scheduled runs under load and
+#     drops them on busy repositories. The thresholds are wide enough that a
+#     late run is not a false alarm.
+name: Automation heartbeat (external)
+
+on:
+  schedule:
+    # Every three hours. The ingestion cycle runs twice a day, so the data
+    # freshness threshold is a day wide; three hours is for the watchdog, whose
+    # own pulse is hourly. Four emails a day during a real outage is noisy
+    # enough to act on and quiet enough not to be filtered.
+    - cron: "43 */3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: automation-heartbeat
+  cancel-in-progress: false
+
+jobs:
+  ask-the-site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Is the catalogue still saying something recent?
+        env:
+          # The public read API. Nothing here is a secret; it is the same JSON
+          # any visitor's browser can fetch.
+          SUMMARY_URL: https://honesttotal.com/api/catalog/summary
+          # A cycle runs at 02:17 and 14:17 UTC and the feed is retrieved at
+          # most every 12 hours, so 26 hours means at least two whole cycles
+          # have produced nothing. Wide on purpose: this must not cry wolf.
+          MAX_DATA_AGE_HOURS: "26"
+          # The watchdog's own pulse is hourly. Three hours is three missed
+          # ticks, which is the same threshold its README states for a human.
+          MAX_WATCHDOG_AGE_HOURS: "3"
+        run: |
+          set -euo pipefail
+
+          echo "asking $SUMMARY_URL"
+          # --fail so an HTTP error is an error here, retries so one dropped
+          # connection is not an incident, and a timeout so a hung request does
+          # not hold a runner for the job's whole budget.
+          body="$(curl --silent --show-error --fail \
+                       --retry 3 --retry-delay 5 --retry-all-errors \
+                       --max-time 30 "$SUMMARY_URL")"
+          echo "$body"
+
+          BODY="$body" node --input-type=module -e '
+            const body = process.env.BODY;
+            const maxData = Number(process.env.MAX_DATA_AGE_HOURS);
+            const maxBeat = Number(process.env.MAX_WATCHDOG_AGE_HOURS);
+
+            let summary;
+            try {
+              summary = JSON.parse(body);
+            } catch {
+              // A 200 that is not JSON is its own failure: something is
+              // answering for this URL that is not the catalogue API.
+              console.error("the summary endpoint did not return JSON:");
+              console.error(body.slice(0, 400));
+              process.exit(1);
+            }
+
+            const problems = [];
+            const ageHours = (iso) => (Date.now() - Date.parse(iso)) / 3600000;
+
+            // DISTINGUISH AN EMPTY CATALOGUE FROM A BROKEN ONE. Zero products
+            // is a legitimate state for this project before a merchant is
+            // authorised; a MISSING count is not, and neither is a null
+            // verification time on a catalogue that has products in it.
+            if (typeof summary.products !== "number") {
+              problems.push("the summary carries no product count at all");
+            } else if (summary.products > 0 && !summary.newestVerifiedAt) {
+              problems.push(
+                `${summary.products} products are published with no verification time, which` +
+                  " means the read path is answering from something other than a real generation",
+              );
+            } else if (summary.products > 0) {
+              const age = ageHours(summary.newestVerifiedAt);
+              if (!Number.isFinite(age)) {
+                problems.push(`newestVerifiedAt is not a readable date: ${summary.newestVerifiedAt}`);
+              } else if (age > maxData) {
+                problems.push(
+                  `the newest verified offer is ${age.toFixed(1)}h old (limit ${maxData}h).` +
+                    " At least two scheduled cycles have produced nothing, and the watchdog that" +
+                    " should have said so has not been heard from either.",
+                );
+              } else {
+                console.log(`data freshness OK — newest verification ${age.toFixed(1)}h ago`);
+              }
+            } else {
+              console.log("0 products published — a legitimate state, nothing to check");
+            }
+
+            // The watchdog pulse, once the summary carries it. Until then this
+            // is a warning: a check that fails because a field has not shipped
+            // teaches people to ignore it.
+            if (summary.watchdogCheckedAt === undefined) {
+              console.log(
+                "NOTE: this summary carries no watchdogCheckedAt, so a watchdog-only outage" +
+                  " is still invisible from outside. That field is the next step.",
+              );
+            } else if (summary.watchdogCheckedAt === null) {
+              problems.push("the watchdog has never stamped a heartbeat");
+            } else {
+              const beat = ageHours(summary.watchdogCheckedAt);
+              if (!Number.isFinite(beat)) {
+                problems.push(`watchdogCheckedAt is not a readable date: ${summary.watchdogCheckedAt}`);
+              } else if (beat > maxBeat) {
+                problems.push(
+                  `the watchdog last checked ${beat.toFixed(1)}h ago (limit ${maxBeat}h), so` +
+                    " nothing inside the system is watching it any more",
+                );
+              } else {
+                console.log(`watchdog pulse OK — last check ${beat.toFixed(1)}h ago`);
+              }
+            }
+
+            if (problems.length > 0) {
+              console.error("\nPRODUCTION AUTOMATION IS NOT HEALTHY:");
+              for (const p of problems) console.error(`  · ${p}`);
+              console.error(
+                "\nWhat to do: read docs/engineering/founder-checklist.md item 4, and" +
+                  " tools/catalog-watchdog/README.md for the two queries that say what" +
+                  " the watchdog itself has been doing.",
+              );
+              process.exit(1);
+            }
+
+            console.log("\nautomation heartbeat: healthy");
+          '
+        shell: bash
