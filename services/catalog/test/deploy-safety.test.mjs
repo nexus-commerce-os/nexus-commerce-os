@@ -18,7 +18,10 @@
  * execute is character-for-character the SQL a deploy runs.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { decideProvenance } from '../../../tools/scripts/lib/deploy-provenance.mjs';
 import {
@@ -274,4 +277,55 @@ test('a value that could change the shape of the SQL is refused, not escaped', (
   assert.throws(() => checked('holder', 'DESKTOP-PC\\rob'));
   assert.match(newDeployerId(), /^deploy-[0-9a-f]{10}$/);
   assert.notEqual(newDeployerId(), newDeployerId(), 'two deployers must not collide');
+});
+
+/*
+ * THE SET OF OUTCOMES MUST BE THE SAME IN THREE PLACES.
+ *
+ * `unknown` was added to the catalog_deployment CHECK and to
+ * deploy-worker.mjs, and not to the validator in deploy-ledger.mjs. The
+ * result was worse than the bug it replaced: instead of mislabelling an
+ * unreadable tag as `failed` and finishing, the deploy threw AFTER the upload
+ * had already succeeded, leaving two live Workers with no terminal row.
+ *
+ * This test exists so that the next value cannot be added in two places out
+ * of three. It reads all three and compares them.
+ */
+test('every outcome the deploy scripts can write is accepted by the validator AND the schema', async () => {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+
+  const ledger = readFileSync(join(root, 'tools/scripts/lib/deploy-ledger.mjs'), 'utf8');
+  const pattern = /outcome:\s*\/\^\(\?:([a-z|]+)\)\$\//.exec(ledger);
+  assert.ok(pattern, 'could not find the outcome pattern in deploy-ledger.mjs');
+  const validated = new Set(pattern[1].split('|'));
+
+  /* What the scripts actually put in that field. */
+  const script = readFileSync(join(root, 'tools/scripts/deploy-worker.mjs'), 'utf8');
+  const produced = new Set([...script.matchAll(/outcome:\s*'([a-z]+)'/g)].map((m) => m[1]));
+  for (const value of [...script.matchAll(/'(activated|failed|unknown)'/g)].map((m) => m[1])) {
+    produced.add(value);
+  }
+
+  for (const value of produced) {
+    assert.ok(
+      validated.has(value),
+      `deploy-worker.mjs can write outcome="${value}" but deploy-ledger.mjs rejects it, ` +
+        'so the deploy would throw AFTER the Worker is already live — which is exactly ' +
+        'what happened on 19 December 2026',
+    );
+  }
+
+  /* And the database has to accept each one too. */
+  const db = createSqliteD1(await d1Schema());
+  for (const value of validated) {
+    if (value === 'started') continue;
+    await db
+      .prepare(
+        `INSERT INTO catalog_deployment
+           (worker, git_sha, shipping_branch, artifact_digest, holder, recorded_at, outcome)
+         VALUES ('catalog-runner', ?, 'main', ?, 'deploy-0123456789', ?, ?)`,
+      )
+      .bind(TIP, DIGEST, '2026-12-19T12:00:00.000Z', value)
+      .run();
+  }
 });

@@ -505,3 +505,81 @@ Nothing yet reconciles the ledger against Cloudflare *afterwards* — if a deplo
 and the version really did go live, the row stays `unknown` until someone appends a correction by
 hand, exactly as rows 19 and 20 were. That reconciliation is the obvious next piece and is not
 built.
+
+## INC-0009 — the fix for INC-0008 was applied in two places out of three
+
+**Date:** 19 December 2026, 11:43–12:24 UTC
+**Severity:** deployment tooling; no production outage
+**Status:** fixed, with a test that compares all three places
+
+### 1. What happened
+
+Both Workers were deployed at `3345255`. Both uploads succeeded. Both were
+tagged correctly and took 100% of traffic. **The deploy script reported
+`DEPLOY ABORTED` for both**, and the ledger recorded no terminal row for
+either.
+
+### 2. The defect
+
+INC-0008 added a third deployment outcome, `unknown`, for "we could not read
+the tag" as distinct from "Cloudflare says there is no tag". It was added to:
+
+- `catalog_deployment`'s CHECK constraint, via migration 0014 ✓
+- `tools/scripts/deploy-worker.mjs`, which decides the value ✓
+- `tools/scripts/lib/deploy-ledger.mjs`, which validates it before it reaches
+  SQL ✗
+
+That validator is a security control — values are interpolated into a SQL
+literal, so anything not matching its pattern throws. `unknown` did not match.
+Every deploy whose tag could not be read now threw out of the validator.
+
+### 3. Why it was worse than the bug it replaced
+
+Before INC-0008, an unreadable tag was recorded as `failed`: the wrong label,
+but the deploy completed and the row existed. After it, the same condition
+**threw after the upload had already succeeded** — so two live, correctly
+tagged Workers had no terminal row at all, and the script told the operator
+they had not deployed.
+
+A fix that converts a mislabelled record into no record is a regression, and
+it shipped as an improvement.
+
+### 4. How it was found
+
+By disbelieving the script and asking Cloudflare directly — the same way
+INC-0008 was found, seven hours earlier, about the same field.
+
+### 5. The fix
+
+One value added to the pattern. The validator was **not** otherwise relaxed:
+it still rejects anything outside the four known outcomes, and the second
+layer in the database still rejects them too.
+
+### 6. The test that should have existed first
+
+`deploy-safety.test.mjs` now reads all three places — the validator's pattern,
+the outcomes `deploy-worker.mjs` can write, and what the schema accepts — and
+asserts the sets agree. Reverting the one-word fix makes it fail with the
+reason stated in full. The next outcome cannot be added in two places again.
+
+### 7. The ledger
+
+Rows were appended recording both deploys as `activated`, naming this
+incident. Nothing was rewritten: the absence is part of the record.
+
+### 8. What this says
+
+INC-0008 closed with "finding a principle and applying it in one place is not
+the same as applying it". The response to that was to apply it in two places
+out of three, and to write the sentence down instead of writing the test.
+
+A principle recorded in prose is a principle that will be reapplied by hand,
+once per site, until one is forgotten. The only durable form of "these must
+agree" is code that compares them.
+
+### 9. Still open
+
+Nothing reconciles an `unknown` row against Cloudflare afterwards — the row
+stays `unknown` for ever even though the answer becomes available minutes
+later. That was listed as open in INC-0008 and is still open here, and it is
+the reason both of today's ledger corrections had to be made by hand.
