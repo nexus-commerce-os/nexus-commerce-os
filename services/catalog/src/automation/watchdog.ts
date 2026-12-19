@@ -551,6 +551,14 @@ export async function runWatchdog(db: Db, now: Date): Promise<WatchdogResult> {
 
   for (const condition of decided.refresh) {
     /*
+     * ESCALATION IS NEWS. A warning that becomes critical has not been
+     * delivered as a critical, so the CASE below clears notified_at and lets
+     * it go out again. Every SET expression in an UPDATE reads the OLD row,
+     * so the bare `severity` inside the CASE is the severity before this
+     * update — that is what makes the comparison mean "it rose". A
+     * de-escalation deliberately does not re-notify: nobody needs paging
+     * because something got better.
+     *
      * The detail is refreshed too: "14.2 hours ago" stops being true an hour
      * later, and a stale number in an open alert is how someone concludes the
      * watchdog is not running either.
@@ -558,10 +566,17 @@ export async function runWatchdog(db: Db, now: Date): Promise<WatchdogResult> {
     await db
       .prepare(
         `UPDATE catalog_alert
-            SET last_seen_at = ?, seen_count = seen_count + 1, severity = ?, detail = ?
+            SET last_seen_at = ?,
+                seen_count = seen_count + 1,
+                severity = ?,
+                detail = ?,
+                notified_at = CASE
+                  WHEN ? = 'critical' AND severity <> 'critical' THEN NULL
+                  ELSE notified_at
+                END
           WHERE key = ?`,
       )
-      .bind(stamp, condition.severity, condition.detail, condition.key)
+      .bind(stamp, condition.severity, condition.detail, condition.severity, condition.key)
       .run();
   }
 

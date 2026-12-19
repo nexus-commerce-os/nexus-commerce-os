@@ -1,4 +1,18 @@
 export { recordCommissionReportSql } from './retrieval/cj-commission.js';
+export {
+  alertDestinationRef,
+  buildPayload as buildAlertPayload,
+  deliverAlerts,
+  destinationIsAcceptable,
+  httpsPoster,
+  undeliveredAlerts,
+} from './automation/alert-delivery.js';
+export type {
+  AlertPayload,
+  DeliveryOutcome,
+  Poster,
+  UndeliveredAlert,
+} from './automation/alert-delivery.js';
 // services/catalog — Catalog & Offer (TypeScript)
 //
 // P0.3 increment 1: the canonical offer schema, the authorized-feed adapter,
