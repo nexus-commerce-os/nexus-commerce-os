@@ -130,14 +130,26 @@ test('NO DESTINATION IS NOT AN ERROR — it is the normal state until the operat
 test('a non-https destination is refused, and the value is never echoed', async () => {
   const db = await dbWithAlert();
   const { calls, post } = spy();
+  const details = new Set();
   for (const bad of ['http://hooks.example.com/abc', 'not-a-url', 'ftp://x/y']) {
     const result = await deliverAlerts(db, NOW, bad, post);
     assert.equal(result.status, 'refused', bad);
-    assert.ok(
-      !result.detail.includes('hooks.example.com'),
-      'a webhook URL usually carries its own token; it must not reach a log',
-    );
+    details.add(result.detail);
   }
+  /*
+   * THE POINT: three unlike destinations, one identical message. A detail
+   * that varies with its input is a detail that can carry its input; a
+   * detail that cannot vary cannot leak. So this is asserted as identity
+   * rather than as "the message does not contain the hostname" — a
+   * host-substring check passes a message that leaked only the path, and in
+   * a webhook URL THE PATH IS THE CREDENTIAL. The host is the public half.
+   */
+  assert.equal(
+    details.size,
+    1,
+    `refusal messages differed between destinations (${[...details].join(' | ')}), ` +
+      'so at least one of them is built from the value it is refusing',
+  );
   assert.equal(calls.length, 0);
 });
 
