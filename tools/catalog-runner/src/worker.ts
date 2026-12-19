@@ -62,6 +62,27 @@ function log(line: Record<string, unknown>): void {
   console.log(JSON.stringify(line));
 }
 
+/**
+ * The secret name an enabled CJ feed source declares. Null when no such source
+ * exists, which is a different thing from a missing secret and is reported as
+ * such: a publisher with no CJ feed has no CJ commissions to ask about.
+ */
+async function cjCredentialRef(db: D1Like): Promise<string | null> {
+  const row = await db
+    .prepare(
+      `SELECT credential_ref
+         FROM catalog_feed_source
+        WHERE enabled = 1 AND credential_ref IS NOT NULL AND id LIKE 'cj-%'
+        ORDER BY id
+        LIMIT 1`,
+    )
+    .first<{ credential_ref: string | null }>();
+  const ref = row?.credential_ref ?? null;
+  // A name without the shape of an identifier is not used to index the
+  // environment. Nothing here should be able to reach another binding.
+  return ref !== null && /^[A-Z][A-Z0-9_]*$/.test(ref) ? ref : null;
+}
+
 export default {
   async scheduled(event: ScheduledController, env: Env): Promise<void> {
     const at = new Date(event.scheduledTime).toISOString();
@@ -197,8 +218,27 @@ export default {
         return { from: day(start), to: day(end) };
       })();
 
+      /*
+       * THE CREDENTIAL IS NAMED BY THE DATABASE, NOT BY THIS FILE.
+       *
+       * This line read `env.CJ_API_TOKEN`. No such secret exists. The one that
+       * does is `CJ_PERSONAL_ACCESS_TOKEN`, and the feed finds it because a
+       * `catalog_feed_source` row names it in `credential_ref` — which is why
+       * imports have worked every day while the commission read sent an empty
+       * token and reported "not known" on every cycle since it was added. The
+       * report was honest about not knowing; it was wrong about why, and
+       * indistinguishable from a credential that had never been issued.
+       *
+       * `Env` is an index signature, so `env.CJ_API_TOKEN` type-checked, was
+       * `undefined`, and fell through to ''. A typo in a secret name cannot be
+       * caught by the compiler here, so it must not be written here at all:
+       * the name comes from the same row the feed reads, and the two can no
+       * longer drift apart. A test asserts that rule for every Worker.
+       */
+      const credentialRef = await cjCredentialRef(db);
+      const secret = credentialRef === null ? undefined : env[credentialRef];
       const commissions = await fetchCommissionReport({
-        token: typeof env.CJ_API_TOKEN === 'string' ? cleanSecret(env.CJ_API_TOKEN) : '',
+        token: typeof secret === 'string' ? cleanSecret(secret) : '',
         publisherCid: PUBLISHER_CID,
         ...thirtyDays,
         now: () => new Date(event.scheduledTime),
@@ -208,6 +248,10 @@ export default {
         cron: event.cron,
         outcome: 'commissions',
         state: commissions.state,
+        // The NAME, never the value. Without it "not known" cannot be told
+        // apart from "asked with the wrong credential", which is the mistake
+        // this line exists because of.
+        credential: credentialRef ?? '(no enabled CJ feed source declares one)',
         detail: describeCommissionReport(commissions),
       });
     } catch (error) {

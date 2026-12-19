@@ -121,3 +121,42 @@ test('the Worker entry point exports everything the other one does, for the shar
       unreachable.join(', '),
   );
 });
+
+/*
+ * AND DOES THE WORKER NAME A SECRET THE DEPLOYMENT ACTUALLY HAS?
+ *
+ * Same shape of fault, one layer out. The commission read asked for
+ * `env.CJ_API_TOKEN`. The secret that exists is `CJ_PERSONAL_ACCESS_TOKEN`.
+ * `Env` is an index signature, so the wrong name type-checked, resolved to
+ * `undefined`, and fell through to an empty token — and the report said "not
+ * known" on every cycle since it was added. Honest about not knowing; wrong
+ * about why, and indistinguishable from a credential that had never been
+ * issued.
+ *
+ * A typo in a secret name cannot be caught by the compiler, so it must not be
+ * written in the Worker at all: the feed resolves credentials through the
+ * `credential_ref` column, and so must everything else. This asserts the rule
+ * rather than the one instance — the next hardcoded secret fails here too.
+ */
+test('no Worker reads a credential by a name written into its own source', () => {
+  for (const { name, source } of WORKERS) {
+    const text = readFileSync(source, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/^\s*\/\/.*$/gm, ' ');
+    const hardcoded = [...text.matchAll(/\benv\.([A-Z][A-Z0-9_]*)\b/g)].map((m) => m[1]);
+    const allowed = new Set([
+      // Bindings declared in wrangler.toml, which IS compile-time truth: if one
+      // of these is missing the Worker has no database and fails loudly.
+      'CATALOG',
+    ]);
+    const offenders = [...new Set(hardcoded)].filter((key) => !allowed.has(key));
+    assert.deepEqual(
+      offenders,
+      [],
+      `${name} names ${offenders.join(', ')} directly. Secret names belong in ` +
+        'catalog_feed_source.credential_ref, where the feed already reads them, so the ' +
+        'two cannot drift apart. Add a binding to the allow-list only if wrangler.toml ' +
+        'declares it.',
+    );
+  }
+});
