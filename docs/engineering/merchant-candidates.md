@@ -72,21 +72,50 @@ That point is easy to miss and it governs the 50-product target.
 - **Verdict:** best overlap, unusable shipping, and an access model that
   penalises a pre-revenue site. **Not first.**
 
-### Best Buy — DOCUMENTED API, contradictory network status
+### Best Buy — the API exists and its TERMS FORBID THIS USE
 
-- **Program:** Impact *(REPORTED)*. Best Buy's own developer page still names
-  LinkShare and appears stale *(DOCUMENTED, and self-contradicting)*.
-- **Feed/API:** Best Buy maintains a **public developer product API** over its
-  catalogue, separate from the affiliate network *(DOCUMENTED)*. This is the
-  most promising ingestion path on the list, because it is an authorised API
-  with documented fields rather than a feed that must be requested.
-- **Shipping:** UNKNOWN — not established from public documentation.
-- **Commission:** sources disagree sharply, one 2025 trade report saying the
-  rate had gone to zero across categories *(REPORTED)*. Irrelevant to ranking;
-  relevant to whether the integration is worth building.
-- **Overlap:** stocks Anker and Soundcore *(REPORTED)*.
-- **Verdict:** **investigate first** — the documented API is the thing nothing
-  else here offers.
+**This entry replaces an earlier recommendation to investigate Best Buy first.
+That recommendation was wrong, and it was wrong in the way this project has
+promised not to be: the API was praised for being documented before the
+licence attached to it had been read.**
+
+- **Products API:** real, self-serve key, **50,000 calls/day and 5/sec**,
+  HTTP 403 past the limit. Fields include `upc`, `modelNumber`,
+  `regularPrice`, `salePrice`, `onlineAvailability`, `orderable`,
+  `affiliateUrl`. *(DOCUMENTED)* Note `upc`, not GTIN, and `modelNumber`, not
+  MPN — a mapping question, not a blocker.
+- **Shipping:** the docs list `freeShipping`, `freeShippingEligible`,
+  `shippingCost` and `shippingLevelsOfService` *(DOCUMENTED, but read from a
+  summarised section rather than verbatim — unverified against a live
+  response)*. On its face this is the best shipping coverage found anywhere.
+- **And none of it can be used here.** The licence
+  (`developer.bestbuy.com/legal`, read in full) grants use *"solely in
+  software application(s) you develop or on websites you create and/or
+  operate ... and in connection with offers to sell or sales of our products
+  and services"*, and states: *"You will not use the Services or the Content
+  on behalf of or for the benefit of any third party (such as other
+  retailers) for the purposes of analyzing, receiving or reviewing
+  information regarding Best Buy pricing, products or services."*
+  **A site that shows Best Buy prices beside another retailer's is the
+  described case.**
+- **Caching is capped at 72 hours** — *"except on a temporary basis not to
+  exceed seventy-two (72) hours"* — and response links *"expire after seven
+  days"*. A published catalogue with price history is not a 72-hour cache,
+  so even setting the comparison clause aside, this licence and this
+  architecture do not fit.
+- Attribution is mandatory, and the branding guidelines require the Best Buy
+  logo wherever the API has a presence.
+
+**Verdict: the developer API is NOT a usable data source for this site.** Not
+"needs checking" — the binding text was read and it says no.
+
+**What is still open is a different thing with a similar name.** Best Buy's
+**affiliate programme**, reportedly on Impact, is a separate agreement, and a
+product feed obtained through an affiliate network is not governed by the
+developer API licence. `developer.bestbuy.com/affiliate-program` returns 404,
+so its terms could not be read from outside. **That** is the thing to look at,
+from inside the network dashboard — and the lesson from the paragraph above is
+to read its licence before praising its fields.
 
 ### Walmart — free to join, publisher feed path UNKNOWN
 
