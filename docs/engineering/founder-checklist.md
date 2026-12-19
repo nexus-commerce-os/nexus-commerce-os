@@ -11,6 +11,9 @@ one is sufficient and is named.
 Everything that does *not* need you has been built, deployed and verified
 without you. This list is what remains.
 
+**Last verified against production: 19 December 2026, 03:45 UTC.** Both
+Workers live on `e8c2157`, 215 products published, generation 38.
+
 **If you only have twenty minutes, do 2 then 1.** Item 2 is the one that
 unblocks the most work by a wide margin — with it I can discover and rank
 merchants myself and report commission figures, and without it both are
@@ -186,6 +189,31 @@ because every option is either a paid service or a destination only you can
 supply. Today the alerts sit in the `catalog_alert` table and in the Worker's
 logs, which means *somebody has to look* — and nobody looking at 02:17 is the
 problem this was built to solve in the first place.
+
+#### This stopped being hypothetical at 03:41 on 19 December
+
+A fifth condition now watches merchant permissions, and the first time it ran
+it raised a real one:
+
+```
+key       permission-stale-cj-soundcore
+severity  warning
+detail    cj-soundcore was last confirmed approved 517h ago
+          (2026-11-27T14:30:00.000Z), past the 72h threshold. The
+          relationship may well be fine; what is certain is that
+          nobody has checked
+```
+
+It is a **warning**, not a critical, and the distinction is the whole point:
+nothing says the Soundcore relationship has ended. What it says is that we had
+been selling 215 products for twenty-one days on an approval nobody had
+re-confirmed — because the code that could ask existed since November and
+nothing called it. It is called now, twice a day.
+
+If the relationship is ever *confirmed* lost — CJ saying so in words, not a
+timeout and not a rejected credential — the products withdraw at the next
+publication on their own. You do not need to be awake for that. But you would
+currently have no way of knowing it happened, which is what this item is.
 
 **Pick one and tell me:**
 
