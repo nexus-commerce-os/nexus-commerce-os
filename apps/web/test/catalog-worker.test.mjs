@@ -1120,3 +1120,48 @@ test('A CARD AND THE PRODUCT PAGE QUOTE THE SAME FIGURE', async () => {
     'and NO card claims a delivered total, because no merchant stated one',
   );
 });
+
+/*
+ * THE ONE FIELD AN OUTSIDE OBSERVER CAN SEE.
+ *
+ * The watchdog writes alerts, so a healthy run leaves no row, so from inside
+ * the system "all well" and "this Worker has not fired since November" look
+ * identical. A monitor cannot report its own death. The external heartbeat
+ * reads this endpoint, over the public internet, on a schedule that lives in
+ * a different provider's infrastructure — and it can only do its job if the
+ * pulse actually reaches the JSON.
+ *
+ * So this test is not about a field being populated. It is about the field
+ * being THERE: if the key disappears, the heartbeat silently loses the only
+ * evidence it has, and the loss is invisible until the day it matters.
+ */
+test('the summary API publishes the watchdog pulse for an outside observer', async () => {
+  const db = await publishedD1();
+  await db
+    .prepare(
+      `INSERT INTO catalog_watchdog_run (id, last_checked_at, conditions_open, outcome)
+       VALUES (1, '2026-12-12T03:41:11.000Z', 0, 'checked')`,
+    )
+    .run();
+  const env = { CATALOG: db, ASSETS: assets(true).binding };
+
+  const summary = await (await handleCatalogApi(get('/api/catalog/summary'), env)).json();
+  assert.equal(summary.watchdogCheckedAt, '2026-12-12T03:41:11.000Z');
+  assert.equal(summary.watchdogOutcome, 'checked');
+  assert.equal(
+    Object.hasOwn(summary, 'conditionsOpen'),
+    false,
+    'what the monitor FOUND is not published — only that it ran',
+  );
+});
+
+test('and publishes it as null when nothing has ever checked', async () => {
+  const db = await publishedD1();
+  const env = { CATALOG: db, ASSETS: assets(true).binding };
+
+  const summary = await (await handleCatalogApi(get('/api/catalog/summary'), env)).json();
+  // Present and null. A missing key means an older build; null means nothing
+  // is watching. The heartbeat treats those differently, so the API must too.
+  assert.ok(Object.hasOwn(summary, 'watchdogCheckedAt'));
+  assert.equal(summary.watchdogCheckedAt, null);
+});
