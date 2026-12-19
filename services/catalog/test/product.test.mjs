@@ -629,3 +629,145 @@ test('an empty catalogue is an empty result, not an error', () => {
     unmatched: 0,
   });
 });
+
+/*
+ * THE SKU RENAME. Measured in production on 19 December 2026, not imagined:
+ * Soundcore renamed A1695H11 to A1119H11 and kept the GTIN. The retired offer
+ * was still in the table, still carried the same identity, and still came
+ * first — so the one-per-merchant dedupe rejected the LIVE offer, the product
+ * was left with no active offer, and two in-stock power banks were withdrawn
+ * at generation 35. Both URLs returned 404.
+ */
+test('a relisted SKU displaces the retired one, not the other way round', () => {
+  const g = gtin12('01234567890');
+  const result = matchOffers([
+    // The retired offer comes first, exactly as it did in production.
+    offer({
+      id: 'old',
+      merchantId: 'northwind',
+      merchantOfferId: 'NW-OLD',
+      gtin: g,
+      state: 'inactive',
+    }),
+    offer({
+      id: 'new',
+      merchantId: 'northwind',
+      merchantOfferId: 'NW-NEW',
+      gtin: g,
+      state: 'active',
+    }),
+  ]);
+  assert.equal(result.products.length, 1);
+  assert.deepEqual(
+    result.products[0].offerIds,
+    ['new'],
+    'the product must carry the offer that is actually for sale',
+  );
+  const rejected = result.unmatched.find((u) => u.offerId === 'old');
+  assert.equal(rejected.reason, 'duplicate_within_merchant');
+  assert.match(rejected.detail, /no longer active/);
+});
+
+test('AND THE SAME WHEN THE LIVE OFFER IS READ FIRST', () => {
+  const g = gtin12('01234567891');
+  const result = matchOffers([
+    offer({
+      id: 'new',
+      merchantId: 'northwind',
+      merchantOfferId: 'NW-NEW',
+      gtin: g,
+      state: 'active',
+    }),
+    offer({
+      id: 'old',
+      merchantId: 'northwind',
+      merchantOfferId: 'NW-OLD',
+      gtin: g,
+      state: 'inactive',
+    }),
+  ]);
+  assert.deepEqual(result.products[0].offerIds, ['new'], 'feed order must not decide this');
+});
+
+test('a retired offer does not displace a live one', () => {
+  const g = gtin12('01234567892');
+  const result = matchOffers([
+    offer({
+      id: 'live',
+      merchantId: 'northwind',
+      merchantOfferId: 'NW-A',
+      gtin: g,
+      state: 'active',
+    }),
+    offer({
+      id: 'gone',
+      merchantId: 'northwind',
+      merchantOfferId: 'NW-B',
+      gtin: g,
+      state: 'inactive',
+    }),
+    offer({
+      id: 'gone2',
+      merchantId: 'northwind',
+      merchantOfferId: 'NW-C',
+      gtin: g,
+      state: 'inactive',
+    }),
+  ]);
+  assert.deepEqual(result.products[0].offerIds, ['live']);
+  assert.equal(result.unmatched.filter((u) => u.reason === 'duplicate_within_merchant').length, 2);
+});
+
+test('between two offers of the same state the incumbent still wins', () => {
+  const g = gtin12('01234567893');
+  const both = matchOffers([
+    offer({ id: 'a', merchantId: 'northwind', merchantOfferId: 'NW-1', gtin: g, state: 'active' }),
+    offer({ id: 'b', merchantId: 'northwind', merchantOfferId: 'NW-2', gtin: g, state: 'active' }),
+  ]);
+  assert.deepEqual(both.products[0].offerIds, ['a'], 'a tie has no better answer than the old one');
+  const neither = matchOffers([
+    offer({
+      id: 'c',
+      merchantId: 'northwind',
+      merchantOfferId: 'NW-3',
+      gtin: g,
+      state: 'inactive',
+    }),
+    offer({
+      id: 'd',
+      merchantId: 'northwind',
+      merchantOfferId: 'NW-4',
+      gtin: g,
+      state: 'inactive',
+    }),
+  ]);
+  assert.deepEqual(neither.products[0].offerIds, ['c']);
+});
+
+test('an offer with no stated state behaves exactly as it did before', () => {
+  const g = gtin12('01234567894');
+  const result = matchOffers([
+    offer({ id: 'a', merchantId: 'northwind', merchantOfferId: 'NW-1', gtin: g }),
+    offer({ id: 'b', merchantId: 'northwind', merchantOfferId: 'NW-2', gtin: g }),
+  ]);
+  assert.deepEqual(result.products[0].offerIds, ['a'], 'absence must not change the old meaning');
+});
+
+test('a different merchant relisting is not a duplicate at all', () => {
+  const g = gtin12('01234567895');
+  const result = matchOffers([
+    offer({
+      id: 'nw',
+      merchantId: 'northwind',
+      merchantOfferId: 'NW-1',
+      gtin: g,
+      state: 'inactive',
+    }),
+    offer({ id: 'ct', merchantId: 'contoso', merchantOfferId: 'CT-1', gtin: g, state: 'active' }),
+  ]);
+  assert.deepEqual(
+    [...result.products[0].offerIds].sort(),
+    ['ct', 'nw'],
+    'two merchants are two offers, whatever their states — that is the comparison',
+  );
+});

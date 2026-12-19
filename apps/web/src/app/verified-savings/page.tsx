@@ -452,11 +452,10 @@ export default function VerifiedSavingsPage() {
               <p className="vms-body">
                 Not zero because savings are waiting in Pending — zero because none has been
                 confirmed, and none can be yet: confirmation needs conversion reporting, and no
-                reporting is connected. Note what this figure does <b>not</b> claim. It does not say
-                nobody has bought anything through this site; we have no way to know that, and a
-                zero here is a statement about our own confirmation step, not about shoppers. When
-                reporting is connected this figure will be dated so you can see how recently it was
-                true.
+                reporting is connected. Note what this figure does <b>not</b> claim: it is not a
+                statement that no order has been placed through this site. We have no way to know
+                that. A zero here describes our own confirmation step, not shoppers. When reporting
+                is connected this figure will be dated so you can see how recently it was true.
               </p>
             </div>
             <p className="note">
