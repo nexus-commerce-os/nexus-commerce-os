@@ -31,6 +31,14 @@ export interface MatchableOffer {
   readonly mpn: string | null;
   readonly brand: string;
   readonly title: string;
+  /*
+   * Optional, and absent means active. The matcher ignored state entirely
+   * until a merchant renamed a SKU and the retired offer won the
+   * one-per-merchant dedupe, taking two in-stock products off the site with
+   * it. Absence keeps the old meaning exactly, so a caller that does not know
+   * an offer's state gets the behaviour it had before.
+   */
+  readonly state?: string;
 }
 
 export interface ProductGroup {
@@ -93,7 +101,7 @@ export function matchOffers(offers: readonly MatchableOffer[]): MatchResult {
     confidence: MatchConfidence;
     offerIds: string[];
     aliasKeys: Set<string>;
-    merchants: Map<string, string>;
+    merchants: Map<string, MatchableOffer>;
   }
   const drafts = new Map<string, Draft>();
   const unmatched: UnmatchedOffer[] = [];
@@ -153,22 +161,49 @@ export function matchOffers(offers: readonly MatchableOffer[]): MatchResult {
       confidence,
       offerIds: [],
       aliasKeys: new Set<string>(),
-      merchants: new Map<string, string>(),
+      merchants: new Map<string, MatchableOffer>(),
     };
 
-    // ONE OFFER PER MERCHANT PER PRODUCT. A merchant listing the same identity
-    // under two SKUs is a duplicate in their feed, and showing it twice would
-    // inflate the offer count a visitor reads as choice.
+    /*
+     * ONE OFFER PER MERCHANT PER PRODUCT. A merchant listing the same identity
+     * under two SKUs is a duplicate in their feed, and showing it twice would
+     * inflate the offer count a visitor reads as choice.
+     *
+     * WHICH ONE IS KEPT IS NOT A DETAIL. This was first-wins, and the
+     * consequence was measured in production: Soundcore renamed A1695H11 to
+     * A1119H11, keeping the GTIN. The retired offer was still in the table,
+     * still carried the same identity, and still came first — so the live
+     * offer was rejected as the duplicate, the product was left with no active
+     * offer, and two in-stock, correctly priced power banks were withdrawn
+     * from the catalogue at generation 35. Both URLs 404 today.
+     *
+     * So an ACTIVE offer displaces a retired one. Between two offers of the
+     * same state the incumbent still wins, exactly as before: changing that
+     * would re-key live products over a tie that has no better answer.
+     */
     const already = draft.merchants.get(offer.merchantId);
-    if (already !== undefined && already !== offer.merchantOfferId) {
+    if (already !== undefined && already.merchantOfferId !== offer.merchantOfferId) {
+      const incumbentRetired = already.state !== undefined && already.state !== 'active';
+      const candidateActive = offer.state === undefined || offer.state === 'active';
+      if (!(incumbentRetired && candidateActive)) {
+        reject(
+          offer,
+          'duplicate_within_merchant',
+          `${offer.merchantId} already lists this product as '${already.merchantOfferId}'`,
+        );
+        continue;
+      }
+      // The retired incumbent loses its place AND its link, or the group would
+      // publish the offer that is no longer for sale.
+      draft.offerIds = draft.offerIds.filter((id) => id !== already.id);
       reject(
-        offer,
+        already,
         'duplicate_within_merchant',
-        `${offer.merchantId} already lists this product as '${already}'`,
+        `${offer.merchantId} relisted this product as '${offer.merchantOfferId}', ` +
+          'and this offer is no longer active',
       );
-      continue;
     }
-    draft.merchants.set(offer.merchantId, offer.merchantOfferId);
+    draft.merchants.set(offer.merchantId, offer);
 
     if (!draft.offerIds.includes(offer.id)) draft.offerIds.push(offer.id);
     const alias = secondaryBrandMpnKey(offer);
