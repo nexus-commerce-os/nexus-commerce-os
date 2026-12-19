@@ -11,7 +11,7 @@ one is sufficient and is named.
 Everything that does *not* need you has been built, deployed and verified
 without you. This list is what remains.
 
-**Last verified against production: 19 December 2026, 03:45 UTC.** Both
+**Last verified against production: 19 December 2026, 11:05 UTC.** Both
 Workers live on `e8c2157`, 215 products published, generation 38.
 
 **If you only have twenty minutes, do 2 then 1.** Item 2 is the one that
@@ -86,7 +86,7 @@ Cloudflare setting you control and not something I would switch off on my own.
 
 **Unlocks:** three things at once, which is why it is this high.
 
-1. **Commission reporting.** Whether the 213 live products have earned
+1. **Commission reporting.** Whether the 215 live products have earned
    anything. There is currently *no* number — and note that this is different
    from a number that is zero. Reporting that returns nothing because nobody
    asked it is not evidence of no sales, and the code is written to keep those
@@ -272,6 +272,24 @@ in one command instead of unanswerable. It still requires you to ask.
 
 ## 5 — The first merchant applications
 
+**Candidates are now researched.** See
+[`merchant-candidates.md`](./merchant-candidates.md) for the evidence behind
+each name, labelled MEASURED / DOCUMENTED / REPORTED / UNKNOWN. The short
+version, because it changes which application you send first:
+
+- **Best Buy first.** It publishes a developer product API over its own
+  catalogue — an authorised API with documented fields, which no other
+  candidate offers. Network status is contradictory (its own page says
+  LinkShare, third parties say Impact), so the dashboard settles it.
+- **Not Amazon yet,** despite the best product overlap. Its API gives
+  free-shipping *eligibility*, not a shipping cost, and API access is lost
+  after 30 days without qualifying sales — a site with no sales cannot hold
+  the credential it needs in order to get sales.
+- **Do not apply to another single-brand program** to make the count. A
+  merchant that adds products but shares no GTINs with the 215 already
+  published adds **zero comparisons**, and comparisons are the product.
+
+
 **What it unblocks.** Everything. One merchant cannot be the cheapest of
 anything: with a single seller the site orders a catalogue correctly and
 compares nothing. Every other item on this list is infrastructure for this one.
@@ -326,7 +344,7 @@ Applying to ten at once is normal and costs nothing. Expect some to decline.
 
 **Not an account action, and the only item here I cannot narrow down for you.**
 
-The site is live, correct and earning nothing, and that is not a bug: 213
+The site is live, correct and earning nothing, and that is not a bug: 215
 products from one merchant, with shipping data that merchant does not publish,
 cannot support the comparison this site is built to make. The engineering for
 more merchants is done and gated on item 2.
