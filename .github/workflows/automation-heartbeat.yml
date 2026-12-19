@@ -22,9 +22,9 @@
 #     through a notification path that already exists and already works.
 #
 # WHAT IT CANNOT SEE, said plainly:
-#   * It cannot distinguish "ingestion is fine but the watchdog is dead" until
-#     `watchdogCheckedAt` ships in the summary — handled below, as a warning
-#     rather than a failure, so this workflow is useful now and stronger later.
+#   * It CAN now distinguish "ingestion is fine but the watchdog is dead":
+#     `watchdogCheckedAt` shipped on 19 Dec 2026 and its absence is a failure,
+#     because absence now means an older Worker is live rather than not built.
 #   * If GitHub Actions is the thing that is down, nobody is watching. There is
 #     no third observer and this does not pretend to be one.
 #   * A cron here is best-effort: GitHub delays scheduled runs under load and
@@ -123,13 +123,23 @@ jobs:
               console.log("0 products published — a legitimate state, nothing to check");
             }
 
-            // The watchdog pulse, once the summary carries it. Until then this
-            // is a warning: a check that fails because a field has not shipped
-            // teaches people to ignore it.
+            /*
+             * The watchdog pulse. This was a NOTE until 19 December 2026,
+             * because the field had not shipped and a check that fails over a
+             * missing field teaches people to ignore it.
+             *
+             * It shipped. honesttotal.com has carried `watchdogCheckedAt`
+             * since Worker version 122902df went live, so an absent field no
+             * longer means "not built yet" — it means an OLDER BUILD IS LIVE,
+             * and that is worth an email: it is the one condition under which
+             * this workflow silently stops being able to see a watchdog-only
+             * outage. Reporting nothing then would be the exact failure the
+             * heartbeat exists to prevent, one level up.
+             */
             if (summary.watchdogCheckedAt === undefined) {
-              console.log(
-                "NOTE: this summary carries no watchdogCheckedAt, so a watchdog-only outage" +
-                  " is still invisible from outside. That field is the next step.",
+              problems.push(
+                "the summary carries no watchdogCheckedAt at all — an older Worker is live, and" +
+                  " a watchdog-only outage is invisible from outside again",
               );
             } else if (summary.watchdogCheckedAt === null) {
               problems.push("the watchdog has never stamped a heartbeat");
