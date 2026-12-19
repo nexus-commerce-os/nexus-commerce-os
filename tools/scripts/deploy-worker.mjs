@@ -153,16 +153,27 @@ const wranglerEntry = (() => {
 const wrangler = (...args) =>
   capture(process.execPath, [wranglerEntry, ...args], workerDir);
 
-/** One statement against production D1. Returns { results, meta } or throws. */
-function d1(sql) {
-  const r = wrangler('d1', 'execute', DB, '--remote', '--config', configPath, '--json', '--command', sql);
-  const raw = `${r.out}\n${r.err}`;
-  const start = r.out.indexOf('[');
-  if (r.code !== 0 || start === -1) {
-    throw new Error(`D1 unavailable: ${raw.trim().slice(0, 300)}`);
+/**
+ * One statement against production D1. Returns { results, meta } or throws.
+ *
+ * RETRIED, because `fetch failed` from this link is routine and a single
+ * attempt made the ledger a coin toss. On 19 December the terminal row of a
+ * watchdog deploy was lost to one such failure: the Worker went live at 100%
+ * and the operator was told "DEPLOY ABORTED" (INC-0010).
+ */
+function d1(sql, attempts = 3) {
+  let last = '';
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const r = wrangler('d1', 'execute', DB, '--remote', '--config', configPath, '--json', '--command', sql);
+    const start = r.out.indexOf('[');
+    if (r.code === 0 && start !== -1) {
+      const parsed = JSON.parse(r.out.slice(start))[0];
+      return { results: parsed.results ?? [], meta: parsed.meta ?? {} };
+    }
+    last = `${r.out}\n${r.err}`.trim().slice(0, 300);
+    if (attempt < attempts) sleepSeconds(5 * attempt);
   }
-  const parsed = JSON.parse(r.out.slice(start))[0];
-  return { results: parsed.results ?? [], meta: parsed.meta ?? {} };
+  throw new Error(`D1 unavailable after ${attempts} attempts: ${last}`);
 }
 
 /* ------------------------------------------------------------ provenance -- */
@@ -510,20 +521,41 @@ async function main() {
   const digestNote =
     shipped.ok && shipped.digest !== built.digest ? 'digest-mismatch-rebuild' : 'digest-matched';
 
-  d1(
-    recordDeploymentSql({
-      worker: workerKey,
-      gitSha: sha,
-      branch,
-      artifactDigest: shipped.digest ?? built.digest,
-      workerVersion: liveId,
-      rollbackTarget,
-      holder,
-      recordedAt: new Date().toISOString().replace(/\.\d{3}Z$/, '.000Z'),
-      outcome: provenance,
-      detail: `${digestNote} wrangler-exit-${shipped.code}`,
-    }),
-  );
+  /*
+   * The terminal row is written AFTER the Worker is already live, so a
+   * failure here is not a failed deploy and must never be reported as one.
+   * Before INC-0010 this was a bare `d1(...)`: one unreachable database and
+   * the operator was told "DEPLOY ABORTED" about a version serving 100% of
+   * production traffic. The abort is the most expensive kind of wrong — it
+   * invites a second deploy, or a rollback, of something that is fine.
+   */
+  const terminalRow = recordDeploymentSql({
+    worker: workerKey,
+    gitSha: sha,
+    branch,
+    artifactDigest: shipped.digest ?? built.digest,
+    workerVersion: liveId,
+    rollbackTarget,
+    holder,
+    recordedAt: new Date().toISOString().replace(/\.\d{3}Z$/, '.000Z'),
+    outcome: provenance,
+    detail: `${digestNote} wrangler-exit-${shipped.code}`,
+  });
+  let ledgerWritten = true;
+  try {
+    d1(terminalRow);
+  } catch (error) {
+    ledgerWritten = false;
+    console.error(
+      `\nLEDGER INCOMPLETE — THE DEPLOY ITSELF IS NOT IN DOUBT.\n` +
+        `${target.name} version ${liveId ?? '?'} is live (see [live] above); what failed is ` +
+        `recording it: ${error.message}\n` +
+        `The ledger now holds a 'started' row for ${short(sha)} with no terminal row, which ` +
+        `provenance checks read as an unfinished deploy. Close it by hand with:\n\n` +
+        `  wrangler d1 execute ${DB} --remote --command "${terminalRow.replace(/"/g, '\\"')}"\n\n` +
+        `Do NOT redeploy to fix this. The Worker is already the one you wanted.`,
+    );
+  }
 
   if (!activated) {
     console.error(
@@ -547,7 +579,11 @@ async function main() {
     );
   }
 
-  console.log(`\nACTIVATED ${target.name} version ${liveId} from ${short(sha)} (${branch}).`);
+  console.log(
+    `\nACTIVATED ${target.name} version ${liveId} from ${short(sha)} (${branch}).` +
+      (ledgerWritten ? '' : ' LEDGER INCOMPLETE — see above.'),
+  );
+  if (!ledgerWritten) process.exit(3);
 }
 
 main().catch((error) => {
