@@ -184,11 +184,49 @@ whether the ingestion pipeline is still running — a question the pipeline's ow
 records cannot answer, because a cycle that never happened writes nothing.
 Detection, de-duplication and recovery are implemented and tested.
 
-**What is missing is only somewhere to send them.** No channel was invented,
-because every option is either a paid service or a destination only you can
-supply. Today the alerts sit in the `catalog_alert` table and in the Worker's
-logs, which means *somebody has to look* — and nobody looking at 02:17 is the
-problem this was built to solve in the first place.
+**The sender now exists — as of 19 December 2026. Only the destination is
+missing.** Until today this item said a destination was all that was needed,
+and that was not true: nothing read `notified_at`, so setting a secret would
+have done nothing. That is fixed, and this is now genuinely two commands.
+
+**What to do — two commands, in this order:**
+
+```sh
+# 1. Put the destination in a secret. Any https URL that accepts a JSON POST:
+#    a Slack or Discord incoming webhook, a Zapier/Make catch hook, your own
+#    endpoint. It is never logged, which is why it is a secret and not a var.
+npx wrangler secret put ALERT_WEBHOOK_URL --name catalog-watchdog
+
+# 2. Tell the watchdog which secret to read. The NAME lives in the database,
+#    not in the Worker's source, so this is an UPDATE and not a redeploy.
+npx wrangler d1 execute honesttotal-catalog-prod --remote --command \
+  "UPDATE catalog_automation_config SET alert_webhook_ref = 'ALERT_WEBHOOK_URL' WHERE id = 1"
+```
+
+The next hourly run then delivers every open episode as one message and marks
+it, so you get it **once** rather than hourly. Check it worked with:
+
+```sh
+npx wrangler d1 execute honesttotal-catalog-prod --remote --command \
+  "SELECT key, severity, notified_at FROM catalog_alert WHERE resolved_at IS NULL"
+```
+
+A `notified_at` that is still NULL an hour later means the POST failed — the
+Worker's log line says how, and the row is deliberately left undelivered so it
+retries.
+
+**Two honest caveats.** Delivery has never run against a real endpoint, because
+there has never been one; the decisions around it are tested with the POST
+injected, but the first real send will be the first real send. And nothing here
+pages anybody — whether the other end rings a phone is the destination's
+business.
+
+**There is a free option.** A Slack or Discord incoming webhook costs nothing
+and takes about two minutes, so this item does not need a paid service.
+
+Until a destination is set, the alerts sit in the `catalog_alert` table and in
+the Worker's logs, which means *somebody has to look* — and nobody looking at
+02:17 is the problem this was built to solve in the first place.
 
 #### This stopped being hypothetical at 03:41 on 19 December
 
