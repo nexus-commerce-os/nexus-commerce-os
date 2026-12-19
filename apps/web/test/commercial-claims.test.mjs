@@ -23,6 +23,13 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { extname, join, relative } from 'node:path';
 import { test } from 'node:test';
+/*
+ * The rules themselves are shared with scripts/audit-live-claims.mjs, which
+ * judges the LIVE site. They were written twice and drifted, and the live copy
+ * caught four things this one did not — the same duplicated-text failure the
+ * rules exist to catch. One copy now, two callers.
+ */
+import { CONTRADICTIONS, claimsFor, phrase } from '../scripts/lib/claims.mjs';
 
 const WEB = fileURLToPath(new URL('..', import.meta.url));
 const APP = join(WEB, 'src', 'app');
@@ -60,118 +67,92 @@ function pages() {
   walk(APP);
   return out.map((file) => ({
     file: relative(WEB, file).replace(/\\/g, '/'),
-    // Block comments, JSX comment wrappers and line comments, in that order.
     text: readFileSync(file, 'utf8')
+      // Block comments, JSX comment wrappers and line comments, in that order.
+      // A comment ships nothing, so it cannot be a claim.
       .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, ' ')
       .replace(/\/\*[\s\S]*?\*\//g, ' ')
-      .replace(/^\s*\/\/.*$/gm, ' '),
+      .replace(/^\s*\/\/.*$/gm, ' ')
+      /*
+       * AND THE ATTRIBUTES THAT ARE NOT WORDS ANYONE READS. There is a CSS
+       * class called `prelaunch` on nineteen pages, used for the muted
+       * paragraph style. The normaliser folds "pre-launch" to "prelaunch" so
+       * that punctuation cannot hide a claim, and that is exactly what makes
+       * the class name collide with one. The live audit never saw it, because
+       * it reads rendered text; this scanner reads source, so it has to model
+       * what a visitor can actually read.
+       *
+       * Only className, id and style go. href and aria-label stay, because a
+       * link's target and a label ARE read — by a crawler and by a screen
+       * reader respectively, and a false claim in either still counts.
+       */
+      .replace(/className\s*=\s*(["'])[\s\S]*?\1/g, ' ')
+      .replace(/className\s*=\s*\{[^{}]*\}/g, ' ')
+      .replace(/\bid\s*=\s*(["'])[\s\S]*?\1/g, ' ')
+      .replace(/style\s*=\s*\{\{[\s\S]*?\}\}/g, ' '),
   }));
 }
 
-/**
- * Each rule forbids phrases while its condition holds. `direction` is only
- * for the failure message, but it is the point: both directions are bugs.
+/*
+ * The claims are derived from STATE the same way the live audit derives them
+ * from production, so the two ask the same questions of different evidence.
  */
-const RULES = [
-  {
-    direction: 'understated',
-    when: () => STATE.approvedMerchants >= 1 && STATE.trackingLinksLive,
-    why: 'a merchant is approved and links earn commission, so the site must not deny the relationship',
-    forbid: [
-      'no active affiliate partnership',
-      'no affiliate partnership',
-      'no merchant is connected',
-      'no merchant partnerships',
-      'no live data source',
-      'currently earns us anything',
-      'no connected merchant feed',
-      'Pre-launch.',
-    ],
-  },
-  {
-    /*
-     * THE RULE THIS FILE SHOULD HAVE HAD ON 19 DECEMBER.
-     *
-     * The first version forbade the exact string 'Pre-launch.' — with the
-     * period, because that is how the banners wrote it. Every banner was
-     * fixed and the suite went green, while NINETEEN page footers still read
-     * "· pre-launch", /about's own og:title read "Independent, self-funded,
-     * and pre-launch — in writing", and the site-wide description said
-     * "Method published, nothing live". None of them had a period after the
-     * word, so none of them matched.
-     *
-     * Metadata is the worst place to leave this: a footer is seen by someone
-     * already on the page, but og:title and description are what a search
-     * result and a shared link show to someone who has not arrived yet.
-     *
-     * So the phrase is forbidden, not one punctuation of it, and the
-     * exceptions are listed by name.
-     */
-    direction: 'understated',
-    when: () => STATE.approvedMerchants >= 1,
-    why: 'a live catalogue may not call itself pre-launch, in body text or in metadata',
-    forbid: ['pre-launch', 'nothing connected yet', 'nothing live', 'before the product exists'],
-    // These describe the PRACTICE of pre-launch theatre, or the site's own
-    // history of having said it. Neither is a claim about today's status.
-    allow: ['pre-launch theatre', 'pre-launch text'],
-  },
-  {
-    direction: 'understated',
-    when: () => STATE.approvedMerchants >= 1,
-    why: 'products are live, so the site must not say the product is unbuilt',
-    forbid: ['the product is not built', 'no ranker exists'],
-  },
-  {
-    direction: 'overstated',
-    when: () => STATE.offersWithVerifiedShipping === 0,
-    why: 'no merchant has stated shipping, so no page may promise a delivered price or free delivery',
-    forbid: ['free shipping', 'free delivery', 'shipping included', 'lowest delivered price'],
-  },
-  {
-    direction: 'overstated',
-    when: () => !STATE.commissionReportingConnected,
-    why: 'without reporting we cannot know what was bought, so no page may assert that nothing was',
-    forbid: ['nobody has bought anything', 'no purchase has ever been made'],
-  },
-  {
-    direction: 'overstated',
-    when: () => STATE.confirmedSavings === 0,
-    why: 'no saving has been confirmed, so no page may say savings were delivered to anyone',
-    forbid: ['we have saved', 'saved shoppers', 'have saved our', 'total saved so far'],
-  },
-  {
-    direction: 'overstated',
-    when: () => STATE.approvedMerchants < 2,
-    why: 'one merchant is not a comparison, so no page may claim merchants are being compared today',
-    forbid: ['we compare merchants', 'compared across merchants'],
-  },
-];
+const CLAIMS = claimsFor({
+  products: STATE.approvedMerchants >= 1 ? 215 : 0,
+  generation: 38,
+  approvedMerchants: STATE.approvedMerchants,
+  trackingLinksLive: STATE.trackingLinksLive,
+  commissionReporting: STATE.commissionReportingConnected ? 'VERIFIED' : 'UNAVAILABLE',
+  confirmedSavings: STATE.confirmedSavings,
+  withVerifiedShipping: STATE.offersWithVerifiedShipping,
+  sampled: 215,
+});
 
-for (const rule of RULES) {
-  if (!rule.when()) continue;
-  test(`no ${rule.direction} claim: ${rule.why}`, () => {
+for (const claim of CLAIMS) {
+  test(`no ${claim.direction} claim: ${claim.because}`, () => {
     const found = [];
     for (const page of pages()) {
-      // Sanctioned uses are removed first, so a forbidden phrase that is only
-      // ever part of a longer allowed one does not register.
-      let text = page.text.toLowerCase();
-      for (const allowed of rule.allow ?? []) {
-        text = text.split(allowed.toLowerCase()).join(' ');
+      // Normalised, so punctuation cannot hide a claim. INC-0006 was exactly
+      // the gap between "Pre-launch." and "· pre-launch".
+      let text = phrase(page.text);
+      for (const allowed of claim.allow ?? []) {
+        text = text.split(phrase(allowed.text)).join(' ');
       }
-      for (const phrase of rule.forbid) {
-        if (text.includes(phrase.toLowerCase())) {
-          found.push(`${page.file} says "${phrase}"`);
+      for (const forbidden of claim.forbid) {
+        if (text.includes(phrase(forbidden))) {
+          found.push(`${page.file} says "${forbidden}"`);
         }
       }
     }
     assert.deepEqual(
       found,
       [],
-      `${rule.why}\n  ${found.join('\n  ')}\n` +
+      `${claim.because}\n  ${found.join('\n  ')}\n` +
         '  If the commercial state changed, update STATE in this file and the copy with it.',
     );
   });
 }
+
+test('NO PAGE CONTRADICTS ITSELF', () => {
+  // INC-0005's shape: a corrected banner above a card that still said the
+  // opposite. Each sentence passes every phrase check on its own.
+  const found = [];
+  for (const page of pages()) {
+    const text = phrase(page.text);
+    for (const pair of CONTRADICTIONS) {
+      const hasA = pair.a.any.some((t) => text.includes(phrase(t)));
+      const hasB = pair.b.any.some((t) => text.includes(phrase(t)));
+      if (hasA && hasB) {
+        found.push(`${page.file} ${pair.a.label} AND ${pair.b.label}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    found,
+    [],
+    `a page may not assert a thing and its opposite\n  ${found.join('\n  ')}`,
+  );
+});
 
 test('the state is the only place these facts are written down', () => {
   // A rule whose condition is false protects nothing, which is fine — but a
