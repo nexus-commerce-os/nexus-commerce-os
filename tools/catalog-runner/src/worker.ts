@@ -21,6 +21,7 @@ import {
   describeCommissionReport,
   fetchCommissionReport,
   runSyncCycle,
+  verifyAdvertiserRelationship,
 } from '../../../services/catalog/dist/worker.js';
 
 interface Env {
@@ -266,6 +267,76 @@ export default {
         outcome: 'commissions',
         state: 'unknown',
         detail: `the commission read itself failed: ${(error as Error).message}`,
+      });
+    }
+
+    /*
+     * IS THE RELATIONSHIP STILL APPROVED?
+     *
+     * `verifyAdvertiserRelationship` has existed since November and NOTHING
+     * CALLED IT. Soundcore's row has said `approved` with a `verified_at` of
+     * 27 November ever since, and a feed that keeps arriving is not an answer:
+     * CJ goes on delivering after an approval is withdrawn, and the feed says
+     * nothing about its own permission.
+     *
+     * WHAT THIS DOES NOT DO IS CHANGE `relationship`. A single API answer must
+     * not be able to withdraw 213 products from sale, and an unreadable answer
+     * is `ok: false` by design — a timeout would do it. So a yes refreshes
+     * `verified_at`, and anything else leaves the row exactly as it is and
+     * says so. A stale `verified_at` is then a fact somebody can query, which
+     * is the whole improvement: the alternative was no fact at all.
+     *
+     * Last, and outside the cycle, for the same reason the commission read is:
+     * a permission question must never be able to hide a successful import.
+     */
+    try {
+      const credentialRef = await cjCredentialRef(db);
+      const secret = credentialRef === null ? undefined : env[credentialRef];
+      const merchants = await db
+        .prepare(
+          `SELECT id, advertiser_id
+             FROM catalog_merchant
+            WHERE relationship = 'approved' AND network = 'cj' AND advertiser_id IS NOT NULL
+            ORDER BY id`,
+        )
+        .all<{ id: string; advertiser_id: string }>();
+
+      for (const merchant of merchants.results) {
+        const verdict = await verifyAdvertiserRelationship({
+          token: typeof secret === 'string' ? cleanSecret(secret) : '',
+          requestorCid: PUBLISHER_CID,
+          advertiserId: merchant.advertiser_id,
+          now: () => new Date(event.scheduledTime),
+        });
+
+        if (verdict.ok) {
+          await db
+            .prepare('UPDATE catalog_merchant SET verified_at = ? WHERE id = ?')
+            .bind(verdict.checkedAt, merchant.id)
+            .run();
+        }
+
+        log({
+          at,
+          cron: event.cron,
+          outcome: 'relationship',
+          merchant: merchant.id,
+          state: verdict.ok ? 'approved' : 'not-confirmed',
+          credential: credentialRef ?? '(no enabled CJ feed source declares one)',
+          // On a no this is the reason; on a yes it is CJ's own wording.
+          detail: verdict.ok ? verdict.evidence : verdict.reason,
+          // Said plainly, because a reader will otherwise assume a no acted.
+          action: verdict.ok ? 'verified_at refreshed' : 'row unchanged — needs a human',
+        });
+      }
+    } catch (error) {
+      log({
+        at,
+        cron: event.cron,
+        outcome: 'relationship',
+        state: 'unknown',
+        detail: `the relationship check itself failed: ${(error as Error).message}`,
+        action: 'row unchanged',
       });
     }
   },
