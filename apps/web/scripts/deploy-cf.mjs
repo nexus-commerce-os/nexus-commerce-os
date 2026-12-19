@@ -25,6 +25,9 @@
  * deliberate act.
  */
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   acquireLockSql,
@@ -61,7 +64,38 @@ const capture = (file, args) => {
 };
 
 const git = (...args) => capture('git', args).out.trim();
-const wrangler = (...args) => capture('npx', ['wrangler', ...args]);
+
+/*
+ * WRANGLER IS RUN BY ITS OWN ENTRY, NOT BY `npx`.
+ *
+ * It was `npx wrangler …`, and on the machine this is actually run from the
+ * first real deploy died at the last step with `spawnSync npx ENOENT`:
+ * `execFileSync` does not go through a shell, and on Windows the executable is
+ * `npx.cmd`. The gate failed closed, which is the right end — nothing was
+ * deployed and no lock was taken — but it failed for a reason that has nothing
+ * to do with whether the deploy was safe.
+ *
+ * Resolving the entry also removes a second hazard: `npx` will happily FETCH a
+ * package that is missing. A deploy must use the wrangler this repository
+ * pinned, never whatever the registry offers at the moment it runs.
+ */
+const WRANGLER = (() => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    join(here, '..', 'node_modules', 'wrangler', 'bin', 'wrangler.js'),
+    join(here, '..', '..', '..', 'node_modules', 'wrangler', 'bin', 'wrangler.js'),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return resolve(candidate);
+  }
+  throw new Error(
+    'deploy-cf: cannot find wrangler. Looked in:\n  ' +
+      candidates.map((c) => resolve(c)).join('\n  ') +
+      '\nRun the install first; this does not fetch it.',
+  );
+})();
+
+const wrangler = (...args) => capture(process.execPath, [WRANGLER, ...args]);
 
 /** One statement against production D1, or a throw — which fails the deploy closed. */
 function d1(sql) {
