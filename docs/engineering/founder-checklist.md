@@ -87,7 +87,8 @@ Cloudflare setting you control and not something I would switch off on my own.
    anything. There is currently *no* number — and note that this is different
    from a number that is zero. Reporting that returns nothing because nobody
    asked it is not evidence of no sales, and the code is written to keep those
-   two cases apart rather than show "0" for both.
+   two cases apart rather than show "0" for both. **See the box below before
+   acting: this may already be unblocked.**
 2. **Merchant expansion.** The gates for a new merchant are settled and
    measured (`merchant-shortlist.md`); what cannot be done without this is
    *reading the candidate feeds*. Thirty brand names could be written out in a
@@ -105,16 +106,43 @@ behind a sign-in with your own second factor.
 **read** scope. Publisher CID **8038031** is already in the config and does
 not need changing.
 
-**How to send it — not in chat.** A token in a chat message is a token in a
-transcript. Run this and it goes straight into Cloudflare's secret store,
-where even I cannot read it back:
+### READ THIS BEFORE YOU CREATE ANYTHING — 19 December 2026
+
+**You may already have done this item.** `wrangler secret list` shows one
+secret on the runner: **`CJ_PERSONAL_ACCESS_TOKEN`**. That is the credential
+the Soundcore feed authenticates with every day, so it is real and it works.
+
+This checklist used to ask you to create a *second* secret called
+`CJ_API_TOKEN`, and the commission code read that name. **No secret of that
+name has ever existed**, so the commission read was sending an empty token and
+reporting "not known" on every cycle — honest about not knowing, wrong about
+why, and indistinguishable from a credential nobody had issued. That was a bug
+in our code, not an omission of yours, and it is fixed: the commission read now
+uses the same credential the feed does, and says which one it used.
+
+**So do nothing here yet.** The next scheduled cycle (02:17 or 14:17 UTC) asks
+CJ with the token you already provided. One of two things comes back:
+
+- **It answers.** Commission reporting is live and this item is closed. You
+  created nothing extra and nothing was waiting on you.
+- **It refuses for scope.** Then, and only then, the token needs reporting
+  permission — and the fix is usually to widen the existing token rather than
+  issue a new one, at `members.cj.com` → **Account → Developer Key /
+  Personal Access Token**.
+
+I will tell you which, with the exact response, after that cycle runs.
+
+**If it does turn out to need a new token — not in chat.** A token in a chat
+message is a token in a transcript. Run this and it goes straight into
+Cloudflare's secret store, where even I cannot read it back:
 
 ```sh
-cd tools/catalog-runner && npx wrangler secret put CJ_API_TOKEN
+cd tools/catalog-runner && npx wrangler secret put CJ_PERSONAL_ACCESS_TOKEN
 ```
 
-It will prompt; paste the token and press Enter. Then tell me it is done — I
-verify by making a call and reporting what came back.
+It will prompt; paste the token and press Enter. Note the name: the same one,
+overwritten. The code reads whatever name the feed row declares, so there is no
+second name to keep in step any more.
 
 **Cost:** free with the publisher account.
 
