@@ -19,6 +19,7 @@ import {
   boundEnvironment,
   cleanSecret,
   describeCommissionReport,
+  recordCommissionReportSql,
   fetchCommissionReport,
   isConfirmedLoss,
   runSyncCycle,
@@ -256,6 +257,34 @@ export default {
         credential: credentialRef ?? '(no enabled CJ feed source declares one)',
         detail: describeCommissionReport(commissions),
       });
+
+      /*
+       * AND INTO THE DATABASE, because the log above is not readable later.
+       * Workers Logs retention is on, but this account's credential has no
+       * observability scope — the API answers
+       * `no_access_to_workers_observability` — so until now the one fact the
+       * business rests on vanished from anywhere queryable within minutes.
+       *
+       * Written after the log, not instead of it, and its own failure is
+       * logged rather than thrown: a reporting write must not be able to
+       * hide a successful import, which is why the whole block is out here
+       * past the cycle in the first place.
+       */
+      try {
+        const persisted = recordCommissionReportSql(commissions, at, credentialRef);
+        await db
+          .prepare(persisted.sql)
+          .bind(...persisted.values)
+          .run();
+      } catch (error) {
+        log({
+          at,
+          cron: event.cron,
+          outcome: 'commissions',
+          state: 'unknown',
+          detail: `the commission report could not be stored: ${(error as Error).message}`,
+        });
+      }
     } catch (error) {
       /*
        * A watchdog-visible line rather than a throw. The cycle has already

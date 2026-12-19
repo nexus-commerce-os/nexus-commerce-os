@@ -1,3 +1,4 @@
+export { recordCommissionReportSql } from './retrieval/cj-commission.js';
 /*
  * THE WORKER-SAFE SURFACE of this package.
  *

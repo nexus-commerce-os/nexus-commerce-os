@@ -771,3 +771,119 @@ test('a different merchant relisting is not a duplicate at all', () => {
     'two merchants are two offers, whatever their states — that is the comparison',
   );
 });
+
+/*
+ * TWO ACTIVE OFFERS FROM ONE MERCHANT FOR ONE GTIN.
+ *
+ * Observed in production on 19 December 2026. The Soundcore feed delivered
+ * GTIN 194644276423 twice: once as the real listing, and once titled
+ * "Special Offer" at a higher price. Both rows were active. Earlier tests
+ * cover a duplicate (identical rows) and a RETIRED incumbent losing to an
+ * active candidate; neither covers two LIVE rows that disagree about the
+ * title and the price.
+ *
+ * The published page was correct that day. These tests exist to say exactly
+ * why, and exactly how narrow that correctness is.
+ */
+test('two ACTIVE same-merchant offers for one GTIN yield one product with one offer', () => {
+  const g = gtin12('01234567890');
+  const result = matchOffers([
+    offer({
+      id: 'real',
+      merchantOfferId: 'D1301Z21-1',
+      gtin: g,
+      title: 'soundcore Sleep A30',
+      state: 'active',
+    }),
+    offer({
+      id: 'junk',
+      merchantOfferId: 'D1301Z21',
+      gtin: g,
+      title: 'Special Offer',
+      state: 'active',
+    }),
+  ]);
+
+  assert.equal(result.products.length, 1, 'one GTIN is one product');
+  assert.equal(
+    result.products[0].offerIds.length,
+    1,
+    'ONE merchant must never appear twice on a product page — that would be a ' +
+      'comparison of a merchant against itself',
+  );
+  const rejected = result.unmatched.find((u) => u.reason === 'duplicate_within_merchant');
+  assert.ok(rejected, 'the loser is recorded with a reason, not dropped silently');
+});
+
+test('WHICH of two active same-merchant offers survives depends on READ ORDER', () => {
+  const g = gtin12('01234567890');
+  const build = (first, second) =>
+    matchOffers([
+      offer({ id: first, merchantOfferId: first, gtin: g, state: 'active' }),
+      offer({ id: second, merchantOfferId: second, gtin: g, state: 'active' }),
+    ]);
+
+  assert.deepEqual(build('real', 'junk').products[0].offerIds, ['real']);
+  assert.deepEqual(build('junk', 'real').products[0].offerIds, ['junk']);
+
+  /*
+   * THIS TEST ASSERTS A HAZARD, NOT A GUARANTEE.
+   *
+   * First-seen wins, and nothing about the offers decides it. In production
+   * the real listing happened to be read first, so the page showed the right
+   * title at the lower price. Reverse the order and the same code publishes
+   * "Special Offer" at the higher one, with no test failing and no alert
+   * raised.
+   *
+   * PASS 1 of the matcher goes out of its way to make ambiguous brand+MPN
+   * keys order-independent, "so the same two feeds in a different sequence
+   * would produce different catalogues" is already stated there as a thing to
+   * avoid. This path does not get the same treatment.
+   *
+   * It is pinned rather than fixed because choosing a winner — cheapest, or
+   * the title that looks more like a product name — changes what the site
+   * publishes, and that is the founder's call, not a test's.
+   */
+});
+
+test('a BUNDLE with its own GTIN is a separate product, never merged into the single', () => {
+  const single = gtin12('01234567890');
+  const bundle = gtin12('01234567891');
+  const result = matchOffers([
+    offer({ id: 'single', merchantOfferId: 'NW-1', gtin: single, title: 'Travel Mug' }),
+    offer({
+      id: 'bundle',
+      merchantOfferId: 'NW-1-PACK2',
+      gtin: bundle,
+      mpn: 'NWTM-1-PACK2',
+      title: 'Travel Mug — 2 pack',
+    }),
+  ]);
+
+  assert.equal(
+    result.products.length,
+    2,
+    'a 2-pack is not the same thing as one mug, and pricing them as one product ' +
+      'would misstate what a buyer gets',
+  );
+  assert.equal(result.unmatched.length, 0, 'neither is quarantined — both are legitimate');
+});
+
+test('same-merchant dedupe must NOT suppress a SECOND MERCHANT on the same GTIN', () => {
+  const g = gtin12('01234567890');
+  const result = matchOffers([
+    offer({ id: 'nw-1', merchantId: 'northwind', merchantOfferId: 'NW-1', gtin: g }),
+    offer({ id: 'nw-2', merchantId: 'northwind', merchantOfferId: 'NW-DUP', gtin: g }),
+    offer({ id: 'ct-1', merchantId: 'contoso', merchantOfferId: 'CT-1', gtin: g }),
+  ]);
+
+  assert.equal(result.products.length, 1);
+  assert.equal(
+    result.products[0].offerIds.length,
+    2,
+    'THE BUSINESS MODEL: one offer per merchant, but every merchant kept. If the ' +
+      'dedupe ever took the second merchant too, the site would silently stop ' +
+      'being a comparison site while still calling itself one',
+  );
+  assert.deepEqual([...result.products[0].offerIds].sort(), ['ct-1', 'nw-1']);
+});

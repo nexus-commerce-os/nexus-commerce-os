@@ -1,3 +1,4 @@
+export { recordCommissionReportSql } from './retrieval/cj-commission.js';
 // services/catalog — Catalog & Offer (TypeScript)
 //
 // P0.3 increment 1: the canonical offer schema, the authorized-feed adapter,
