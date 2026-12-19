@@ -331,3 +331,64 @@ both: **a gate that checks a commit's properties is not a gate that checks it is
 measuring it. The cheap corrective is the same in both directions: before stating or changing what
 production serves, make a request to it, and fetch the branch. Twenty-three minutes of a weaker
 header is a small cost for a lesson this specific, but it was paid in public.
+
+## INC-0005 — The disclosure page denied the affiliate partnership every product page declared
+
+**1. When.** The relationship was approved on 27 November 2026 and tracking links went live on
+10 December. `/disclosure` went on denying both until 19 December 2026, 01:10 UTC — nine days with
+the contradiction fully live, and twenty-two in which the page understated the relationship.
+
+**2. Impact.** Customer-facing and compliance-facing at once. Every one of 213 product pages said
+"may earn Honest Total a commission" before the click, which is the obligation met. The page whose
+entire job is to declare that relationship said the opposite:
+
+> As of November 2026, HonestTotal has **no active affiliate partnership** and **no live data
+> source**. No link on this site currently earns us anything.
+
+A shopper comparing the two had no way to tell which was true. A reviewer reading only the
+disclosure page would have been told, by us, that we earn nothing from links that do.
+
+**3. What broke.** Nothing broke. Every line of it was true when written, and no code changed to
+make it false — the world changed around it. That is the failure mode: static copy stating a fact
+about a live system, with nothing tying the two together.
+
+**4. Why it was not caught.** Because it understated. Every guard this project has — the catalogue
+verifier, the source scans, the fabrication rules, the review habit of asking "can we prove this?" —
+points at claims that are too strong. A claim that is too weak passes all of them, and reads as
+modesty. Three successive sessions read the live site and none of us saw it: we were checking the
+numbers we had just changed, and a stale sentence about commercial status is not a number.
+
+**5. How it was found.** By reading `/how-we-rank` after the 19 December deploy, to confirm the new
+sort names rendered, and noticing a "Pre-launch" banner above them. That banner led to a search for
+the same claim elsewhere, which found it in six more places — and the disclosure page among them.
+The deploy verification found a defect the deploy did not cause.
+
+**6. The fix.** §01 now names the network, the advertiser and the date, as that section had promised
+it would. Six other pages corrected in the same change: the homepage, `/about`, `/commission-blind`,
+`/verified-savings`, `/how-we-rank` and the social description.
+
+**7. The part that is not a copy fix.** `/verified-savings` said nobody has bought anything through
+this site. We do not know that — commission reporting is not connected. The figure it explains is
+still `$0.00` and still true, because a saving counts only once **confirmed** and confirmation needs
+reporting that does not run. So the counter stays, and now says what it is: a statement about our
+own confirmation step, not a claim about shoppers. **Unavailable and zero are different facts**, and
+that distinction cuts in the flattering direction here as well as the unflattering one.
+
+**8. What catches it now.** Honestly, nothing automatic, and it would be easy to pretend otherwise.
+The file-level rule in `disclosure/page.tsx` now separates "relationships we have" from "obligations
+we accept" and says the next partnership goes in §01 **before** its products reach the catalogue.
+The reusable question, which no test can ask: **when the commercial status of this business changes,
+which sentences on the site were true only yesterday?** It belongs in the merchant-onboarding
+checklist, not in CI.
+
+**9. What a test could catch.** One narrow thing, and it is worth building when the second merchant
+lands: if `catalog_merchant` holds a row with `relationship = 'approved'`, the disclosure page must
+not contain the words "no active affiliate partnership". That is a fact in the database compared
+against a string in a page — crude, but it is exactly the comparison nobody made for nine days.
+
+**10. Process note.** Two incidents this week came from the same root and are worth reading
+together. INC-0005 on the other lineage: a fix merged onto a branch that does not run it. This one:
+copy that nothing re-reads once it is written. In both, every gate was green and every test passed,
+because nothing in either case was a defect in code — it was code and the world disagreeing, with no
+mechanism that compares them. **The things that stay wrong longest are the things nothing is
+responsible for checking.**

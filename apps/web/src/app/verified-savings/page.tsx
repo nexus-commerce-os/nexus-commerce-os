@@ -97,7 +97,7 @@ const FAQ = [
   },
   {
     q: 'How long does Pending last?',
-    a: 'As long as the merchant’s return and reversal window, which varies by merchant and is not ours to set. We would rather a saving take weeks to count and be true than count immediately and be withdrawn later. No merchant is connected yet, so we cannot publish real windows — when one is, its window will be stated rather than described in general terms.',
+    a: 'As long as the merchant’s return and reversal window, which varies by merchant and is not ours to set. We would rather a saving take weeks to count and be true than count immediately and be withdrawn later. We have not yet published our one connected merchant’s window, because we have not verified it from the merchant’s own terms — a window quoted from memory would be the kind of invented detail this page exists to refuse.',
   },
   {
     q: 'What happens to a saving that gets reversed?',
@@ -113,11 +113,11 @@ const FAQ = [
   },
   {
     q: 'How much has been saved so far?',
-    a: 'Nothing. Zero dollars, and not because savings are stuck in Pending — because the product is not open, no merchant is connected, and nobody has bought anything through us. The counter is at zero because zero is the true figure today.',
+    a: 'We cannot tell you, and that is a different answer from nothing. A merchant is connected and its links can earn us a commission, but conversion reporting is not connected — so we do not know whether any purchase has been made, let alone any saving confirmed. The honest figure today is UNAVAILABLE. A site that printed $0 here would be claiming knowledge it does not have, which is the same fault as printing a number that flatters it.',
   },
   {
     q: 'Is any of this running right now?',
-    a: 'No. The four states are a published rule that the system is being built to follow, not a description of software in production. There is no connected merchant feed, no conversion reporting, and no total to keep. This page exists now so it cannot be quietly written to fit whatever ships later.',
+    a: 'Partly, and here is the line. A merchant feed IS connected and runs daily; prices and price history are real. What is not running is the part this page is about: there is no conversion reporting, so nothing moves through Estimated, Pending, Confirmed or Reversed, and there is no total to keep. This page was published before any of it so it cannot be quietly rewritten to fit whatever ships later.',
   },
 ];
 
@@ -213,9 +213,10 @@ export default function VerifiedSavingsPage() {
               has to survive first.
             </p>
             <p className="prelaunch" style={{ maxWidth: '58ch' }}>
-              <b>Pre-launch.</b> No merchant is connected and no purchase has ever been made through
-              this site. The states below are the rule we are bound to, published before there is
-              anything to count — §06 gives the running total, which is zero.
+              <b>One merchant, no reporting.</b> A merchant is connected and its products are real,
+              but conversion reporting is not — so we cannot yet tell you whether anything has been
+              bought through this site. The states below are the rule we are bound to, and §06 says
+              plainly why the total is unavailable rather than zero.
             </p>
           </div>
         </section>
@@ -437,11 +438,25 @@ export default function VerifiedSavingsPage() {
             <div className="card vms">
               <span className="vms-num">$0.00</span>
               <span className="vms-label">Confirmed savings to date</span>
+              {/*
+                THE FIGURE IS STILL $0.00 AND THAT IS STILL TRUE. A saving
+                counts only once CONFIRMED, confirmation requires conversion
+                reporting, and no reporting is connected — so nothing can have
+                passed through the state this counter counts.
+
+                What was false was the reason printed under it: "no merchant is
+                connected, and nobody has bought anything through this site".
+                The first half stopped being true on 27 November 2026. The
+                second half we do not know and must not assert.
+              */}
               <p className="vms-body">
-                Not zero because savings are waiting in Pending — zero because there are none of any
-                kind. The product is not open, no merchant is connected, and nobody has bought
-                anything through this site. When that changes, this figure changes, and it will be
-                dated so you can see how recently it was true.
+                Not zero because savings are waiting in Pending — zero because none has been
+                confirmed, and none can be yet: confirmation needs conversion reporting, and no
+                reporting is connected. Note what this figure does <b>not</b> claim. It does not say
+                nobody has bought anything through this site; we have no way to know that, and a
+                zero here is a statement about our own confirmation step, not about shoppers. When
+                reporting is connected this figure will be dated so you can see how recently it was
+                true.
               </p>
             </div>
             <p className="note">

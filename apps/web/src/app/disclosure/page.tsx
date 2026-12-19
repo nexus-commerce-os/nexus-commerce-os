@@ -6,11 +6,18 @@ import { SiteFooter } from '@/components/SiteFooter';
  * /disclosure — affiliate disclosure, data-sourcing policy, and privacy in
  * plain language.
  *
- * TRUTH RULE FOR THIS FILE: this page describes obligations we accept, not
- * relationships we have. As of writing there is no active affiliate
- * partnership and no live data source, and the page says so. It must be
- * updated when the first partnership goes live — the "Current status" section
- * exists precisely so that update has an obvious home.
+ * TRUTH RULE FOR THIS FILE: "Current status" states the relationships we
+ * actually have, and every other section states obligations we accept. The two
+ * must never be confused, in either direction.
+ *
+ * It failed in the understating direction once, which is the failure nobody
+ * looks for: the page went on saying "no active affiliate partnership and no
+ * live data source" for nine days after tracking links went live, while every
+ * product page disclosed a commission. One active partnership (Soundcore, via
+ * CJ Affiliate, approved 27 Nov 2026) is now named here with its date.
+ *
+ * WHEN THE NEXT PARTNERSHIP GOES LIVE, THIS SECTION IS THE FIRST THING TO
+ * UPDATE — before the merchant's products reach the catalogue, not after.
  */
 
 const BASE = 'https://honesttotal.com';
@@ -133,14 +140,31 @@ export default function DisclosurePage() {
               <h2>What is true today.</h2>
             </div>
             <div className="card rule-card">
+              {/*
+                THIS SAID "NO ACTIVE AFFILIATE PARTNERSHIP AND NO LIVE DATA
+                SOURCE. NO LINK ON THIS SITE CURRENTLY EARNS US ANYTHING."
+
+                It was true when written and false from 10 December 2026, when
+                tracking links went live. Meanwhile every product page carried
+                "may earn Honest Total a commission" — so the site disclosed a
+                commission on one page and denied the partnership existed on the
+                page whose entire job is to declare it. Of all the stale
+                pre-launch text, this was the one that mattered.
+
+                The section below promised to name the network and the date. It
+                now does.
+              */}
               <p className="rule-quote">
-                As of November 2026, HonestTotal has <b>no active affiliate partnership</b> and{' '}
-                <b>no live data source</b>. No link on this site currently earns us anything.
+                HonestTotal has <b>one active affiliate partnership</b>: Soundcore, through{' '}
+                <b>CJ Affiliate</b>, approved 27 November 2026. Product links have carried CJ
+                tracking since 10 December 2026, so a purchase made through one <b>can</b> earn us a
+                commission.
               </p>
               <p className="muted">
-                Everything below describes the obligations we accept for when that changes. When a
-                partnership goes live, this section will name the network and the date — it is kept
-                deliberately easy to update so there is never an excuse for it to be stale.
+                One merchant is not a comparison, and we do not present it as one. What we cannot
+                tell you yet is whether anything has been earned: commission reporting is not
+                connected, so that figure is <b>unavailable</b> rather than zero. The two are not
+                the same, and we will not publish one as the other.
               </p>
             </div>
           </div>

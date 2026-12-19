@@ -63,10 +63,16 @@ const PRINCIPLES = [
 ];
 
 const STATUS = [
-  { k: 'Stage', v: 'Pre-launch. The site is live; the comparison product is not.' },
+  {
+    k: 'Stage',
+    v: 'One merchant live. The catalogue is real; comparison needs a second merchant.',
+  },
   { k: 'Funding', v: 'Self-funded and independent. No investors, no advertisers.' },
   { k: 'Team', v: 'Founder-built — one person, building deliberately and in the open.' },
-  { k: 'Partnerships', v: 'None active. When one exists, the disclosure page will name it.' },
+  {
+    k: 'Partnerships',
+    v: 'One: Soundcore, via CJ Affiliate, approved 27 Nov 2026. Named on the disclosure page.',
+  },
   { k: 'First market', v: 'United States, one category at a time, starting with headphones.' },
 ];
 
