@@ -1,0 +1,21 @@
+-- Where the alert destination's SECRET NAME lives.
+--
+-- Not the URL. The column holds the NAME of a Worker secret, the same
+-- indirection `catalog_feed_source.credential_ref` already uses for feed
+-- credentials, and for the same two reasons:
+--
+--   1. A Worker that names a secret in its own source can drift from wherever
+--      that secret is actually set, and `worker-entry-exports.test.mjs`
+--      forbids it outright. This migration is how the watchdog obeys that
+--      guard rather than being added to its allow-list.
+--   2. Pointing alerts somewhere else becomes one UPDATE instead of a
+--      redeploy.
+--
+-- NULL means no destination, which is the state today and is not an error:
+-- the watchdog keeps detecting and recording, and reports
+-- `delivery: no-destination` so that "nothing was sent" is stated rather than
+-- assumed.
+--
+-- ADD COLUMN, not a table rebuild: there is no CHECK constraint to change
+-- here, unlike migrations 0013 and 0014.
+ALTER TABLE catalog_automation_config ADD COLUMN alert_webhook_ref TEXT;
