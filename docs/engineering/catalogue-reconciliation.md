@@ -59,11 +59,48 @@ they have is `inactive`: the merchant stopped listing them. The publisher
 records `no_active_offer` and withholds them, which is correct — a product page
 with nothing to buy is not a product page.
 
-**4 offers are each linked to two products.** `catalog_product_offer` holds 246
-links to 243 offers, and 246 distinct products. So four product identities are
-duplicates of another four, sharing one offer. They never publish (the
-candidate builder yields one product per offer), so nothing customer-facing is
-wrong today — but the matcher created two identities for one thing, and that is
-worth understanding before the catalogue is twenty times larger. Not fixed
-here, because deleting a product record is not reversible and a merge may be
-legitimate history.
+**4 offers are each linked to two products — and it IS customer-facing.**
+
+This entry first said the duplicates never publish and that nothing
+customer-facing was wrong. That was wrong, and the way it was wrong is worth
+keeping: the two identities do not publish *together*, so a query asking
+"are both live in the current generation?" answers no and looks reassuring.
+They publish **alternately**.
+
+Measured on production, 19 December 2026, for offer `cj-soundcore:A17631A1`
+(one Anker SOLIX C1000 power station):
+
+| product identity | published in generations |
+| --- | --- |
+| `gtin:00194644318154` | 32–33, then 35 to live (37) |
+| `gtin:00194644251307` | 34 only |
+
+And on the live site, the same morning:
+
+```
+/products/anker-solix-…-194644251307  → 404
+/products/anker-solix-…-194644318154  → 200, and in sitemap-products-1.xml
+```
+
+So honesttotal.com published a product URL, served it for one generation, and
+now returns 404 for it while the same physical product is for sale at a
+different URL. Anything that crawled it on 15 December has a dead link.
+
+**The cause is that product identity is keyed on GTIN while an offer is keyed
+on the merchant's SKU.** This merchant changes the GTIN of a SKU between feed
+exports. One row comes in, the matcher sees a GTIN it has no product for, and
+mints a second identity for a thing already in the catalogue; the previous
+identity loses its only offer and is withdrawn. Nothing is duplicated *within*
+a run, which is why the import reports no `duplicate-offer-id` rejections and
+`rows_quarantined` stays at 1.
+
+Not fixed here. The fix is not a delete — it is deciding what identifies a
+product when a merchant contradicts itself, and 404 is the wrong answer for a
+product that still exists under another URL. Both parts need their own change:
+
+1. identity that survives a GTIN change (SKU-anchored, GTIN as an attribute);
+2. a withdrawn URL that redirects to the live identity for the same offer
+   rather than 404ing, which is the half that stops the SEO damage.
+
+Four offers today. The same merchant behaviour at twenty merchants is a churn
+of dead product URLs, so this is sized for now rather than later.
