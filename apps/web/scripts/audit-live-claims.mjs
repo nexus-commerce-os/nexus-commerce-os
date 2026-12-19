@@ -214,13 +214,20 @@ async function productionState() {
 
 /* ------------------------------------------------------------------ the run */
 
+/*
+ * XML permits whitespace before the > of a tag (`ETag ::= '</' Name S? '>'`),
+ * so `</loc >` is valid and a generator may emit it. A sitemap entry this
+ * misses is a page the audit never fetches — and a page never fetched is a
+ * page whose claims are never read, which is the silence this whole tool
+ * exists to end. Same defect class as the CodeQL finding, different format.
+ */
 async function sitemapUrls() {
   const index = await get('/sitemap.xml');
-  const children = [...index.body.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+  const children = [...index.body.matchAll(/<loc\s*>([^<]+)<\/loc\s*>/g)].map((m) => m[1]);
   const pages = new Set();
   for (const child of children) {
     const sub = await get(child);
-    for (const m of sub.body.matchAll(/<loc>([^<]+)<\/loc>/g)) {
+    for (const m of sub.body.matchAll(/<loc\s*>([^<]+)<\/loc\s*>/g)) {
       pages.add(m[1].replace(ORIGIN, '') || '/');
     }
   }
