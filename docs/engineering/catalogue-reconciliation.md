@@ -104,3 +104,63 @@ product that still exists under another URL. Both parts need their own change:
 
 Four offers today. The same merchant behaviour at twenty merchants is a churn
 of dead product URLs, so this is sized for now rather than later.
+
+## 19 December 2026 — the two ends made to meet
+
+The point of this page is to be checked, so here is the check, done against
+production and not rounded off.
+
+| Step | Count | Where it comes from |
+| --- | ---: | --- |
+| Rows in the newest feed | 216 | `catalog_import_run.rows_total`, 18 Dec 14:17 UTC |
+| less quarantined | −1 | `D1301Z21`, one broken image URL |
+| **Active offers** | **215** | `catalog_merchant_offer` where `state='active'` |
+| less active offers no product publishes | −2 | the SKU rename below |
+| **Live products in generation 37** | **213** | `catalog_published_product`, and `/api/catalog/summary` agrees |
+
+Also measured, so the shape of the whole thing is on one page: 34 inactive
+offers, 250 product identities (so 34 carry no active offer and correctly do
+not publish), 23 quarantined rows, 249 offers in all, 629 price observations.
+
+### The 218 that was never 218 products
+
+Earlier notes, including one of mine, described the catalogue as "218
+products". It never was. 218 was the **feed row count** on 11 December
+(`rows_total=218`), which is a different thing from a published product in
+three separate ways — quarantine, matching, and eligibility each sit between
+them. The number was repeated often enough to feel measured. It was not.
+
+That is why the table above names the column each figure comes from. A count
+with no source is a rumour, including when it is roughly right.
+
+### The two offers that could not publish
+
+Both are in stock with valid prices, and both product URLs returned 404:
+`194644209476` and `194644225841`, Anker power banks.
+
+The merchant relisted `A1695H11` as `A1119H11` and kept the GTIN. Product
+identity is keyed on the GTIN so it did not move; offer identity is keyed on
+the SKU so a second offer appeared and the old one went `inactive` — still in
+the table, still carrying the same identity, and still **first**. The
+one-offer-per-merchant rule kept the first, which was the retired one, so the
+product was left with no active offer and the eligibility rule withheld it.
+
+Fixed on `main` (the lineage the runner bundles) and mirrored here: an active
+offer displaces a retired one. INC-0007 has the full account.
+
+### Both failures are the same weakness
+
+This page already records the opposite case — a GTIN that mutates under a
+stable SKU, producing two identities that publish alternately, one of whose
+URLs still 404s. Put together:
+
+| What the merchant changed | What breaks | Status |
+| --- | --- | --- |
+| the SKU, GTIN stable | the live offer loses the dedupe, product withdrawn | fixed 19 Dec |
+| the GTIN, SKU stable | two identities, alternating URLs, one 404s | **open** |
+
+Identity is derived from fields a merchant is free to change, and neither
+field can be trusted alone. The durable fix is an identity that survives
+either one changing, plus a withdrawn URL that redirects to the live identity
+instead of 404ing. Neither is done. Both should be done before a second
+merchant multiplies the surface, not after.
