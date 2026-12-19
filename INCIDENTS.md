@@ -449,3 +449,59 @@ reconciling the ends of the pipeline against each other.** The counts at each st
 a GTIN that mutates under a stable SKU — is INC-0004 on the other lineage and is still open: it
 produces duplicate identities that publish alternately, and one of those URLs still 404s. Both are
 the same underlying weakness: identity derived from fields a merchant is free to change.
+
+## INC-0008 — The deployment ledger recorded two live Workers as failed
+
+**1. What happened.** On 19 December between 03:25 and 03:30 UTC, `catalog-runner` and
+`catalog-watchdog` were both deployed from `e8c2157`. Both uploaded, activated, took 100% of
+traffic and carried the correct commit tag. The deploy script printed `DEPLOY DID NOT ACTIVATE`
+for each and wrote `outcome=failed` to `catalog_deployment` (rows 16 and 18).
+
+**2. Impact.** No production impact on the site, the catalogue or the schedules. The damage was to
+the record: the one table that answers *"which commit is live?"* said two running Workers had
+failed to deploy. Nobody acted on it, because the same person who read it had just watched it
+happen. Anyone else would have rolled back two healthy Workers or stopped trusting the ledger.
+
+**3. Detection.** By disbelieving the script and asking Cloudflare directly —
+`wrangler versions list` showed both versions tagged `e8c215745b81…`, and `wrangler deployments
+list` showed each at 100%. No alarm fired, because the failure was *in* the thing that reports.
+
+**4. Root cause.** `versionTag()` returned `null` for two different situations: Cloudflare
+answering that a version carries no tag, and Cloudflare not answering at all. The caller did
+`liveTag === sha`, so an unanswered question and a missing tag produced the same verdict. The
+network between this machine and Cloudflare was dropping roughly half of all requests at the time,
+so the read timed out — on both deploys.
+
+**5. Why the gates did not catch it.** They did their job perfectly. Pre-flight, both scheduled-
+handler gates, schema-drift and the pre-activation re-check all passed and are recorded. The
+failure was *after* activation, in the verification of what had just happened. A gate that refuses
+to proceed cannot help with a question asked once the work is already done.
+
+**6. The fix.** `versionTag` now returns one of three answers — `read`, `absent` (Cloudflare
+answered: no tag, a genuine failure) and `unreadable` (we could not ask) — and retries three times,
+because a timeout is the common case and one more question usually settles it. `unreadable` records
+`outcome=unknown` and prints the command to check by hand. It is deliberately neither `activated`
+(nothing may read it as proof the commit is live) nor `failed` (we never learned anything went
+wrong).
+
+**7. Migration 0014.** `catalog_deployment.outcome` permitted only `started`/`activated`/`failed`,
+so writing `unknown` would have failed the insert — and that insert runs *after* a Worker is live,
+so the deploy would have succeeded while the record of it threw. Applied to production before the
+script that writes the word, as 0013 was the same night. 18 rows preserved.
+
+**8. The wrong rows were not rewritten.** Rows 16 and 18 stay exactly as written, as evidence.
+Correction rows 19 and 20 state the verified outcome and name the row each corrects. A provenance
+ledger that can be edited to match the story is not a provenance ledger.
+
+**9. The pattern, stated plainly.** Hours earlier, #201 drew exactly this distinction for merchant
+permissions: a revoked relationship and an unreachable API must never be the same verdict, because
+one should withdraw products and the other must not. The same conflation was sitting one layer
+down, in the tool that polices every deployment — written before the rule existed and never
+revisited. Finding a principle and applying it in one place is not the same as applying it.
+
+**10. Honest limits.** Three retries over fifteen seconds will not survive a long outage; a
+genuinely unreachable Cloudflare still yields `unknown`, which is correct but still needs a human.
+Nothing yet reconciles the ledger against Cloudflare *afterwards* — if a deploy records `unknown`
+and the version really did go live, the row stays `unknown` until someone appends a correction by
+hand, exactly as rows 19 and 20 were. That reconciliation is the obvious next piece and is not
+built.
