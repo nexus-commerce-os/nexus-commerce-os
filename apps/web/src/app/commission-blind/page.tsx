@@ -5,14 +5,24 @@ import { SiteFooter } from '@/components/SiteFooter';
 /*
  * /commission-blind — why money cannot reach the ranking.
  *
- * TRUTH RULE FOR THIS FILE: ADR-0021 D5 is a ratified policy, and the
- * enforcement it describes (a CI neutrality test that fails the build when
- * varying a merchant's commission changes the order) is SPECIFIED, NOT
- * RUNNING. There is no ranker: services/affiliate is a scaffold that declares
- * intent and implements nothing. §05 says so in those words. Nothing on this
- * page may describe the wall as currently enforced by executing code, and the
- * sponsored-placement rules describe a product surface that does not exist
- * yet — stated as the terms it would have to launch under.
+ * TRUTH RULE FOR THIS FILE: ADR-0021 D5 is a ratified policy, and as of
+ * 19 December 2026 part of its enforcement DOES run. Be precise about which
+ * part, because this file was wrong in both directions within nine days.
+ *
+ *   RUNS   a ranker. The public API exposes seven orderings and every one of
+ *          them is computed in production.
+ *   RUNS   a STRUCTURAL neutrality test in CI: it reads the ORDER BY of every
+ *          sort key the API can produce and fails if any references
+ *          commission, payout, EPC, network rate, revenue or earnings.
+ *   DOES   the BEHAVIOURAL test this page used to describe — vary a
+ *   NOT    merchant's commission across otherwise identical offers and assert
+ *   RUN    the order is unchanged. It cannot: offers carry no commission
+ *          field to vary, and with one merchant there is no second position
+ *          to move anything into.
+ *
+ * So nothing here may say the wall is unenforced, and nothing may say the
+ * behavioural test runs. Sponsored placement still has no product surface
+ * sold against it; that part was and remains true.
  */
 
 const BASE = 'https://honesttotal.com';
@@ -102,11 +112,11 @@ const FAQ = [
   },
   {
     q: 'Is sponsored placement running now?',
-    a: 'No. There are no sponsored slots, no advertisers and no ad revenue, because there is no product surface to place anything on. The rules above are the terms any such placement would have to launch under, written now so they cannot be relaxed later to fit a deal.',
+    a: 'No. There are no sponsored slots, no advertisers and no ad revenue — none has ever been sold, and nothing on the ranked list is for sale. The rules above are the terms any such placement would have to launch under, written now so they cannot be relaxed later to fit a deal.',
   },
   {
     q: 'Is the neutrality test running today?',
-    a: 'No, and this is the most important thing on the page. The test is specified — it varies a merchant’s commission across an otherwise identical set of offers and fails the build if the order changes. It cannot run yet because there is no ranker to test: the affiliate service is a scaffold that declares its intent and implements nothing. When there is something to test, this page will say the test runs, and not before.',
+    a: 'Partly — and the part that runs is not the part this answer used to describe, so here is exactly which is which. A test in CI reads the ORDER BY behind every ordering the public API can produce and fails the build if any of them references commission, payout, EPC, network rate, revenue or earnings. That runs on every commit. What does not run is the behavioural version: vary a merchant’s commission across an otherwise identical set of offers and check the order does not move. It cannot run, because offers carry no commission field to vary — the data the ranker receives has never contained one — and with a single merchant there is no second position for commission to move anything into. Both become possible when a second merchant lands, and this page will say so then, not before.',
   },
   {
     q: 'Why publish this before anything works?',

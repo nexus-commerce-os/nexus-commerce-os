@@ -124,7 +124,7 @@ const FAQ = [
   },
   {
     q: 'What is actually running today?',
-    a: 'The site, and nothing else. There is no merchant feed connected, no catalogue, and no live ranking. Every figure you see on this site is illustrative and labelled. When that changes, this page changes with it.',
+    a: 'One authorised merchant feed, the catalogue built from it, and the ranking. The feed is Soundcore through CJ Affiliate; it is imported twice a day and 215 products are published from it, each carrying the time its price was read. What is NOT running is comparison between merchants — that needs a second one — and commission reporting, so we cannot tell you what has been earned rather than that nothing has. The worked example further down this page uses illustrative figures and says so where it does; prices on product pages are real.',
   },
 ];
 
