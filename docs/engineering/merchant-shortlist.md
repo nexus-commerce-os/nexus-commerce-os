@@ -57,6 +57,48 @@ A price in minor units with an explicit currency, and a shipping country that
 matches the market being quoted. A USD price with unknown shipping country
 cannot become a delivered total for anybody.
 
+### Gate 5 — overlap, which decides whether any comparison exists at all
+
+The candidate must carry products **this catalogue already has**, matched on
+GTIN. Not a similar range: the same items.
+
+*Why:* a comparison is two prices for one product. Identity here is the GTIN,
+and the matcher groups offers by it — so two merchants with a thousand
+products each and no shared GTIN produce two thousand product pages and
+**zero comparisons**. Every gate above can pass and the site can still have
+nothing to compare.
+
+**Measured against the live catalogue, 19 December 2026:**
+
+| | |
+|---|---|
+| active offers | 215 |
+| distinct GTINs | 215 |
+| offers with no GTIN | **0** |
+| distinct brands | **1** (Soundcore) |
+
+GTIN coverage is total, so overlap is measurable the moment a candidate feed
+can be read. The brand count is the uncomfortable part: everything published
+is one brand, so a candidate overlaps only if it **resells Anker-family
+products**.
+
+**This reorders the shortlist.** The instinct is to approach other
+single-brand affiliate programs, because they are the easiest to be approved
+by — and every one of them would add products while adding no comparisons.
+The candidates that matter are multi-brand retailers that already stock
+Anker, Soundcore and eufy. They are harder to be accepted by, and they are
+the only ones that make the site's premise true.
+
+**The honest arithmetic on the target.** Five approved merchants and 1,000
+published products are reachable through products alone; four more
+single-brand feeds would do it. *Genuine price comparisons* are a separate
+condition, and they need overlap AND Gate 3 shipping data on both sides of
+each comparison. A delivered total cannot be compared against an unknown.
+Today 0 of 215 offers carry verified shipping, so the number of products this
+site could honestly rank by delivered total is **zero** — and that does not
+change by adding merchants, only by adding merchants whose feeds state
+shipping.
+
 ## What a failed Gate 3 means — and does not mean
 
 A merchant that clears 1, 2 and 4 but fails 3 is **publishable but not
