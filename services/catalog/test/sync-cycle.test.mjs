@@ -380,6 +380,48 @@ test('consecutive failures accumulate, so "broken since Tuesday" is a number', a
   assert.equal(await failureCount(db, 'src-0'), 0, 'one success clears it');
 });
 
+test('AND THE SUCCESS CLEARS THE REASON, not just the count', async () => {
+  /*
+   * Measured in production on 19 December 2026: `consecutive_failures = 0`
+   * beside `last_failure_reason = 'D1_ERROR: no such column:
+   * config_fingerprint'`, a week after that fault was fixed and fourteen
+   * successful imports later. The watchdog reports the reason next to the
+   * count, so the row told anyone who looked that a working feed was broken.
+   *
+   * These columns are state, not history — `catalog_import_run` keeps every
+   * attempt. A stale reason preserves nothing and makes the present wrong.
+   */
+  const { db } = await world();
+  await runSyncCycle(db, {
+    now: NOW,
+    trigger: 'scheduled',
+    scheduler: { retrieve: fixtureRetrieve({}) },
+  });
+  const failed = await failureRow(db, 'src-0');
+  assert.equal(failed.consecutive_failures, 1);
+  assert.ok(failed.last_failure_reason, 'a failure records why');
+  assert.ok(failed.last_failure_at, 'and when');
+
+  await runSyncCycle(db, {
+    now: new Date(NOW.getTime() + 86_400_000),
+    trigger: 'scheduled',
+    scheduler: { retrieve: fixtureRetrieve({ 'src-0': archiveOf(2) }) },
+  });
+  const healed = await failureRow(db, 'src-0');
+  assert.equal(healed.consecutive_failures, 0);
+  assert.equal(healed.last_failure_reason, null, 'the reason must not outlive the failure');
+  assert.equal(healed.last_failure_at, null);
+});
+
+async function failureRow(db, sourceId) {
+  return db
+    .prepare(
+      'SELECT consecutive_failures, last_failure_at, last_failure_reason FROM catalog_feed_source WHERE id = ?',
+    )
+    .bind(sourceId)
+    .first();
+}
+
 test('a 304 keeps the stored ETag rather than erasing it', async () => {
   /*
    * The whole saving of conditional requests is that the NEXT request is

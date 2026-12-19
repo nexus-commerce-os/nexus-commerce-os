@@ -160,6 +160,7 @@ export async function importFeedArchive(
     rowNumber: row.rowNumber,
     merchantOfferId: row.merchantOfferId,
     reasons: row.reasons,
+    evidence: row.evidence,
   }));
 
   // Writes begin only here, once nothing can refuse the import — and all of

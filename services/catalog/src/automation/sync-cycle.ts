@@ -468,6 +468,18 @@ async function recordCycle(
  * Reset to zero on any non-failure, incremented otherwise — so "broken since
  * Tuesday" and "failed once an hour ago" are different numbers rather than the
  * same boolean.
+ *
+ * A SUCCESS ALSO CLEARS THE REASON, which it did not until December 2026.
+ * Production showed `consecutive_failures = 0` beside
+ * `last_failure_reason = 'D1_ERROR: no such column: config_fingerprint'` for a
+ * week after that fault was fixed and the feed had succeeded fourteen times.
+ * The watchdog reads both columns and reports the reason next to the count, so
+ * the row told anyone who looked that a repaired feed was broken.
+ *
+ * These two columns answer "why is this source failing NOW" — they are state,
+ * not history. An operator who needs the history has `catalog_import_run`,
+ * which keeps every attempt. Leaving a stale reason behind does not preserve
+ * history; it just makes the current state wrong.
  */
 async function recordHealth(db: D1Like, report: CycleReport, at: string): Promise<void> {
   const statements = report.outcomes.map((outcome) =>
@@ -483,7 +495,8 @@ async function recordHealth(db: D1Like, report: CycleReport, at: string): Promis
       : db
           .prepare(
             `UPDATE catalog_feed_source
-                SET consecutive_failures = 0, last_attempt_at = ?
+                SET consecutive_failures = 0, last_attempt_at = ?,
+                    last_failure_at = NULL, last_failure_reason = NULL
               WHERE id = ?`,
           )
           .bind(at, outcome.sourceId),
