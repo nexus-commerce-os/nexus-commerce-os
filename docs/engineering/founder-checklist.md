@@ -83,7 +83,7 @@ Cloudflare setting you control and not something I would switch off on my own.
 
 **Unlocks:** three things at once, which is why it is this high.
 
-1. **Commission reporting.** Whether the 218 live products have earned
+1. **Commission reporting.** Whether the 213 live products have earned
    anything. There is currently *no* number — and note that this is different
    from a number that is zero. Reporting that returns nothing because nobody
    asked it is not evidence of no sales, and the code is written to keep those
@@ -270,7 +270,7 @@ Applying to ten at once is normal and costs nothing. Expect some to decline.
 
 **Not an account action, and the only item here I cannot narrow down for you.**
 
-The site is live, correct and earning nothing, and that is not a bug: 218
+The site is live, correct and earning nothing, and that is not a bug: 213
 products from one merchant, with shipping data that merchant does not publish,
 cannot support the comparison this site is built to make. The engineering for
 more merchants is done and gated on item 2.
