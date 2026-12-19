@@ -403,3 +403,49 @@ passed for eight days.
 is deployed. The stale string sits in production until then, and clearing it by
 hand was deliberately not done: a fix that is only applied by hand is not
 applied.
+
+## INC-0007 — A merchant renamed a SKU and two in-stock products left the catalogue
+
+**When.** Generation 35, 15 December 2026. Found 19 December by reconciling the published count
+against the feed, not by any alert.
+
+**Impact.** Two real, in-stock, correctly priced Anker power banks (`194644209476`,
+`194644225841`) were withdrawn from the live catalogue and from the sitemap. Both product URLs
+returned 404 for four days. An approved merchant's buyable stock, invisible, with every gate green.
+
+**What broke.** The merchant relisted `A1695H11` as `A1119H11` and kept the GTIN. Product identity
+is keyed on the GTIN, so the identity did not move. Offer identity is keyed on the merchant's SKU,
+so the rename created a second offer row. The old row stayed in the table as `inactive`.
+
+`matchOffers` enforces one offer per merchant per product — correctly, because a merchant listing
+the same item twice would inflate the "3 merchants from $19" a visitor reads as choice. But it
+enforced it **first-wins**, and `MatchableOffer` did not even carry `state`, so it could not have
+preferred the live offer if it had wanted to. The retired offer came first, won, and the live one
+was rejected as the duplicate. The product was then left with no active offer, which the
+eligibility rules correctly treat as not publishable.
+
+**Why nothing caught it.** Every component did exactly what it says. The dedupe deduped, the
+eligibility rule withheld a product with no active offer, the import run reported
+`rows_quarantined = 1` because nothing was quarantined — the offer was *unmatched*, which is a
+different counter. Two correct rules composed into a wrong outcome, and no single test was wrong.
+
+**How it was found.** By reconciling 216 feed rows against 213 published products and refusing to
+round off the difference: 216 − 1 quarantined = 215 active offers, 215 − 2 unpublished = 213. Then
+asking what those 2 were, rather than treating a 1% gap as noise.
+
+**The fix.** An active offer now displaces a retired one in the dedupe, and the retired offer loses
+its link so the group cannot publish something no longer for sale. Between two offers of the same
+state the incumbent still wins, unchanged: a tie has no better answer, and re-keying live products
+over one would cause the churn this is meant to prevent. `state` is optional on `MatchableOffer`
+and absence means active, so every existing caller keeps its old behaviour exactly.
+
+**What catches it now.** Six tests, including the production sequence with the retired offer read
+first, the reverse order, and the tie that must NOT change. The reusable lesson is not about SKUs:
+**two correct rules can compose into a wrong outcome, and the only thing that finds it is
+reconciling the ends of the pipeline against each other.** The counts at each stage are in
+`docs/engineering/catalogue-reconciliation.md` for exactly this reason.
+
+**Honest limits.** This recovers products whose identity survived a SKU rename. The opposite case —
+a GTIN that mutates under a stable SKU — is INC-0004 on the other lineage and is still open: it
+produces duplicate identities that publish alternately, and one of those URLs still 404s. Both are
+the same underlying weakness: identity derived from fields a merchant is free to change.
