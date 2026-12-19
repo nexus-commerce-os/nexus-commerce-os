@@ -597,7 +597,9 @@ export default function HowWeRankPage() {
         </section>
       </main>
 
-      <SiteFooter note={<>Illustrative figures · pre-launch · nothing connected yet</>} />
+      <SiteFooter
+        note={<>Illustrative figures · one merchant connected · no commission reporting</>}
+      />
     </>
   );
 }

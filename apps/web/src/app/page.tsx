@@ -21,8 +21,8 @@ const THEME_KEY = 'nexus-theme';
 /*
  * Homepage structured data. Deliberately WebSite only — no SearchAction, because
  * the site has no search; no Organization, because that reads as a registered
- * entity and this project is founder-built and pre-launch. Schema.org describes
- * what exists, or it is another unverifiable claim.
+ * entity and this project is founder-built and not registered as one. Schema.org
+ * describes what exists, or it is another unverifiable claim.
  */
 const WEBSITE_LD = {
   '@context': 'https://schema.org',
@@ -30,7 +30,7 @@ const WEBSITE_LD = {
   name: 'HonestTotal',
   url: 'https://honesttotal.com/',
   description:
-    'A pre-launch price comparison built on one rule: rank by the total you actually pay, and never let commission change the order.',
+    'A price comparison built on one rule: rank by the total you actually pay, and never let commission change the order. One authorised merchant is live.',
 };
 
 export default function NexusLanding() {
@@ -474,8 +474,8 @@ export default function NexusLanding() {
 
         {/*
          * Where the reference design puts usage counts — merchants, users, star
-         * ratings — these are guarantees instead. A pre-launch product has no
-         * usage to report, but it can state exactly what it will and will not do,
+         * ratings — these are guarantees instead. One merchant is not usage worth
+         * reporting, but the site can state exactly what it will and will not do,
          * and every one of these is checkable against the code.
          */}
         <section className="proof-strip" aria-label="What we guarantee">

@@ -137,7 +137,7 @@ export default function ForDevelopersPage() {
         </section>
       </main>
 
-      <SiteFooter note={<>API designed, not yet built · pre-launch</>} />
+      <SiteFooter note={<>API designed, not yet built</>} />
     </>
   );
 }

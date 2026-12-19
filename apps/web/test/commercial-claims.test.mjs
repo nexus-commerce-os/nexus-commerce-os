@@ -89,6 +89,33 @@ const RULES = [
     ],
   },
   {
+    /*
+     * THE RULE THIS FILE SHOULD HAVE HAD ON 19 DECEMBER.
+     *
+     * The first version forbade the exact string 'Pre-launch.' — with the
+     * period, because that is how the banners wrote it. Every banner was
+     * fixed and the suite went green, while NINETEEN page footers still read
+     * "· pre-launch", /about's own og:title read "Independent, self-funded,
+     * and pre-launch — in writing", and the site-wide description said
+     * "Method published, nothing live". None of them had a period after the
+     * word, so none of them matched.
+     *
+     * Metadata is the worst place to leave this: a footer is seen by someone
+     * already on the page, but og:title and description are what a search
+     * result and a shared link show to someone who has not arrived yet.
+     *
+     * So the phrase is forbidden, not one punctuation of it, and the
+     * exceptions are listed by name.
+     */
+    direction: 'understated',
+    when: () => STATE.approvedMerchants >= 1,
+    why: 'a live catalogue may not call itself pre-launch, in body text or in metadata',
+    forbid: ['pre-launch', 'nothing connected yet', 'nothing live', 'before the product exists'],
+    // These describe the PRACTICE of pre-launch theatre, or the site's own
+    // history of having said it. Neither is a claim about today's status.
+    allow: ['pre-launch theatre', 'pre-launch text'],
+  },
+  {
     direction: 'understated',
     when: () => STATE.approvedMerchants >= 1,
     why: 'products are live, so the site must not say the product is unbuilt',
@@ -125,8 +152,14 @@ for (const rule of RULES) {
   test(`no ${rule.direction} claim: ${rule.why}`, () => {
     const found = [];
     for (const page of pages()) {
+      // Sanctioned uses are removed first, so a forbidden phrase that is only
+      // ever part of a longer allowed one does not register.
+      let text = page.text.toLowerCase();
+      for (const allowed of rule.allow ?? []) {
+        text = text.split(allowed.toLowerCase()).join(' ');
+      }
       for (const phrase of rule.forbid) {
-        if (page.text.toLowerCase().includes(phrase.toLowerCase())) {
+        if (text.includes(phrase.toLowerCase())) {
           found.push(`${page.file} says "${phrase}"`);
         }
       }

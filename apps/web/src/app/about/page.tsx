@@ -6,8 +6,12 @@ import { SiteFooter } from '@/components/SiteFooter';
  * /about — who is behind this, and on what terms.
  *
  * TRUTH RULE FOR THIS FILE: no invented team, no invented history, no
- * borrowed credibility. The project is founder-built, self-funded and
- * pre-launch, and the page says so. The founder's personal name is
+ * borrowed credibility. The project is founder-built and self-funded, with
+ * one live merchant and no comparison between merchants, and the page says
+ * exactly that — including in its metadata, which is what a search result
+ * and a shared link show. On 19 December 2026 the body of this page was
+ * accurate while its own og:title still read "pre-launch". The founder's
+ * personal name is
  * deliberately not published here without an explicit decision to do so —
  * what a visitor needs is the terms the site operates on, which are public
  * and checkable.
@@ -18,18 +22,18 @@ const BASE = 'https://honesttotal.com';
 export const metadata: Metadata = {
   title: 'About — HonestTotal',
   description:
-    'Who is behind HonestTotal, why it exists, and what it refuses to do. Independent, self-funded and pre-launch — written down so it can be held against us.',
+    'Who is behind HonestTotal, why it exists, and what it refuses to do. Independent, self-funded, one merchant live — written down so it can be held against us.',
   alternates: { canonical: '/about' },
   openGraph: {
     type: 'article',
     url: `${BASE}/about`,
-    title: 'Independent, self-funded, and pre-launch — in writing.',
+    title: 'Independent, self-funded, one merchant live — in writing.',
     description:
-      'Why HonestTotal exists, what it refuses to do, and what pre-launch honestly means here.',
+      'Why HonestTotal exists, what it refuses to do, and what one live merchant honestly does and does not mean here.',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Independent, self-funded, and pre-launch — in writing.',
+    title: 'Independent, self-funded, one merchant live — in writing.',
     description: 'The terms this site operates on, published before there is anything to sell.',
   },
 };
@@ -245,7 +249,7 @@ export default function AboutPage() {
         </section>
       </main>
 
-      <SiteFooter note={<>Independent · self-funded · pre-launch</>} />
+      <SiteFooter note={<>Independent · self-funded · one merchant live</>} />
     </>
   );
 }

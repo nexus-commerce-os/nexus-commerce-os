@@ -28,7 +28,7 @@ export const metadata: Metadata = {
   alternates: { canonical: '/' },
   title: "HonestTotal — the buyer's side of shopping",
   description:
-    'A pre-launch price comparison built on one rule: rank by the total you actually pay, and never let commission change the order. Method published, nothing live.',
+    'A price comparison built on one rule: rank by the total you actually pay, and never let commission change the order. One authorised merchant is live; comparison between merchants needs a second.',
   applicationName: 'HonestTotal',
   // The growth loop is a screenshot of a verified saving (docs/03 §7), so a
   // shared link must carry its own preview rather than rendering as a bare URL.
@@ -38,7 +38,7 @@ export const metadata: Metadata = {
     siteName: 'HonestTotal',
     title: 'HonestTotal — we only make money when you save money.',
     description:
-      'A pre-launch price comparison built on one rule: rank by the total you actually pay, commission-blind, with no payment custody. The method is published before the product exists.',
+      'A price comparison built on one rule: rank by the total you actually pay, commission-blind, with no payment custody. One authorised merchant feed is live; commission reporting is not connected.',
   },
   twitter: {
     card: 'summary_large_image',

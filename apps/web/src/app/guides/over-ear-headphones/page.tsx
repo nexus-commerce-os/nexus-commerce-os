@@ -360,7 +360,7 @@ export default function OverEarGuidePage() {
         </section>
       </main>
 
-      <SiteFooter note={<>No prices quoted · no models endorsed · pre-launch</>} />
+      <SiteFooter note={<>No prices quoted · no models endorsed</>} />
     </>
   );
 }
