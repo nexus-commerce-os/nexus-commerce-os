@@ -35,6 +35,12 @@ const healthy = {
   lastScheduledCycleAt: hoursAgo(2),
   lastScheduledOutcome: 'ran',
   sources: [{ id: 'cj:soundcore:shopping', consecutiveFailures: 0, lastFailureReason: null }],
+  // Approved and confirmed an hour ago. Every other fixture spreads this one,
+  // so a merchant absent from a test is a merchant whose permission is fine —
+  // which keeps each test about the one thing it is testing.
+  merchants: [
+    { id: 'cj-soundcore', relationship: 'approved', verifiedAt: hoursAgo(1), activeOffers: 215 },
+  ],
 };
 
 /* ──────────────────────────── the judgement ──────────────────────────── */
@@ -339,8 +345,10 @@ test('a disabled or paused source is never alerted on', async () => {
   const db = await dbWithCycle(hoursAgo(2));
   await db
     .prepare(
-      `INSERT INTO catalog_merchant (id, name, network, relationship)
-       VALUES ('m','M','cj','approved')`,
+      // verified_at set, so these tests stay about feed sources and imports
+      // rather than tripping the permission condition as a side effect.
+      `INSERT INTO catalog_merchant (id, name, network, relationship, verified_at)
+       VALUES ('m','M','cj','approved','2026-12-11T15:00:00.000Z')`,
     )
     .run();
   await db
@@ -378,8 +386,10 @@ test('A SKIPPED IMPORT IS NOT CONSULTED, because it did not look', async () => {
   const db = await dbWithCycle(hoursAgo(2));
   await db
     .prepare(
-      `INSERT INTO catalog_merchant (id, name, network, relationship)
-       VALUES ('m','M','cj','approved')`,
+      // verified_at set, so these tests stay about feed sources and imports
+      // rather than tripping the permission condition as a side effect.
+      `INSERT INTO catalog_merchant (id, name, network, relationship, verified_at)
+       VALUES ('m','M','cj','approved','2026-12-11T15:00:00.000Z')`,
     )
     .run();
   await db
@@ -495,4 +505,131 @@ test('THE PULSE REJECTS AN OUTCOME IT DOES NOT UNDERSTAND', async () => {
     /CHECK|constraint/i,
     'the column is constrained in the migration, not only in TypeScript',
   );
+});
+
+/*
+ * SELLING UNDER RIGHTS NOBODY CONFIRMED.
+ *
+ * `verifyAdvertiserRelationship` existed from November and nothing called it,
+ * so Soundcore read `approved` with a 27 November timestamp for twenty-two
+ * days and not one of the four conditions could mention it. These are the
+ * fifth condition, and the split that matters is between "unconfirmed" and
+ * "withdrawn" — the first is a warning about our own ignorance, the second is
+ * a critical fact about what the catalogue is doing right now.
+ */
+test('an approval nobody has ever confirmed is reported as never, not as fine', () => {
+  const conditions = assess(
+    {
+      ...healthy,
+      merchants: [
+        { id: 'cj-soundcore', relationship: 'approved', verifiedAt: null, activeOffers: 215 },
+      ],
+    },
+    NOW,
+  );
+  assert.equal(conditions.length, 1);
+  assert.equal(conditions[0].kind, 'permission_stale');
+  assert.equal(conditions[0].severity, 'warning');
+  assert.match(conditions[0].detail, /never been confirmed/);
+});
+
+test('a stale approval is a WARNING — unconfirmed is not withdrawn', () => {
+  const conditions = assess(
+    {
+      ...healthy,
+      merchants: [
+        {
+          id: 'cj-soundcore',
+          relationship: 'approved',
+          verifiedAt: hoursAgo(73),
+          activeOffers: 215,
+        },
+      ],
+    },
+    NOW,
+  );
+  assert.equal(conditions.length, 1);
+  assert.equal(conditions[0].severity, 'warning');
+  assert.match(conditions[0].detail, /nobody has checked/);
+  // And the grace is real: one hour inside the threshold says nothing.
+  assert.deepEqual(
+    assess(
+      {
+        ...healthy,
+        merchants: [
+          {
+            id: 'cj-soundcore',
+            relationship: 'approved',
+            verifiedAt: hoursAgo(71),
+            activeOffers: 215,
+          },
+        ],
+      },
+      NOW,
+    ),
+    [],
+  );
+});
+
+test('A WITHDRAWN RELATIONSHIP THAT IS STILL SELLING IS CRITICAL', () => {
+  const conditions = assess(
+    {
+      ...healthy,
+      merchants: [
+        { id: 'cj-soundcore', relationship: 'revoked', verifiedAt: hoursAgo(1), activeOffers: 215 },
+      ],
+    },
+    NOW,
+  );
+  assert.equal(conditions.length, 1);
+  assert.equal(conditions[0].kind, 'permission_stale');
+  assert.equal(conditions[0].severity, 'critical');
+  assert.match(conditions[0].detail, /selling under rights we know are gone/);
+});
+
+test('a withdrawn relationship with nothing left to sell is not an alert', () => {
+  assert.deepEqual(
+    assess(
+      {
+        ...healthy,
+        merchants: [
+          { id: 'gone', relationship: 'revoked', verifiedAt: hoursAgo(1), activeOffers: 0 },
+        ],
+      },
+      NOW,
+    ),
+    [],
+    'publication already removed them; shouting now would be shouting at history',
+  );
+});
+
+test('a stale approval and a healthy one are judged separately', () => {
+  const conditions = assess(
+    {
+      ...healthy,
+      merchants: [
+        { id: 'fresh', relationship: 'approved', verifiedAt: hoursAgo(2), activeOffers: 10 },
+        { id: 'stale', relationship: 'approved', verifiedAt: hoursAgo(200), activeOffers: 10 },
+      ],
+    },
+    NOW,
+  );
+  assert.deepEqual(
+    conditions.map((c) => c.key),
+    ['permission-stale-stale'],
+  );
+});
+
+test('an unreadable verified_at is never silently treated as recent', () => {
+  const conditions = assess(
+    {
+      ...healthy,
+      merchants: [
+        { id: 'cj-soundcore', relationship: 'approved', verifiedAt: 'soon', activeOffers: 215 },
+      ],
+    },
+    NOW,
+  );
+  assert.equal(conditions.length, 1);
+  assert.match(conditions[0].detail, /unreadable/);
 });

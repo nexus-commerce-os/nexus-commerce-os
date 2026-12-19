@@ -34,6 +34,7 @@ import {
   readDelimitedPayload,
   renderShoppingFeed,
   retrieveCjFeed,
+  isConfirmedLoss,
   verifyAdvertiserRelationship,
 } from '../dist/index.js';
 
@@ -448,7 +449,15 @@ test('every other answer is a NO, including the ones that are not answers', asyn
     fetchImpl: lookupFetch('', 403),
   });
   assert.equal(unauthorised.ok, false);
-  assert.match(unauthorised.reason, /answered 403/);
+  // 403 is about OUR credential, and the message now says so rather than
+  // leaving a reader to infer the merchant did something.
+  assert.equal(unauthorised.status, 'auth_failed');
+  assert.match(unauthorised.reason, /rejected the credential with 403/);
+  assert.equal(
+    isConfirmedLoss(unauthorised.status),
+    false,
+    'a rejected credential must never disable a merchant',
+  );
 
   const noToken = await verifyAdvertiserRelationship({
     token: '',
@@ -660,4 +669,129 @@ test('and an empty or absent credential stays absent', () => {
   assert.equal(cleanSecret(''), undefined);
   assert.equal(cleanSecret('   '), undefined, 'whitespace is not a credential');
   assert.equal(cleanSecret('﻿'), undefined, 'nor is a BOM on its own');
+});
+
+/*
+ * WHICH "NO" IS IT?
+ *
+ * `ok: false` used to be one bucket holding a revoked relationship and a
+ * network timeout. Anything that withdraws products from sale has to tell
+ * those apart, so the verdict carries a status and only two of the six may
+ * ever act. The tests that matter here are the ones asserting a status is
+ * NOT a confirmed loss.
+ */
+test('CJ SAYING THE RELATIONSHIP ENDED IS A CONFIRMED LOSS', async () => {
+  for (const word of ['notjoined', 'Declined', 'terminated', 'self_removed', 'REMOVED']) {
+    const verdict = await verifyAdvertiserRelationship({
+      token: 'pat',
+      requestorCid: '999',
+      advertiserId: '111',
+      fetchImpl: lookupFetch(lookupXml({ relationship: word })),
+    });
+    assert.equal(verdict.status, 'revoked', `"${word}" must be read as revoked`);
+    assert.equal(isConfirmedLoss(verdict.status), true);
+  }
+
+  for (const word of ['expired', 'Lapsed']) {
+    const verdict = await verifyAdvertiserRelationship({
+      token: 'pat',
+      requestorCid: '999',
+      advertiserId: '111',
+      fetchImpl: lookupFetch(lookupXml({ relationship: word })),
+    });
+    assert.equal(verdict.status, 'expired');
+    assert.equal(isConfirmedLoss(verdict.status), true);
+  }
+});
+
+test('A WORD THIS CODE DOES NOT RECOGNISE CONCLUDES NOTHING', async () => {
+  // temp_removed and pending are real CJ states and neither is a revocation.
+  // A status invented next year must land here too, which is the point.
+  for (const word of ['temp_removed', 'pending', 'extended', 'something_new_in_2027']) {
+    const verdict = await verifyAdvertiserRelationship({
+      token: 'pat',
+      requestorCid: '999',
+      advertiserId: '111',
+      fetchImpl: lookupFetch(lookupXml({ relationship: word })),
+    });
+    assert.equal(verdict.status, 'unknown', `"${word}" must not be guessed at`);
+    assert.equal(isConfirmedLoss(verdict.status), false);
+    assert.match(verdict.reason, /does not recognise that word/);
+  }
+});
+
+test('AN ADVERTISER MISSING FROM THE RESPONSE IS UNKNOWN, NOT REVOKED', async () => {
+  const verdict = await verifyAdvertiserRelationship({
+    token: 'pat',
+    requestorCid: '999',
+    advertiserId: '111',
+    fetchImpl: lookupFetch(lookupXml({ id: '222' })),
+  });
+  assert.equal(verdict.status, 'unknown');
+  assert.equal(
+    isConfirmedLoss(verdict.status),
+    false,
+    'a changed payload shape would look exactly like this, and must not take a catalogue down',
+  );
+});
+
+test('a missing token is auth_failed, which is about us and not the merchant', async () => {
+  const verdict = await verifyAdvertiserRelationship({
+    token: '   ',
+    requestorCid: '999',
+    advertiserId: '111',
+    fetchImpl: lookupFetch(lookupXml()),
+  });
+  assert.equal(verdict.status, 'auth_failed');
+  assert.equal(isConfirmedLoss(verdict.status), false);
+});
+
+test('A TIMEOUT IS A TIMEOUT, not a revocation', async () => {
+  const verdict = await verifyAdvertiserRelationship({
+    token: 'pat',
+    requestorCid: '999',
+    advertiserId: '111',
+    timeoutMs: 5,
+    fetchImpl: (url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          const error = new Error('aborted');
+          error.name = 'AbortError';
+          reject(error);
+        });
+      }),
+  });
+  assert.equal(verdict.status, 'timeout');
+  assert.equal(isConfirmedLoss(verdict.status), false);
+  assert.match(verdict.reason, /did not finish within 5ms/);
+});
+
+test('a 500 is unknown and a 403 is auth_failed — neither disables anything', async () => {
+  for (const [status, expected] of [
+    [500, 'unknown'],
+    [429, 'unknown'],
+    [401, 'auth_failed'],
+    [403, 'auth_failed'],
+  ]) {
+    const verdict = await verifyAdvertiserRelationship({
+      token: 'pat',
+      requestorCid: '999',
+      advertiserId: '111',
+      fetchImpl: lookupFetch('', status),
+    });
+    assert.equal(verdict.status, expected, `${status} must be ${expected}`);
+    assert.equal(isConfirmedLoss(verdict.status), false);
+  }
+});
+
+test('a yes carries status approved, so one field answers the whole question', async () => {
+  const verdict = await verifyAdvertiserRelationship({
+    token: 'pat',
+    requestorCid: '999',
+    advertiserId: '111',
+    fetchImpl: lookupFetch(lookupXml()),
+  });
+  assert.equal(verdict.status, 'approved');
+  assert.equal(verdict.ok, true);
+  assert.equal(isConfirmedLoss(verdict.status), false, 'approved is not a loss');
 });

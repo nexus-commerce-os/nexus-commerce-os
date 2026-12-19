@@ -142,8 +142,10 @@ export {
 } from './retrieval/cj-feed';
 export {
   CJ_ADVERTISER_LOOKUP_URL,
+  isConfirmedLoss,
   verifyAdvertiserRelationship,
   type CjAdvertiser,
+  type PermissionStatus,
   type RelationshipVerdict,
 } from './retrieval/cj-relationship';
 
