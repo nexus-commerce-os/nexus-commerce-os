@@ -315,10 +315,18 @@ in one command instead of unanswerable. It still requires you to ask.
 each name, labelled MEASURED / DOCUMENTED / REPORTED / UNKNOWN. The short
 version, because it changes which application you send first:
 
-- **Best Buy first.** It publishes a developer product API over its own
-  catalogue — an authorised API with documented fields, which no other
-  candidate offers. Network status is contradictory (its own page says
-  LinkShare, third parties say Impact), so the dashboard settles it.
+- **NOT the Best Buy developer API — it is ruled out.** Its licence was read
+  in full on 20 December and it forbids using the data *"on behalf of or for
+  the benefit of any third party (such as other retailers) for the purposes
+  of analyzing, receiving or reviewing information regarding Best Buy
+  pricing"*, and caps caching at **72 hours**. A comparison site with a
+  published catalogue is the case it describes. An earlier version of this
+  item told you to investigate it first; that was written before the licence
+  had been read, and it was wrong.
+- **Best Buy's affiliate programme is still worth an application** — it is a
+  separate agreement from the developer API, reportedly on Impact, and a feed
+  obtained through a network is not governed by that licence. Its own terms
+  page 404s from outside, so only the dashboard can settle it.
 - **Not Amazon yet,** despite the best product overlap. Its API gives
   free-shipping *eligibility*, not a shipping cost, and API access is lost
   after 30 days without qualifying sales — a site with no sales cannot hold
