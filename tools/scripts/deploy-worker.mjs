@@ -39,7 +39,8 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -323,7 +324,20 @@ function releaseLock() {
   }
 }
 
+/* Build directories to remove on the way out, however we leave. */
+const stages = [];
+function clearStages() {
+  for (const dir of stages) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* a leftover temp directory must never fail a deploy that worked */
+    }
+  }
+}
+
 process.on('exit', releaseLock);
+process.on('exit', clearStages);
 
 async function main() {
   console.log(`\n=== deploy ${target.name} (${dryRun ? 'DRY RUN' : 'PRODUCTION'}) ===`);
@@ -352,8 +366,22 @@ async function main() {
     console.log(`[lock] held by ${holder}`);
   }
 
-  // 7. Build once, measure it, and run both existing gates on that measurement.
-  const stageA = join(REPO_ROOT, `.deploy-bundle-${workerKey}-pre`);
+  /*
+   * 7. Build once, measure it, and run both existing gates on that measurement.
+   *
+   * THE BUNDLE IS BUILT OUTSIDE THE REPOSITORY, and that is not tidiness.
+   * The first real use of this script wrote 7,284 lines of generated worker.js
+   * into the working tree, where `git add -A` swept it into a commit and the
+   * formatting gate rejected it. Worse than the mess: step 2 of this very
+   * script REFUSES TO DEPLOY A DIRTY TREE, so a deploy that left its own
+   * build output behind would make the next deploy refuse itself, and the
+   * obvious way out of that loop is to stop running the gate.
+   *
+   * A gate must not create the condition it fails on.
+   */
+  const stageRoot = mkdtempSync(join(tmpdir(), `ht-deploy-${workerKey}-`));
+  stages.push(stageRoot);
+  const stageA = join(stageRoot, 'pre');
   const built = buildBundle(stageA, ['--dry-run']);
   if (!built.ok) {
     console.error(`\nBUILD PRODUCED NO BUNDLE:\n${built.log.slice(-1200)}`);
@@ -415,7 +443,7 @@ async function main() {
 
   // 9. Activate, tagged with the commit. The tag is the fix for INC-0003 that
   // survives this script: anyone can ask Cloudflare which commit is live.
-  const stageB = join(REPO_ROOT, `.deploy-bundle-${workerKey}-live`);
+  const stageB = join(stageRoot, 'live');
   const extra = ['--tag', sha, '--message', `${branch}@${short(sha)} digest=${built.digest.slice(0, 12)}`];
   if (strict) extra.push('--strict');
   if (triggers) extra.push('--triggers', triggers);

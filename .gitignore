@@ -64,3 +64,8 @@ next-env.d.ts
 
 # Generated demonstration fixtures (synthetic, rebuilt by CI)
 services/catalog/fixtures/*.zip
+
+# Deploy bundles. `tools/scripts/deploy-worker.mjs` builds into the OS temp
+# directory, not here — but a stray bundle in the working tree makes the
+# provenance gate refuse the NEXT deploy, so the name is ignored as well.
+.deploy-bundle-*/
