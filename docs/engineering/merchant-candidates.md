@@ -1,0 +1,150 @@
+# Merchant candidates: what was measured, what was read, and what nobody here knows
+
+**Status:** research only. **No candidate named here is an affiliate partner, has
+been applied to, or has been contacted.** Nothing in this document is a claim
+about a relationship.
+
+**How to read the evidence labels.** Four states, kept apart on purpose, because
+collapsing them is how a plan becomes a guess:
+
+| | |
+|---|---|
+| **MEASURED** | read from this project's own production data |
+| **DOCUMENTED** | stated in the provider's own public documentation |
+| **REPORTED** | third-party write-ups only; the provider does not say it |
+| **UNKNOWN** | not established — and in most cases only a signed-in dashboard can |
+
+## Why count is the wrong target
+
+Five approved merchants and 1,000 products are reachable through products alone
+— four more single-brand feeds would do it, and the site would then have a
+thousand product pages and **nothing to compare**.
+
+A comparison is two prices for one product, matched on GTIN. So the ranking
+that decides this list is not program generosity, not commission rate, and not
+ease of approval. It is:
+
+1. **Overlap** — does it carry the GTINs already published here?
+2. **Shipping** — does its feed state a destination-specific cost?
+3. **Ingestion** — can the existing pipeline read it without new architecture?
+
+Commission rate is deliberately last: this site does not rank by commission, so
+it should not pick merchants by it either.
+
+## What is MEASURED about our side of the join
+
+| | | |
+|---|---|---|
+| active offers | 215 | MEASURED 19-Dec-2026 |
+| distinct GTINs | 215 | MEASURED |
+| offers with no GTIN | 0 | MEASURED |
+| distinct brands | 1 — Soundcore | MEASURED |
+| offers with verified shipping | **0 of 215** | MEASURED |
+| currencies | USD only | MEASURED |
+
+**The consequence, plainly:** a candidate overlaps with this catalogue only if
+it resells **Anker-family** products (Anker, Soundcore, eufy). And because our
+own side has zero verified shipping, a delivered-total comparison needs shipping
+data **from both sides** — so today the number of products that could honestly
+be ranked by delivered total is **zero**, and a new merchant does not change
+that unless Soundcore's own shipping becomes readable too.
+
+That point is easy to miss and it governs the 50-product target.
+
+## The candidates
+
+### Amazon Associates — DOCUMENTED, and the documentation is disqualifying for now
+
+- **Program:** direct (Amazon Associates), not a network.
+- **Feed/API:** Product Advertising API 5.0 is **deprecated 15 May 2026**, with
+  publishers directed to the Creators API; the `Offers` resource is itself
+  deprecated in favour of `OffersV2`. *(DOCUMENTED, Amazon)*
+- **Shipping:** `DeliveryInfo` exposes `IsFreeShippingEligible` — **an
+  eligibility flag, not a cost** *(DOCUMENTED)*. It cannot produce a
+  destination-specific delivered total, and rendering it as "free shipping" is
+  precisely the claim this site's guards forbid without verified data.
+- **Access:** API access is **lost after 30 consecutive days without qualifying
+  referred sales**, restored about two days after referred sales ship
+  *(DOCUMENTED)*. A site with no sales cannot hold the credential it needs in
+  order to get sales.
+- **Overlap:** very high — Amazon carries the Anker range *(REPORTED; obvious,
+  but not verified from a feed)*.
+- **Verdict:** best overlap, unusable shipping, and an access model that
+  penalises a pre-revenue site. **Not first.**
+
+### Best Buy — DOCUMENTED API, contradictory network status
+
+- **Program:** Impact *(REPORTED)*. Best Buy's own developer page still names
+  LinkShare and appears stale *(DOCUMENTED, and self-contradicting)*.
+- **Feed/API:** Best Buy maintains a **public developer product API** over its
+  catalogue, separate from the affiliate network *(DOCUMENTED)*. This is the
+  most promising ingestion path on the list, because it is an authorised API
+  with documented fields rather than a feed that must be requested.
+- **Shipping:** UNKNOWN — not established from public documentation.
+- **Commission:** sources disagree sharply, one 2025 trade report saying the
+  rate had gone to zero across categories *(REPORTED)*. Irrelevant to ranking;
+  relevant to whether the integration is worth building.
+- **Overlap:** stocks Anker and Soundcore *(REPORTED)*.
+- **Verdict:** **investigate first** — the documented API is the thing nothing
+  else here offers.
+
+### Walmart — free to join, publisher feed path UNKNOWN
+
+- **Program:** Impact *(REPORTED)*; terms are public and joining is free
+  *(DOCUMENTED)*.
+- **Feed/API:** Walmart's documented item and feed APIs are for **sellers and
+  suppliers**, not publishers *(DOCUMENTED)*. Publisher-side product data
+  appears to come via the network or third-party tools *(REPORTED)*.
+- **Shipping:** UNKNOWN.
+- **Overlap:** carries Anker-family products *(REPORTED)*.
+- **Verdict:** plausible, but the feed question is unanswered, and the
+  seller-API documentation is a trap: it looks like an answer and is not.
+
+### Target, Newegg, B&H Photo Video, Adorama, eBay — UNKNOWN
+
+Public search did not establish affiliate feed or API terms for these. Target is
+*REPORTED* to run on Impact alongside Walmart. eBay has a partner network with
+its own API, not examined. B&H and Adorama are specialist retailers whose
+Anker overlap is plausible but unverified.
+
+**They are listed as unexamined rather than omitted**, so that nobody mistakes a
+short list for a researched one.
+
+## Networks beyond CJ
+
+Nothing restricts this project to CJ. Impact appears to carry several of the
+candidates above *(REPORTED)*, and Best Buy's own API is a direct path that
+needs no network at all. The pipeline is network-agnostic where it matters: it
+reads a feed and verifies a relationship. What is NOT network-agnostic is the
+relationship check — `verifyAdvertiserRelationship` speaks CJ's advertiser
+lookup, so a second network means a second verifier, and until that exists a
+non-CJ merchant cannot pass Gate 1. That is a real, bounded piece of
+engineering, and it should be built when a specific non-CJ merchant is actually
+approved — not before, on speculation.
+
+## Shipping intelligence — the honest position
+
+The target of 50 products with verified destination-specific delivered totals is
+the hardest item on the business list, and nothing found today makes it easier:
+
+- Feed-level shipping is **optional by design** in the Merchant-Center schema
+  that affiliate feeds inherit, because a merchant may configure shipping at
+  account level, which a feed reader cannot see. (Established previously, and
+  consistent with the 0/215 measured here.)
+- Amazon exposes eligibility, not cost *(DOCUMENTED)*.
+- A published shipping **policy page** is prose, not data. Reading one and
+  turning it into a number is inference, and inference is exactly what this site
+  promises not to present as measurement.
+
+**The only acceptable sources are therefore:** a feed that states a cost per
+destination, an authorised API that returns one, or a merchant-published
+threshold that is unambiguous and attributable. Absent those, the honest output
+is `UNAVAILABLE`, and the delivered-total ranking stays unavailable with it —
+which is what the live site does today and should keep doing.
+
+## What is still blocked, and on whom
+
+Every candidate's decisive facts — real feed contents, shipping fields, GTIN and
+MPN coverage, image rights — sit behind a signed-in network dashboard. The
+founder holds those credentials. None of it can be settled from outside, and
+this document stops rather than guessing.
