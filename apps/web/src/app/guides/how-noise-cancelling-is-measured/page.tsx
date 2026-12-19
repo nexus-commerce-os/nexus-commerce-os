@@ -670,7 +670,7 @@ export default function AncMeasurementGuidePage() {
         </section>
       </main>
 
-      <SiteFooter note={<>No prices quoted · no models endorsed · pre-launch</>} />
+      <SiteFooter note={<>No prices quoted · no models endorsed</>} />
     </>
   );
 }

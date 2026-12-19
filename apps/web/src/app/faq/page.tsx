@@ -480,7 +480,7 @@ export default function FaqPage() {
         </section>
       </main>
 
-      <SiteFooter note={<>{ALL.length} answered · none recycled · pre-launch</>} />
+      <SiteFooter note={<>{ALL.length} answered · none recycled</>} />
     </>
   );
 }

@@ -406,7 +406,7 @@ export default function AncOnOffPage() {
         </section>
       </main>
 
-      <SiteFooter note={<>No models endorsed · no prices quoted · pre-launch</>} />
+      <SiteFooter note={<>No models endorsed · no prices quoted</>} />
     </>
   );
 }

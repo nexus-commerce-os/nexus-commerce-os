@@ -359,11 +359,20 @@ export default function CommissionBlindPage() {
               </div>
               <div className="card blind blind-out">
                 <h3>Not running</h3>
+                {/*
+                  Every line here said "nothing exists" until 19 December 2026, nine days
+                  after a merchant feed went live and a ranker started running. The banner
+                  above had been corrected and this card had not, which is INC-0005 twice
+                  over: a page can contradict itself between the fold and the body.
+                  Replaced with what is genuinely still absent.
+                */}
                 <ul className="cross-list">
-                  <li>There is no ranker — the affiliate service implements nothing yet</li>
-                  <li>The neutrality test cannot run, because it has nothing to test</li>
-                  <li>No merchant feed, catalogue, or commission data is connected</li>
-                  <li>No audit has been performed, because there are no results to audit</li>
+                  <li>No commission data is connected, so nothing can be ranked by it</li>
+                  <li>
+                    The neutrality test cannot be <em>demonstrated</em> — with one merchant there is
+                    no second position for commission to move something into
+                  </li>
+                  <li>No external audit has been performed</li>
                 </ul>
               </div>
             </div>
@@ -416,7 +425,7 @@ export default function CommissionBlindPage() {
         </section>
       </main>
 
-      <SiteFooter note={<>No paid placement · no advertisers · pre-launch</>} />
+      <SiteFooter note={<>No paid placement · no advertisers</>} />
     </>
   );
 }

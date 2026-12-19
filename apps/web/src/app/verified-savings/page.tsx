@@ -506,7 +506,7 @@ export default function VerifiedSavingsPage() {
         </section>
       </main>
 
-      <SiteFooter note={<>Confirmed savings to date: $0.00 · pre-launch</>} />
+      <SiteFooter note={<>Confirmed savings to date: $0.00 · reporting not connected</>} />
     </>
   );
 }

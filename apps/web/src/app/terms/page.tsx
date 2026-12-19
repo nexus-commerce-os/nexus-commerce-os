@@ -108,7 +108,7 @@ const USE_NOT = [
   'Attacking the site — automated abuse, attempts to break the waitlist endpoint, or flooding it with addresses',
   'Submitting an email address that is not yours to give',
   'Republishing whole pages as your own work, or as though we endorse you',
-  'Presenting our illustrative figures as real prices, or our pre-launch status as a live product',
+  'Presenting our illustrative figures as real prices, or one merchant as a comparison between merchants',
 ];
 
 const FAQ = [
