@@ -11,7 +11,7 @@ one is sufficient and is named.
 Everything that does *not* need you has been built, deployed and verified
 without you. This list is what remains.
 
-**Last verified against production: 19 December 2026, 03:45 UTC.** Both
+**Last verified against production: 19 December 2026, 11:05 UTC.** Both
 Workers live on `e8c2157`, 215 products published, generation 38.
 
 **If you only have twenty minutes, do 2 then 1.** Item 2 is the one that
@@ -86,7 +86,7 @@ Cloudflare setting you control and not something I would switch off on my own.
 
 **Unlocks:** three things at once, which is why it is this high.
 
-1. **Commission reporting.** Whether the 213 live products have earned
+1. **Commission reporting.** Whether the 215 live products have earned
    anything. There is currently *no* number — and note that this is different
    from a number that is zero. Reporting that returns nothing because nobody
    asked it is not evidence of no sales, and the code is written to keep those
@@ -184,11 +184,49 @@ whether the ingestion pipeline is still running — a question the pipeline's ow
 records cannot answer, because a cycle that never happened writes nothing.
 Detection, de-duplication and recovery are implemented and tested.
 
-**What is missing is only somewhere to send them.** No channel was invented,
-because every option is either a paid service or a destination only you can
-supply. Today the alerts sit in the `catalog_alert` table and in the Worker's
-logs, which means *somebody has to look* — and nobody looking at 02:17 is the
-problem this was built to solve in the first place.
+**The sender now exists — as of 19 December 2026. Only the destination is
+missing.** Until today this item said a destination was all that was needed,
+and that was not true: nothing read `notified_at`, so setting a secret would
+have done nothing. That is fixed, and this is now genuinely two commands.
+
+**What to do — two commands, in this order:**
+
+```sh
+# 1. Put the destination in a secret. Any https URL that accepts a JSON POST:
+#    a Slack or Discord incoming webhook, a Zapier/Make catch hook, your own
+#    endpoint. It is never logged, which is why it is a secret and not a var.
+npx wrangler secret put ALERT_WEBHOOK_URL --name catalog-watchdog
+
+# 2. Tell the watchdog which secret to read. The NAME lives in the database,
+#    not in the Worker's source, so this is an UPDATE and not a redeploy.
+npx wrangler d1 execute honesttotal-catalog-prod --remote --command \
+  "UPDATE catalog_automation_config SET alert_webhook_ref = 'ALERT_WEBHOOK_URL' WHERE id = 1"
+```
+
+The next hourly run then delivers every open episode as one message and marks
+it, so you get it **once** rather than hourly. Check it worked with:
+
+```sh
+npx wrangler d1 execute honesttotal-catalog-prod --remote --command \
+  "SELECT key, severity, notified_at FROM catalog_alert WHERE resolved_at IS NULL"
+```
+
+A `notified_at` that is still NULL an hour later means the POST failed — the
+Worker's log line says how, and the row is deliberately left undelivered so it
+retries.
+
+**Two honest caveats.** Delivery has never run against a real endpoint, because
+there has never been one; the decisions around it are tested with the POST
+injected, but the first real send will be the first real send. And nothing here
+pages anybody — whether the other end rings a phone is the destination's
+business.
+
+**There is a free option.** A Slack or Discord incoming webhook costs nothing
+and takes about two minutes, so this item does not need a paid service.
+
+Until a destination is set, the alerts sit in the `catalog_alert` table and in
+the Worker's logs, which means *somebody has to look* — and nobody looking at
+02:17 is the problem this was built to solve in the first place.
 
 #### This stopped being hypothetical at 03:41 on 19 December
 
@@ -272,6 +310,24 @@ in one command instead of unanswerable. It still requires you to ask.
 
 ## 5 — The first merchant applications
 
+**Candidates are now researched.** See
+[`merchant-candidates.md`](./merchant-candidates.md) for the evidence behind
+each name, labelled MEASURED / DOCUMENTED / REPORTED / UNKNOWN. The short
+version, because it changes which application you send first:
+
+- **Best Buy first.** It publishes a developer product API over its own
+  catalogue — an authorised API with documented fields, which no other
+  candidate offers. Network status is contradictory (its own page says
+  LinkShare, third parties say Impact), so the dashboard settles it.
+- **Not Amazon yet,** despite the best product overlap. Its API gives
+  free-shipping *eligibility*, not a shipping cost, and API access is lost
+  after 30 days without qualifying sales — a site with no sales cannot hold
+  the credential it needs in order to get sales.
+- **Do not apply to another single-brand program** to make the count. A
+  merchant that adds products but shares no GTINs with the 215 already
+  published adds **zero comparisons**, and comparisons are the product.
+
+
 **What it unblocks.** Everything. One merchant cannot be the cheapest of
 anything: with a single seller the site orders a catalogue correctly and
 compares nothing. Every other item on this list is infrastructure for this one.
@@ -326,7 +382,7 @@ Applying to ten at once is normal and costs nothing. Expect some to decline.
 
 **Not an account action, and the only item here I cannot narrow down for you.**
 
-The site is live, correct and earning nothing, and that is not a bug: 213
+The site is live, correct and earning nothing, and that is not a bug: 215
 products from one merchant, with shipping data that merchant does not publish,
 cannot support the comparison this site is built to make. The engineering for
 more merchants is done and gated on item 2.
