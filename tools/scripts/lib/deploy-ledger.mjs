@@ -24,7 +24,25 @@ const PATTERNS = {
   branch: /^[A-Za-z0-9._\/-]{1,64}$/,
   timestamp: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/,
   version: /^[0-9a-f-]{1,64}$/,
-  outcome: /^(?:started|activated|failed)$/,
+  /*
+   * FOUR, NOT THREE. `unknown` was added to the catalog_deployment CHECK by
+   * migration 0014 and to deploy-worker.mjs by the same change, and NOT here
+   * — so for seven hours every deploy whose tag could not be read threw out
+   * of this validator instead of recording anything.
+   *
+   * That was worse than the bug it replaced. Before, an unreadable tag was
+   * mislabelled `failed` and the deploy finished; after, it aborted AFTER the
+   * upload had already succeeded, leaving two live Workers with no terminal
+   * row at all. INC-0008 ends with "finding a principle and applying it in
+   * one place is not the same as applying it", and it was then applied in two
+   * places out of three.
+   *
+   * The set here must stay in step with the CHECK in migration 0014 and with
+   * every value deploy-worker.mjs and deploy-cf.mjs can produce;
+   * deploy-safety.test.mjs asserts exactly that, so the next addition cannot
+   * be made in only two places again.
+   */
+  outcome: /^(?:started|activated|failed|unknown)$/,
   holder: /^deploy-[0-9a-f]{10}$/,
   /** Free-ish text, but still no quotes, newlines or backslashes. */
   safeText: /^[A-Za-z0-9 ._@:;,=+()\/-]{1,200}$/,
