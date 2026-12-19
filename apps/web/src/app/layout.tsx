@@ -44,7 +44,7 @@ export const metadata: Metadata = {
     card: 'summary_large_image',
     title: 'HonestTotal — we only make money when you save money.',
     description:
-      'Commission-blind ranking, no payment custody, savings counted only once confirmed. Pre-launch: the method is published, the product is not built.',
+      'Commission-blind ranking, no payment custody, savings counted only once confirmed. One authorised merchant feed is live; comparison between merchants needs a second.',
   },
   robots: { index: true, follow: true },
 };

@@ -200,8 +200,10 @@ export default function CommissionBlindPage() {
               about which parts of that are built and which are still only written down.
             </p>
             <p className="prelaunch" style={{ maxWidth: '58ch' }}>
-              <b>Pre-launch.</b> No ranker exists yet, so the enforcement described here is
-              specified rather than running. §05 states exactly what does and does not exist today.
+              <b>One merchant.</b> A ranker now exists and runs: six named orders, none of which is
+              given commission data. What cannot be demonstrated yet is the thing that only matters
+              with competitors — commission cannot move a position when there is only one merchant
+              to position. §05 states exactly what does and does not exist today.
             </p>
           </div>
         </section>

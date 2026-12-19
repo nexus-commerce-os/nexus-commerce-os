@@ -335,8 +335,10 @@ export default function NexusLanding() {
                * can prove, borrowed social proof would be the first lie told.
                */}
               <p className="prelaunch">
-                <b>Pre-launch.</b> No users yet, and no merchant partnerships yet — we will not
-                invent either. Every figure on this page is one we can defend.
+                <b>One merchant, no reporting.</b> One affiliate partnership is live (Soundcore, via
+                CJ Affiliate); whether anything has been bought through it is unknown to us, because
+                commission reporting is not connected. We will not invent either number. Every
+                figure on this page is one we can defend.
               </p>
             </div>
 
