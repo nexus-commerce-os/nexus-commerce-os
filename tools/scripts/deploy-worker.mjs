@@ -291,16 +291,50 @@ function readLive() {
   return { ok: true, deploymentId: newest.id ?? null, versions };
 }
 
-function versionTag(versionId) {
-  const r = wrangler('versions', 'view', versionId, '--name', target.name, '--json');
-  const start = r.out.indexOf('{');
-  if (start === -1) return null;
-  try {
-    const v = JSON.parse(r.out.slice(start));
-    return v.annotations?.['workers/tag'] ?? v.tag ?? null;
-  } catch {
-    return null;
+/*
+ * THREE ANSWERS, NOT TWO. This returned `null` for "Cloudflare has no tag on
+ * that version" AND for "the API timed out", and the caller compared that
+ * null to the commit SHA — so an unreadable answer was reported as a
+ * provenance FAILURE and written to the ledger as outcome=failed. On
+ * 19 December that happened twice in a row while the network was dropping:
+ * both Workers were live, correctly tagged, and the ledger said they had
+ * failed. A provenance record that cries wolf gets ignored, which costs
+ * exactly what INC-0003 cost.
+ *
+ *   read       Cloudflare answered and the version carries this tag
+ *   absent     Cloudflare answered and there is NO tag — a real failure
+ *   unreadable we could not ask; we know nothing, and must not guess
+ *
+ * The retry is here and not at the call site because a timeout is the common
+ * case and one more question usually settles it.
+ */
+/* A blocking pause, the same trick this script already uses to wait. */
+function sleepSeconds(seconds) {
+  execFileSync(process.execPath, ['-e', `setTimeout(()=>{},${Math.round(seconds * 1000)})`], {
+    stdio: 'ignore',
+  });
+}
+
+function versionTag(versionId, attempts = 3) {
+  let lastDetail = 'no attempt made';
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const r = wrangler('versions', 'view', versionId, '--name', target.name, '--json');
+    const start = r.out.indexOf('{');
+    if (start === -1) {
+      lastDetail = `wrangler printed no JSON (exit ${r.code})`;
+    } else {
+      try {
+        const v = JSON.parse(r.out.slice(start));
+        const tag = v.annotations?.['workers/tag'] ?? v.tag ?? null;
+        // Answered. An empty tag here is a fact, not a failure to ask.
+        return tag === null || tag === '' ? { status: 'absent' } : { status: 'read', tag };
+      } catch (error) {
+        lastDetail = `unparseable JSON: ${error.message}`;
+      }
+    }
+    if (attempt < attempts) sleepSeconds(5 * attempt);
   }
+  return { status: 'unreadable', detail: lastDetail };
 }
 
 /* ------------------------------------------------------------------ main -- */
@@ -453,10 +487,23 @@ async function main() {
   // 10. A nonzero exit is not evidence the upload failed. Ask Cloudflare.
   const live = readLive();
   const liveId = live.ok ? (live.versions[0]?.id ?? null) : null;
-  const liveTag = liveId ? versionTag(liveId) : null;
-  const activated = liveTag === sha;
+  const tagAnswer = liveId ? versionTag(liveId) : { status: 'unreadable', detail: 'no live version id' };
+  const activated = tagAnswer.status === 'read' && tagAnswer.tag === sha;
+  /*
+   * `unknown` is its own outcome. It is NOT activated — we cannot prove the
+   * commit is live, so nothing downstream may read it as proof — and it is
+   * NOT failed, because we never learned that anything went wrong. Whoever
+   * reads this row later needs to know which of the two they are looking at.
+   */
+  const provenance = activated ? 'activated' : tagAnswer.status === 'unreadable' ? 'unknown' : 'failed';
+  const tagShown =
+    tagAnswer.status === 'read'
+      ? tagAnswer.tag
+      : tagAnswer.status === 'absent'
+        ? 'none (Cloudflare answered: no tag)'
+        : `unreadable (${tagAnswer.detail})`;
   console.log(
-    `[live] version ${liveId ?? '?'} tag ${liveTag ?? 'none'} traffic ` +
+    `[live] version ${liveId ?? '?'} tag ${tagShown} traffic ` +
       `${live.ok ? live.versions.map((v) => `${v.id?.slice(0, 8)}=${v.percentage}%`).join(' ') : '?'}`,
   );
 
@@ -473,15 +520,21 @@ async function main() {
       rollbackTarget,
       holder,
       recordedAt: new Date().toISOString().replace(/\.\d{3}Z$/, '.000Z'),
-      outcome: activated ? 'activated' : 'failed',
+      outcome: provenance,
       detail: `${digestNote} wrangler-exit-${shipped.code}`,
     }),
   );
 
   if (!activated) {
     console.error(
-      `\nDEPLOY DID NOT ACTIVATE ${short(sha)}. Live tag is ${liveTag ?? 'none'}.\n` +
-        `${(shipped.log ?? '').slice(-1200)}`,
+      provenance === 'unknown'
+        ? `\nCOULD NOT VERIFY ${short(sha)} — ${tagShown}.\n` +
+            `This is not a failure report. The version may well be live: check with\n` +
+            `  wrangler deployments list --name ${target.name}\n` +
+            `and look for a 100% version tagged ${sha}. Recorded as outcome=unknown.\n` +
+            `${(shipped.log ?? '').slice(-800)}`
+        : `\nDEPLOY DID NOT ACTIVATE ${short(sha)}. Live tag is ${tagShown}.\n` +
+            `${(shipped.log ?? '').slice(-1200)}`,
     );
     process.exit(1);
   }
