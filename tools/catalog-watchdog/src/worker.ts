@@ -32,18 +32,32 @@
  * this Worker's own log. No delivery channel is wired up because adding one
  * would mean either a paid service or a destination only the founder can
  * supply; neither is something to invent. The detection, the de-duplication
- * and the recovery are all here and all tested, so configuring a destination
- * later is a secret and not a rewrite.
+ * and the recovery are all here and all tested, and SINCE 19 DECEMBER 2026 so
+ * is the sending: set ALERT_WEBHOOK_URL and alerts go out. That sentence used
+ * to say "configuring a destination later is a secret and not a rewrite" while
+ * no sender existed, which made it false — setting the secret would have done
+ * nothing. It is true now.
  */
 import type { D1Like } from '../../../services/catalog/dist/worker.js';
 import {
+  alertDestinationRef,
   boundEnvironment,
+  deliverAlerts,
   recordHeartbeat,
   runWatchdog,
 } from '../../../services/catalog/dist/worker.js';
 
 interface Env {
   readonly CATALOG: D1Database;
+  /*
+   * Secrets are reached BY NAME FROM THE DATABASE, never by a name written
+   * here. `catalog_automation_config.alert_webhook_ref` holds the name of the
+   * secret that holds the destination, exactly as
+   * `catalog_feed_source.credential_ref` does for feed credentials, and
+   * `worker-entry-exports.test.mjs` enforces it: a Worker that names a secret
+   * in its own source can drift from wherever that secret is really set.
+   */
+  readonly [secretName: string]: unknown;
 }
 
 const REQUIRED_ENVIRONMENT = 'production';
@@ -121,6 +135,35 @@ export default {
          * yet has found nothing, as far as anyone is concerned.
          */
         detail: result.raised.map((condition) => condition.detail),
+      });
+
+      /*
+       * DELIVERY, after recording and never instead of it. A destination that
+       * rejects the POST must not cost us the row that says what was wrong,
+       * so this runs last and its own failure is logged, not thrown.
+       */
+      const ref = await alertDestinationRef(db);
+      const destination = ref === null ? undefined : env[ref];
+      const delivery = await deliverAlerts(
+        db,
+        new Date(event.scheduledTime),
+        typeof destination === 'string' ? destination : undefined,
+      );
+      log({
+        at,
+        cron: event.cron,
+        outcome: 'delivery',
+        status: delivery.status,
+        delivered: delivery.delivered,
+        /*
+         * The NAME of the secret, which is configuration and safe to log, and
+         * whether a value was actually found under it — the two are different
+         * failures and `no-destination` alone cannot tell them apart.
+         */
+        destinationRef: ref ?? '(catalog_automation_config.alert_webhook_ref is null)',
+        secretPresent: typeof destination === 'string' && destination !== '',
+        /* Never the URL: the detail strings are written not to contain it. */
+        detail: delivery.detail,
       });
     } catch (error) {
       /*

@@ -1,3 +1,17 @@
+export {
+  alertDestinationRef,
+  buildPayload as buildAlertPayload,
+  deliverAlerts,
+  destinationIsAcceptable,
+  httpsPoster,
+  undeliveredAlerts,
+} from './automation/alert-delivery.js';
+export type {
+  AlertPayload,
+  DeliveryOutcome,
+  Poster,
+  UndeliveredAlert,
+} from './automation/alert-delivery.js';
 /*
  * THE WORKER-SAFE SURFACE of this package.
  *

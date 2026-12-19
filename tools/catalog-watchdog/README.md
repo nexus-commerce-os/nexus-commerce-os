@@ -47,10 +47,40 @@ limit, not an oversight.
 
 ## Delivery
 
-**There is no delivery channel wired up.** Adding one means either a paid
-service or a destination only the founder can supply, and neither is something
-to invent. Detection, de-duplication and recovery are all implemented and
-tested, so configuring a destination later is a secret rather than a rewrite.
+**The sender exists as of 19 December 2026. The destination does not.**
+
+```sh
+npx wrangler secret put ALERT_WEBHOOK_URL --name catalog-watchdog
+```
+
+An https URL. Set it and open alerts are POSTed as JSON; leave it unset and the
+watchdog behaves exactly as it always has, logging `delivery: no-destination`
+so that "nothing was sent" is a stated fact rather than an assumption.
+
+**This section used to say that "configuring a destination later is a secret
+rather than a rewrite", and that was false.** `notified_at` had been in the
+table since migration 0009 and nothing ever read it, so setting a secret would
+have done nothing at all. The same shape as INC-0002, where a feed failure was
+recorded where nothing read it, and as INC-0008, where two live Workers were
+recorded as failed. Detection without delivery is a diary, not an alarm.
+
+**What it sends, and what it does not:**
+
+| | |
+|---|---|
+| once per episode | an open fault is sent **once**, not once an hour for ever |
+| escalation | warning → critical **is** sent again; critical → warning is not |
+| batching | every open fault goes in **one** message — five faults is one incident |
+| retries | none of its own; a failed POST leaves the row undelivered, so the next hourly run retries. The failure mode is a late alert, never a lost one |
+| recovery | **not pushed.** Knowing a fault cleared is useful and needs a second piece of state to avoid re-sending it hourly; that was not worth another column. It is in the table |
+| https only | a non-https or malformed destination is refused and never echoed to a log, because a webhook URL usually carries its own token |
+
+**It does not page anyone.** A POST is as far as this goes; whether the other
+end rings a phone is the destination's business.
+
+**Delivery itself is untested against a real endpoint**, because there is no
+endpoint. The decisions above are covered by 12 tests with the POST injected;
+the first real send will be the first real send.
 
 Until then, the alerts are in two places:
 
