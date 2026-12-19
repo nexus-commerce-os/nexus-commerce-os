@@ -392,3 +392,62 @@ copy that nothing re-reads once it is written. In both, every gate was green and
 because nothing in either case was a defect in code — it was code and the world disagreeing, with no
 mechanism that compares them. **The things that stay wrong longest are the things nothing is
 responsible for checking.**
+
+## INC-0006 — The guard written for INC-0005 was too literal to catch INC-0005 again
+
+**1. What happened.** INC-0005 corrected seven surfaces that denied the Soundcore partnership, and
+added `test/commercial-claims.test.mjs` so it could not recur. Nine days later, on 19 December, the
+live HTML still carried the same denial in nineteen page footers, in `/about`'s description,
+`og:title` and `twitter:title`, in the site-wide description and `og:description`, in a `/terms`
+clause, and in a `/commission-blind` card sitting directly beneath a banner that INC-0005 had
+corrected.
+
+**2. Impact.** Nine days during which a visitor arriving from a search result or a shared link was
+told the site was pre-launch with nothing live, while 215 real products were published and every
+outbound link carried CJ tracking. The same understatement as INC-0005, in the surfaces a visitor
+sees *before* arriving.
+
+**3. Detection.** By fetching the live pages and grepping the rendered HTML — the last verification
+step of a routine production sweep, long after the suite was green. Not by a test, not by review,
+and not by the guard built for exactly this.
+
+**4. Root cause.** The guard forbade the string `'Pre-launch.'`, with the trailing period, because
+that is how the banners had written it. Every other occurrence read `· pre-launch` or `pre-launch —
+in writing`. A substring match on a punctuated phrase matched none of them. The guard was not
+broken; it was *narrow*, and narrow in the precise shape of the examples that prompted it.
+
+**5. Why the first fix stopped where it did.** It followed the banners, because the banners were
+what was reported. Footers were not read, metadata was not read, and the body of
+`/commission-blind` was not read even though its own banner was being edited in the same change. A
+page can contradict itself between the fold and the body, and reading only the part being changed
+cannot find that.
+
+**6. The fix.** The rule now forbids the phrase `pre-launch` itself, plus `nothing live`, `nothing
+connected yet` and `before the product exists`. Three sanctioned uses are named individually —
+"pre-launch theatre" twice, where the subject is the practice and not this site, and "pre-launch
+text" in the disclosure page's account of its own history. The matcher gained an `allow` list that
+is stripped from the text before checking, so a forbidden phrase occurring only inside a sanctioned
+one does not register.
+
+**7. What replaced the copy.** Claims true on 19 December, not softer versions of the old ones. The
+guides quote no prices, so the false third clause was deleted rather than reworded. `/about` says
+"one merchant live". The `/commission-blind` card lists what is genuinely still absent — commission
+data, a demonstrable neutrality test, an external audit — and carries a comment recording what it
+used to say.
+
+**8. Verification.** 153 tests, 0 fail. The guard was then proven by reintroducing `· pre-launch`
+into `/about`'s footer: one failure, naming the file and the phrase. Restored, green again.
+
+**9. The lesson, stated without comfort.** INC-0005 concluded that every guard in this project
+pointed at claims that were too strong and none at claims that were too weak. That was correct, and
+the guard built from it inherited the same flaw one level down: it pointed at the *instances* that
+had been found rather than the *class* they belonged to. A test written from a bug report tends to
+encode the report. Finding a principle and applying it in one place is not applying it — the same
+sentence appears in INC-0008 on the other lineage, written the same night about the deployment
+ledger, for the same reason.
+
+**10. Honest limits.** The rule still works on a list of phrases. A future denial worded in words
+nobody has written yet will pass it, exactly as these did. Nothing checks rendered HTML against the
+database state — the only reason this was caught is that a person fetched the pages and read them,
+and that step is not automated and is not scheduled. The narrower hole is closed; the shape of the
+hole is not.
