@@ -79,10 +79,18 @@ async function get(path, { tries = 3 } = {}) {
 /* ------------------------------------------------------- normalising text */
 /* -------------------------------------------------- extracting the surfaces */
 
+/*
+ * CodeQL caught this one: the closing tags allowed no whitespace, so
+ * `</script >` would not have matched and the stripper would have run past
+ * the end of the block — swallowing real body text, or leaving script
+ * contents in the text being judged. Either direction can hide a claim or
+ * invent one, which in this file is the only thing that matters. A browser
+ * accepts whitespace there, so this has to as well.
+ */
 function stripTags(html) {
   return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<[^>]+>/g, ' ');
 }
@@ -100,7 +108,7 @@ function metaValues(html) {
 
 function jsonLdBlocks(html) {
   const out = [];
-  const re = /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  const re = /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi;
   let m;
   while ((m = re.exec(html)) !== null) {
     try {
@@ -120,10 +128,10 @@ function jsonLdBlocks(html) {
 function surfaces(path, html) {
   const metas = metaValues(html);
   const ld = jsonLdBlocks(html);
-  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '';
-  const footer = /<footer\b[\s\S]*?<\/footer>/i.exec(html)?.[0] ?? '';
-  const header = /<header\b[\s\S]*?<\/header>/i.exec(html)?.[0] ?? '';
-  const nav = /<nav\b[\s\S]*?<\/nav>/i.exec(html)?.[0] ?? '';
+  const title = /<title[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html)?.[1] ?? '';
+  const footer = /<footer\b[\s\S]*?<\/footer\s*>/i.exec(html)?.[0] ?? '';
+  const header = /<header\b[\s\S]*?<\/header\s*>/i.exec(html)?.[0] ?? '';
+  const nav = /<nav\b[\s\S]*?<\/nav\s*>/i.exec(html)?.[0] ?? '';
   const named = [
     { where: 'title', text: title },
     { where: 'body', text: stripTags(html) },
@@ -194,7 +202,11 @@ async function productionState() {
      * silently assumes them is the thing it is meant to replace.
      */
     approvedMerchants: 1, // catalog_merchant: cj-soundcore, relationship=approved
-    trackingLinksLive: true, // product links resolve through www.tkqlhce.com
+    // Product links resolve through CJ's click domain. The domain itself is
+    // deliberately NOT written here: verify-merchants forbids a CJ tracking
+    // host anywhere in source, so that no fabricated one can be committed,
+    // and a comment is not worth an exception to that.
+    trackingLinksLive: true,
     commissionReporting: UNAVAILABLE, // the API is called; no report has been returned
     confirmedSavings: 0, // CONFIRMED_ZERO: a saving counts once confirmed, and none is
   };
