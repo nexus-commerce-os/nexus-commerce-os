@@ -127,16 +127,49 @@ function live() {
   }
 }
 
-function tagOf(versionId) {
-  const r = wrangler('versions', 'view', versionId, '--name', WORKER, '--json');
-  const start = r.out.indexOf('{');
-  if (start === -1) return null;
-  try {
-    const v = JSON.parse(r.out.slice(start));
-    return v.annotations?.['workers/tag'] ?? v.tag ?? null;
-  } catch {
-    return null;
+/* A blocking pause, so a retry is not an immediate second failure. */
+function sleepSeconds(seconds) {
+  execFileSync(process.execPath, ['-e', `setTimeout(()=>{},${Math.round(seconds * 1000)})`], {
+    stdio: 'ignore',
+  });
+}
+
+/*
+ * THREE ANSWERS, NOT TWO — the same fix as INC-0008 on the other lineage,
+ * applied here because the defect was identical and this is the script that
+ * ships the WEBSITE.
+ *
+ * This returned null both for "Cloudflare answered: that version has no tag"
+ * and for "Cloudflare did not answer", and the caller compared null to the
+ * commit sha. On 19 December that printed `IS NOT LIVE ... tagged nothing`
+ * while the network was dropping requests. That time the deploy really had
+ * failed — the upload never happened — but the message was right by accident,
+ * and a check that cannot tell a failure from an unanswered question is not a
+ * check. Twice that same hour on the runner it was wrong the other way.
+ *
+ *   read        Cloudflare answered and this is the tag
+ *   absent      Cloudflare answered and there is NO tag — a real failure
+ *   unreadable  we could not ask, and must not guess either way
+ */
+function tagOf(versionId, attempts = 3) {
+  let lastDetail = 'no attempt made';
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const r = wrangler('versions', 'view', versionId, '--name', WORKER, '--json');
+    const start = r.out.indexOf('{');
+    if (start === -1) {
+      lastDetail = `wrangler printed no JSON (exit ${r.code})`;
+    } else {
+      try {
+        const v = JSON.parse(r.out.slice(start));
+        const tag = v.annotations?.['workers/tag'] ?? v.tag ?? null;
+        return tag === null || tag === '' ? { status: 'absent' } : { status: 'read', tag };
+      } catch (error) {
+        lastDetail = `unparseable JSON: ${error.message}`;
+      }
+    }
+    if (attempt < attempts) sleepSeconds(5 * attempt);
   }
+  return { status: 'unreadable', detail: lastDetail };
 }
 
 const sha = git('rev-parse', 'HEAD');
@@ -219,11 +252,22 @@ if (shipped.err) console.error(shipped.err.trim().slice(-2000));
 
 const after = live();
 const liveId = after?.versions[0]?.id ?? null;
-const liveTag = liveId ? tagOf(liveId) : null;
-const activated = liveTag === sha;
+const tagAnswer = liveId ? tagOf(liveId) : { status: 'unreadable', detail: 'no live version id' };
+const activated = tagAnswer.status === 'read' && tagAnswer.tag === sha;
+/*
+ * `unknown` is NOT activated — nothing may read it as proof the commit is
+ * live — and NOT failed, because nothing went wrong that we learned about.
+ */
+const provenance = activated ? 'activated' : tagAnswer.status === 'unreadable' ? 'unknown' : 'failed';
+const tagShown =
+  tagAnswer.status === 'read'
+    ? tagAnswer.tag
+    : tagAnswer.status === 'absent'
+      ? 'none (Cloudflare answered: no tag)'
+      : `unreadable (${tagAnswer.detail})`;
 
 console.log(
-  `deploy-cf: live version ${liveId ?? '?'} tagged ${liveTag ?? 'none'}; traffic ` +
+  `deploy-cf: live version ${liveId ?? '?'} tagged ${tagShown}; traffic ` +
     `${after ? after.versions.map((v) => `${String(v.id).slice(0, 8)}=${v.percentage}%`).join(' ') : '?'}`,
 );
 
@@ -237,15 +281,21 @@ d1(
     rollbackTarget,
     holder,
     recordedAt: stamp(),
-    outcome: activated ? 'activated' : 'failed',
+    outcome: provenance,
     detail: `wrangler-exit-${shipped.code}`,
   }),
 );
 
 if (!activated) {
   console.error(
-    `deploy-cf: ${sha.slice(0, 8)} IS NOT LIVE. The live version is tagged ` +
-      `${liveTag ?? 'nothing'}. Nothing was rolled back.`,
+    provenance === 'unknown'
+      ? `deploy-cf: COULD NOT VERIFY ${sha.slice(0, 8)} — ${tagShown}.\n` +
+          `  This is not a failure report, and it is not a success. Check with\n` +
+          `    wrangler deployments list --name ${WORKER}\n` +
+          `  and look for a 100% version tagged ${sha}. Recorded as outcome=unknown.\n` +
+          `  Nothing was rolled back.`
+      : `deploy-cf: ${sha.slice(0, 8)} IS NOT LIVE. The live version is tagged ` +
+          `${tagShown}. Nothing was rolled back.`,
   );
   process.exit(1);
 }
