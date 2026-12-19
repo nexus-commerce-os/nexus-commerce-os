@@ -171,10 +171,25 @@ export default function HowWeRankPage() {
               readers: a shopper deciding whether to trust a result, and a reviewer deciding whether
               to trust us. Both deserve the same answer.
             </p>
+            {/*
+              THIS BANNER SAID "PRE-LAUNCH. NO MERCHANT FEED, CATALOGUE, OR
+              PARTNERSHIP IS CONNECTED YET."
+
+              That stopped being true on 27 November 2026 and stayed on the page
+              until 19 December, on the one page whose entire purpose is being
+              checkable. The card in §8 had already been corrected; this banner
+              sits above the fold and was missed, which is the more visible of
+              the two. Its cross-reference was stale as well — it pointed at §7,
+              and §7 is now the ordering section.
+
+              What replaces it says the same thing the data says, and no more:
+              one authorised feed, one merchant, and the comparison this site
+              exists to make still not possible on a single merchant.
+            */}
             <p className="prelaunch" style={{ maxWidth: '58ch' }}>
-              <b>Pre-launch.</b> No merchant feed, catalogue, or partnership is connected yet. What
-              follows is the rule the product is built to follow — not a description of something
-              already running. §7 says exactly what is and is not live.
+              <b>One merchant so far.</b> A single authorised feed is live and its products are
+              real. Comparison between merchants is not — that needs a second one. §8 says exactly
+              what is and is not live, in detail.
             </p>
           </div>
         </section>
