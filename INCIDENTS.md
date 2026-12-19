@@ -299,3 +299,107 @@ passed to `wrangler deploy` as a second line of defence, since Cloudflare
 itself will reject an upload that conflicts with remote changes it did not
 expect — but that check is Cloudflare's, and its exact scope is not documented
 in terms this repository can rely on.
+
+---
+
+## INC-0005 — a fix was merged onto the lineage that does not run it, and a real product stayed withheld for twenty-three days
+
+**When.** The defect began 27 November 2026, on the first import run after the
+Soundcore feed went live. The *fix* for it was merged on 12 December, onto
+`release/product-catalog`. It had no effect at all until 19 December, because
+the Worker that imports feeds does not run that lineage's code.
+
+**Impact.** One real, buyable product of an approved merchant
+(SKU `D1301Z21`) was withheld from honesttotal.com for twenty-three days. It
+was rejected once per daily import run, so by 19 December
+`catalog_quarantined_row` held twenty-three rows — which is one product, not
+twenty-three. No reader saw a wrong price and no merchant term was breached;
+the cost was a product we were authorised to list and did not.
+
+**What broke.** The guard rejected an offer whose `IMAGEURL` was empty, on a
+site that renders no product images at all. The missing field cost the reader
+nothing and cost them the product. The record said `["invalid-image-url"]` and
+nothing else — the rule, never which way it was broken — so there was no way to
+tell from the data whether it was a merchant error, an encoding accident or a
+rule we should not have had.
+
+**Why the fix did not take.** The repository carries two lineages that share no
+files, each with its own copy of `services/catalog`. #179 changed the copy on
+`release/product-catalog`, which builds the website. `tools/catalog-runner`
+bundles the copy on `main`, and the runner is what reads feeds and writes
+quarantine rows. Both CI runs were green, both suites passed, and the fix was
+real — on a code path that imports nothing.
+
+**How it was found.** By reading `catalog_quarantined_row` on production while
+checking what a week of unattended cycles had done, and noticing the newest row
+was dated 18 December and still said `["invalid-image-url"]`. Seven days after
+the fix, with the same shape as before it.
+
+**The fix.** #186 ports both halves to `main`, with validation untouched: an
+empty image link is no longer a rejection, a non-empty one that is not a valid
+https URL still is, `isHttpsUrl` is unchanged, and an empty *product* link is
+still fatal because that is how the buyer gets there. Every URL rejection now
+records a classification from a closed vocabulary (`invalid-image-url:not-https`).
+
+**What the classification deliberately does not contain.** Any part of the URL.
+The quarantine table states that it holds no URLs and no prices; a feed URL can
+carry a credential in its query string and more things read that table than
+wrote it. A test feeds in `?token=SUPERSECRET123` and asserts that neither the
+token, the host, nor the parameter name reaches the record.
+
+**What catches it now.** Nothing automatic, and that is the honest answer. The
+tests prove the behaviour on both lineages; they cannot prove that a change
+landed on the lineage that runs it. The practical guard is the question itself:
+**when a fix touches `services/catalog`, ask which Worker bundles the copy you
+changed.** The runner and the watchdog bundle `main`. The website bundles
+`release/product-catalog`.
+
+**Honest limits.** The port does not retroactively publish the product. It will
+appear at the next import run after the runner is deployed with this code; the
+twenty-three existing quarantine rows stay as history, and the reader of
+`listQuarantine` reads both the old bare-array shape and the new one rather
+than rewriting them.
+
+---
+
+## INC-0006 — a repaired feed went on reporting a fault that had been fixed a week earlier
+
+**When.** From the INC-0002 recovery on 11 December until 19 December 2026.
+Eight days, fourteen successful import runs.
+
+**Impact.** No customer impact. The cost was to monitoring, which is a cost
+worth recording: `catalog_feed_source` showed `consecutive_failures = 0` beside
+`last_failure_reason = 'D1_ERROR: no such column: config_fingerprint …'`, and
+the watchdog reports that reason next to the count. For eight days the row told
+anyone who looked that a working feed was broken.
+
+**What broke.** `recordHealth` in `services/catalog/src/automation/sync-cycle.ts`
+had two branches. The failure branch wrote `consecutive_failures + 1`,
+`last_failure_at` and `last_failure_reason`. The success branch reset the
+counter and `last_attempt_at` — and left the other two exactly as they were.
+
+**Why it is worse than untidy.** A monitor that repeats a fault somebody already
+fixed teaches its reader to discount it. The next real failure arrives looking
+like the stale one, and the habit formed over eight days is to ignore it.
+
+**How it was found.** By reading the feed-source row on production while
+checking whether a week of unattended cycles had succeeded. The success and the
+error string were in the same row, contradicting each other.
+
+**The fix.** #186. A success now clears `last_failure_reason` and
+`last_failure_at` along with the counter. These two columns answer "why is this
+source failing NOW" — they are state, not history.
+
+**Why clearing them loses nothing.** `catalog_import_run` keeps every attempt
+with its own status and timestamps. A stale reason preserves no history; it only
+makes the present wrong.
+
+**What catches it now.** A test in `sync-cycle.test.mjs` fails a source, asserts
+the reason and timestamp are recorded, then succeeds it and asserts both are
+null. The existing test only ever checked the counter, which is how a half-reset
+passed for eight days.
+
+**Honest limits.** The fix applies from the next successful run after the runner
+is deployed. The stale string sits in production until then, and clearing it by
+hand was deliberately not done: a fix that is only applied by hand is not
+applied.
