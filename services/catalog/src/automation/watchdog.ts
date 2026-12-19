@@ -46,11 +46,26 @@ export interface PipelineObservation {
     /** Offers active BEFORE that import, so a share can be computed. */
     readonly offersActiveBefore: number;
   } | null;
+  /*
+   * MERCHANTS WHOSE PERMISSION IS LOAD-BEARING. One row per merchant that
+   * either still has active offers or is still marked approved, because those
+   * are the two ways a permission problem reaches a customer: products live
+   * under rights we have not confirmed, or rights we know are gone that the
+   * catalogue has not caught up with yet.
+   */
+  readonly merchants: readonly {
+    readonly id: string;
+    readonly relationship: string;
+    /** When approval was last CONFIRMED, not when it was last asked. */
+    readonly verifiedAt: string | null;
+    readonly activeOffers: number;
+  }[];
 }
 
 export interface AlertCondition {
   readonly key: string;
-  readonly kind: 'missed_cron' | 'cycle_failed' | 'source_failing' | 'catalogue_shrank';
+  readonly kind:
+    'missed_cron' | 'cycle_failed' | 'source_failing' | 'catalogue_shrank' | 'permission_stale';
   readonly severity: 'warning' | 'critical';
   readonly detail: string;
 }
@@ -68,6 +83,19 @@ export interface AlertCondition {
  * twenty-four could not tell one missed cycle from two.
  */
 export const MISSED_CYCLE_AFTER_HOURS = 14;
+
+/*
+ * HOW STALE IS A STALE PERMISSION. The runner asks CJ twice a day, so
+ * seventy-two hours is six consecutive checks that failed to confirm — far
+ * past anything a provider outage or a rate limit explains, and still short of
+ * a week of selling under rights nobody has verified.
+ *
+ * This is NOT the auto-disable. Nothing here withdraws a product: an
+ * unconfirmed permission and a withdrawn permission are different facts, and
+ * only the second may act. This condition exists so the first stops being
+ * invisible, which is what it was for twenty-two days.
+ */
+export const PERMISSION_STALE_AFTER_HOURS = 72;
 
 /*
  * Three consecutive failures, not one. A single failed retrieval is routine —
@@ -200,6 +228,65 @@ export function assess(observation: PipelineObservation, now: Date): readonly Al
     }
   }
 
+  /* ── selling under rights nobody has confirmed, or has confirmed are gone ── */
+  for (const merchant of observation.merchants) {
+    /*
+     * CONFIRMED LOSS THAT IS STILL SELLING. The runner marks the row the
+     * moment CJ says the rights are gone, but products only leave at the next
+     * publication. Between those two moments the catalogue is offering goods
+     * under rights we know we do not have, and that is the most serious thing
+     * this file can say.
+     */
+    if (merchant.relationship !== 'approved' && merchant.activeOffers > 0) {
+      conditions.push({
+        key: `permission-lost-${merchant.id}`,
+        kind: 'permission_stale',
+        severity: 'critical',
+        detail:
+          `${merchant.id} is recorded as "${merchant.relationship}" and still has ` +
+          `${merchant.activeOffers} active offer(s). Publication removes them at the next ` +
+          'cycle; until then the catalogue is selling under rights we know are gone',
+      });
+      continue;
+    }
+
+    if (merchant.relationship !== 'approved') continue;
+
+    /*
+     * APPROVED, BUT WHEN WAS THAT LAST TRUE? A null here is not a merchant
+     * who failed a check — it is one nobody has ever checked, and saying
+     * "never" is the whole point. Soundcore sat at a 27 November timestamp for
+     * twenty-two days and no part of this system mentioned it.
+     */
+    const confirmed = merchant.verifiedAt === null ? null : Date.parse(merchant.verifiedAt);
+    if (confirmed === null || !Number.isFinite(confirmed)) {
+      conditions.push({
+        key: `permission-unverified-${merchant.id}`,
+        kind: 'permission_stale',
+        severity: 'warning',
+        detail:
+          `${merchant.id} is marked approved but its approval has never been confirmed ` +
+          `against the network (verified_at is ${merchant.verifiedAt === null ? 'null' : 'unreadable'})`,
+      });
+      continue;
+    }
+
+    const hours = (now.getTime() - confirmed) / 3_600_000;
+    if (hours > PERMISSION_STALE_AFTER_HOURS) {
+      conditions.push({
+        key: `permission-stale-${merchant.id}`,
+        kind: 'permission_stale',
+        // A warning: unconfirmed is not withdrawn, and treating it as though
+        // it were is the mistake the whole status vocabulary exists to avoid.
+        severity: 'warning',
+        detail:
+          `${merchant.id} was last confirmed approved ${Math.floor(hours)}h ago ` +
+          `(${merchant.verifiedAt}), past the ${PERMISSION_STALE_AFTER_HOURS}h threshold. ` +
+          'The relationship may well be fine; what is certain is that nobody has checked',
+      });
+    }
+  }
+
   return conditions;
 }
 
@@ -327,6 +414,30 @@ export async function observe(db: Db): Promise<PipelineObservation> {
    * sent, while the question here is how much of OUR catalogue went away.
    * Those differ by the quarantined rows and by anything the feed added.
    */
+  /*
+   * Merchants whose permission matters right now. A merchant with no active
+   * offers and no approval is dormant configuration, not a risk.
+   */
+  const merchants = await db
+    .prepare(
+      `SELECT m.id,
+              m.relationship,
+              m.verified_at,
+              (SELECT COUNT(*) FROM catalog_merchant_offer AS o
+                WHERE o.merchant_id = m.id AND o.state = 'active') AS active_offers
+         FROM catalog_merchant AS m
+        WHERE m.relationship = 'approved'
+           OR EXISTS (SELECT 1 FROM catalog_merchant_offer AS o2
+                       WHERE o2.merchant_id = m.id AND o2.state = 'active')
+        ORDER BY m.id`,
+    )
+    .all<{
+      id: string;
+      relationship: string;
+      verified_at: string | null;
+      active_offers: number;
+    }>();
+
   const removed = Number(imported?.offers_removed ?? 0);
   const before =
     removed + Number(imported?.offers_updated ?? 0) + Number(imported?.offers_unchanged ?? 0);
@@ -342,6 +453,12 @@ export async function observe(db: Db): Promise<PipelineObservation> {
       id: row.id,
       consecutiveFailures: Number(row.consecutive_failures ?? 0),
       lastFailureReason: row.last_failure_reason,
+    })),
+    merchants: merchants.results.map((row) => ({
+      id: row.id,
+      relationship: String(row.relationship),
+      verifiedAt: row.verified_at,
+      activeOffers: Number(row.active_offers ?? 0),
     })),
   };
 }

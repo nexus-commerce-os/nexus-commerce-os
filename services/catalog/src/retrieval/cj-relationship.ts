@@ -38,9 +38,72 @@ export interface CjAdvertiser {
   readonly programUrl: string | null;
 }
 
+/*
+ * SIX ANSWERS, NOT TWO.
+ *
+ * `ok: false` was one bucket holding a revoked relationship and a network
+ * timeout, and acting on it would have been acting on both. Anything that
+ * disables commercial content needs to know which it is looking at, so the
+ * verdict now carries a status and the two groups are named:
+ *
+ *   CONFIRMED LOSS — CJ said so, in words this code recognises
+ *     revoked   the relationship is explicitly ended, declined or removed
+ *     expired   it explicitly lapsed
+ *
+ *   NOT AN ANSWER — nothing was learned, and nothing may be concluded
+ *     auth_failed  our credential was rejected (401/403)
+ *     timeout      the request did not finish
+ *     unknown      anything else, INCLUDING a status string this code does
+ *                  not recognise and an advertiser absent from the response
+ *
+ * The default is `unknown`, deliberately. A status CJ adds next year, or
+ * spells differently, must land in the group that does nothing — never in the
+ * group that withdraws products. The cost of that choice is a revocation
+ * spelled unexpectedly going unnoticed by the auto-disable; the alternative
+ * cost is a timeout taking a live catalogue down, and those are not
+ * comparable.
+ */
+export type PermissionStatus =
+  'approved' | 'revoked' | 'expired' | 'auth_failed' | 'timeout' | 'unknown';
+
+/**
+ * Whether CJ actually told us the rights are gone, as opposed to telling us
+ * nothing. Only this may disable commercial content.
+ */
+export function isConfirmedLoss(status: PermissionStatus): boolean {
+  return status === 'revoked' || status === 'expired';
+}
+
+/*
+ * The only strings that mean a confirmed loss. Compared with punctuation and
+ * spacing removed, because feeds spell these inconsistently — but NOT by
+ * substring, or "notjoined" would also match a hypothetical "notjoinedyet".
+ */
+const REVOKED_WORDS = new Set([
+  'notjoined',
+  'declined',
+  'terminated',
+  'selfremoved',
+  'removed',
+  'deactivated',
+  'closed',
+  'rejected',
+]);
+const EXPIRED_WORDS = new Set(['expired', 'lapsed']);
+
+/** `temp_removed`, `pending`, `extended` and anything unrecognised: unknown. */
+function classifyStatusWord(value: string | null): Exclude<PermissionStatus, 'approved'> {
+  if (value === null) return 'unknown';
+  const word = value.toLowerCase().replace(/[^a-z]/g, '');
+  if (REVOKED_WORDS.has(word)) return 'revoked';
+  if (EXPIRED_WORDS.has(word)) return 'expired';
+  return 'unknown';
+}
+
 export type RelationshipVerdict =
   | {
       readonly ok: true;
+      readonly status: 'approved';
       readonly advertiser: CjAdvertiser;
       readonly checkedAt: string;
       /** What to record against the merchant row, in words a human reads. */
@@ -48,6 +111,7 @@ export type RelationshipVerdict =
     }
   | {
       readonly ok: false;
+      readonly status: Exclude<PermissionStatus, 'approved'>;
       readonly reason: string;
       readonly advertiser: CjAdvertiser | null;
       readonly checkedAt: string;
@@ -83,6 +147,9 @@ export async function verifyAdvertiserRelationship(
   if (options.token.trim() === '') {
     return {
       ok: false,
+      // Not `unknown`: a missing credential is a fact about us, and naming it
+      // separately is what stops it being read as a fact about the merchant.
+      status: 'auth_failed',
       reason: 'no personal access token was provided',
       advertiser: null,
       checkedAt,
@@ -106,9 +173,15 @@ export async function verifyAdvertiserRelationship(
       redirect: 'manual',
     });
   } catch (error) {
+    // An abort is OUR timer firing, so it is a timeout and nothing else.
+    const aborted =
+      controller.signal.aborted || (error instanceof Error && error.name === 'AbortError');
     return {
       ok: false,
-      reason: `the lookup failed: ${error instanceof Error ? error.message : String(error)}`,
+      status: aborted ? 'timeout' : 'unknown',
+      reason: aborted
+        ? `the lookup did not finish within ${options.timeoutMs ?? 30_000}ms`
+        : `the lookup failed: ${error instanceof Error ? error.message : String(error)}`,
       advertiser: null,
       checkedAt,
     };
@@ -119,15 +192,27 @@ export async function verifyAdvertiserRelationship(
   if (response.status >= 300 && response.status < 400) {
     return {
       ok: false,
+      status: 'unknown',
       reason: `CJ redirected the advertiser lookup (${response.status}); a token is never followed elsewhere`,
       advertiser: null,
       checkedAt,
     };
   }
   if (!response.ok) {
+    /*
+     * 401 and 403 are about the credential, not the relationship. CJ returns
+     * 403 both for a token without scope and for a token that is fine but
+     * whose publisher is not allowed to ask about this advertiser — and those
+     * are indistinguishable from here, which is exactly why neither disables
+     * anything. 429 and 5xx are the provider having a bad day.
+     */
+    const credentialRejected = response.status === 401 || response.status === 403;
     return {
       ok: false,
-      reason: `CJ answered ${response.status} to the advertiser lookup`,
+      status: credentialRejected ? 'auth_failed' : 'unknown',
+      reason: credentialRejected
+        ? `CJ rejected the credential with ${response.status}; this says nothing about the relationship`
+        : `CJ answered ${response.status} to the advertiser lookup`,
       advertiser: null,
       checkedAt,
     };
@@ -137,6 +222,13 @@ export async function verifyAdvertiserRelationship(
   if (advertiser === null) {
     return {
       ok: false,
+      /*
+       * NOT `revoked`, however much it looks like one. An advertiser missing
+       * from a lookup response is a response we cannot read — a changed
+       * payload shape would produce exactly this — and a catalogue must not
+       * come down because a parser stopped recognising its input.
+       */
+      status: 'unknown',
       reason: `advertiser ${options.advertiserId} was not in the lookup response`,
       advertiser: null,
       checkedAt,
@@ -144,17 +236,29 @@ export async function verifyAdvertiserRelationship(
   }
 
   if (advertiser.relationshipStatus !== 'joined') {
+    const status = classifyStatusWord(advertiser.relationshipStatus);
     return {
       ok: false,
-      reason: `relationship-status is "${advertiser.relationshipStatus ?? 'absent'}", not "joined"`,
+      status,
+      reason:
+        `relationship-status is "${advertiser.relationshipStatus ?? 'absent'}", not "joined"` +
+        (status === 'unknown'
+          ? ' — and this code does not recognise that word, so it concludes nothing from it'
+          : ''),
       advertiser,
       checkedAt,
     };
   }
   if (advertiser.accountStatus !== 'active') {
+    const status = classifyStatusWord(advertiser.accountStatus);
     return {
       ok: false,
-      reason: `account-status is "${advertiser.accountStatus ?? 'absent'}", not "active"`,
+      status,
+      reason:
+        `account-status is "${advertiser.accountStatus ?? 'absent'}", not "active"` +
+        (status === 'unknown'
+          ? ' — and this code does not recognise that word, so it concludes nothing from it'
+          : ''),
       advertiser,
       checkedAt,
     };
@@ -162,6 +266,7 @@ export async function verifyAdvertiserRelationship(
 
   return {
     ok: true,
+    status: 'approved',
     advertiser,
     checkedAt,
     evidence:
