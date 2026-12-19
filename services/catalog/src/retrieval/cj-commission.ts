@@ -337,3 +337,72 @@ export function describeCommissionReport(report: CommissionReport): string {
     `commission ${commissionAmount.amount.toFixed(2)} ${commissionAmount.currency}`
   );
 }
+
+/*
+ * PERSISTING THE ANSWER.
+ *
+ * `describeCommissionReport` made the result readable; it did not make it
+ * READABLE LATER. The line went to the Worker log and nowhere else, and this
+ * account's credential has no observability scope, so the answer was gone
+ * from anywhere anyone could query within minutes of being obtained.
+ *
+ * This writes the same report to `catalog_commission_report` so that "has
+ * this site earned anything, and was CJ actually asked?" can be answered by a
+ * query instead of by catching a log live.
+ *
+ * It preserves the distinction the whole file is built around: `known` with
+ * zeroes writes a count of 0 and no reason; `unknown` writes the reason and
+ * leaves every amount NULL, so there is no zero in a column for anybody to
+ * mistake for an answer.
+ */
+export function recordCommissionReportSql(
+  report: CommissionReport,
+  recordedAt: string,
+  credentialRef: string | null,
+): { sql: string; values: unknown[] } {
+  const sql =
+    `INSERT INTO catalog_commission_report ` +
+    `(recorded_at, window_from, window_to, state, reason, credential_ref, ` +
+    `commission_count, sale_amount, commission_amount, currency) ` +
+    `VALUES (?,?,?,?,?,?,?,?,?,?)`;
+
+  if (report.state === 'unknown') {
+    return {
+      sql,
+      values: [
+        recordedAt,
+        report.from,
+        report.to,
+        'unknown',
+        report.reason,
+        credentialRef,
+        null,
+        null,
+        null,
+        null,
+      ],
+    };
+  }
+
+  const { commissionCount, saleAmount, commissionAmount } = report.totals;
+  return {
+    sql,
+    values: [
+      recordedAt,
+      report.from,
+      report.to,
+      'known',
+      null,
+      credentialRef,
+      commissionCount,
+      /*
+       * The amount as CJ stated it, as text. Not minor units: CJ's own field
+       * is a decimal and converting it here would be this file inventing a
+       * precision the provider did not state.
+       */
+      saleAmount.amount.toFixed(2),
+      commissionAmount.amount.toFixed(2),
+      commissionAmount.currency,
+    ],
+  };
+}

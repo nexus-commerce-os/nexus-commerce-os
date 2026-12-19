@@ -18,7 +18,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { commissionQuery, describeCommissionReport, fetchCommissionReport } from '../dist/index.js';
+import {
+  commissionQuery,
+  describeCommissionReport,
+  fetchCommissionReport,
+  recordCommissionReportSql,
+} from '../dist/index.js';
+import { createSqliteD1, d1Schema } from './helpers/sqlite-d1.mjs';
 
 const WINDOW = { from: '2026-12-01', to: '2026-12-11' };
 const BASE = { token: 'pat-test', publisherCid: '8038031', ...WINDOW };
@@ -300,4 +306,117 @@ test('NOTHING HERE CREATES A CLICK OR AN ORDER: it only reads', async () => {
     /click|impression|createOrder|track/i,
     'and it asks for records, never creating activity',
   );
+});
+
+/*
+ * PERSISTENCE — because the log is not readable later.
+ *
+ * Workers Logs retention is enabled on the runner, and this account's
+ * credential has no observability scope: the API answers
+ * `no_access_to_workers_observability`. So the commission answer existed only
+ * in a line nobody could retrieve. These tests pin the one property that
+ * matters in the stored form: A MEASURED ZERO AND AN UNANSWERED QUESTION MUST
+ * NOT BOTH BECOME "0".
+ */
+test('a MEASURED ZERO stores a count of 0 and no reason', async () => {
+  const db = createSqliteD1(await d1Schema());
+  const report = {
+    state: 'known',
+    from: '2026-11-19',
+    to: '2026-12-19',
+    totals: {
+      commissionCount: 0,
+      saleAmount: { amount: 0, currency: 'USD' },
+      commissionAmount: { amount: 0, currency: 'USD' },
+    },
+  };
+  const { sql, values } = recordCommissionReportSql(
+    report,
+    '2026-12-20T02:17:12.000Z',
+    'CJ_PERSONAL_ACCESS_TOKEN',
+  );
+  await db
+    .prepare(sql)
+    .bind(...values)
+    .run();
+
+  const rows = await db.prepare('SELECT * FROM catalog_commission_report').all();
+  const row = rows.results[0];
+  assert.equal(row.state, 'known');
+  assert.equal(Number(row.commission_count), 0);
+  assert.equal(row.reason, null, 'a measured zero has no reason to be unknown');
+  assert.equal(row.credential_ref, 'CJ_PERSONAL_ACCESS_TOKEN');
+});
+
+test('an UNANSWERED QUESTION stores the reason and leaves every amount NULL', async () => {
+  const db = createSqliteD1(await d1Schema());
+  const { sql, values } = recordCommissionReportSql(
+    { state: 'unknown', from: '2026-11-19', to: '2026-12-19', reason: 'CJ answered 403' },
+    '2026-12-20T02:17:12.000Z',
+    'CJ_PERSONAL_ACCESS_TOKEN',
+  );
+  await db
+    .prepare(sql)
+    .bind(...values)
+    .run();
+
+  const rows = await db.prepare('SELECT * FROM catalog_commission_report').all();
+  const row = rows.results[0];
+  assert.equal(row.state, 'unknown');
+  assert.match(row.reason, /403/);
+  assert.equal(row.commission_count, null, 'THE POINT: no zero for anyone to add up');
+  assert.equal(row.sale_amount, null);
+  assert.equal(row.commission_amount, null);
+  assert.equal(row.currency, null);
+});
+
+test('the schema refuses a row that claims to be known without a count', async () => {
+  const db = createSqliteD1(await d1Schema());
+  await assert.rejects(() =>
+    db
+      .prepare(
+        `INSERT INTO catalog_commission_report
+           (recorded_at, window_from, window_to, state, reason, commission_count)
+         VALUES ('2026-12-20T02:17:12.000Z','2026-11-19','2026-12-19','known',NULL,NULL)`,
+      )
+      .run(),
+  );
+  await assert.rejects(
+    () =>
+      db
+        .prepare(
+          `INSERT INTO catalog_commission_report
+             (recorded_at, window_from, window_to, state, reason, commission_count)
+           VALUES ('2026-12-20T02:17:12.000Z','2026-11-19','2026-12-19','unknown',NULL,NULL)`,
+        )
+        .run(),
+    undefined,
+    'an unknown with no reason is the exact ambiguity this table exists to prevent',
+  );
+});
+
+test('the stored amount is CJ figure as stated, never converted to minor units', async () => {
+  const db = createSqliteD1(await d1Schema());
+  const { sql, values } = recordCommissionReportSql(
+    {
+      state: 'known',
+      from: '2026-11-19',
+      to: '2026-12-19',
+      totals: {
+        commissionCount: 2,
+        saleAmount: { amount: 149.98, currency: 'USD' },
+        commissionAmount: { amount: 7.49, currency: 'USD' },
+      },
+    },
+    '2026-12-20T02:17:12.000Z',
+    'CJ_PERSONAL_ACCESS_TOKEN',
+  );
+  await db
+    .prepare(sql)
+    .bind(...values)
+    .run();
+  const rows = await db.prepare('SELECT * FROM catalog_commission_report').all();
+  assert.equal(rows.results[0].sale_amount, '149.98');
+  assert.equal(rows.results[0].commission_amount, '7.49');
+  assert.equal(rows.results[0].currency, 'USD');
 });
