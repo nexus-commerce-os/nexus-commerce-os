@@ -4,7 +4,7 @@ One page, rewritten rather than appended to. It answers: what is live, from
 which commit, what is open, what is blocked, and what to do next. Everything
 here is measured; anything unverified says so.
 
-**Last updated: 19 December 2026, 00:40 UTC.**
+**Last updated: 19 December 2026, 00:55 UTC.**
 
 ## What is live in production
 
@@ -12,16 +12,15 @@ here is measured; anything unverified says so.
 | --- | --- | --- | --- |
 | `honesttotal-catalog-runner` | `3f3e8534` | `589a03529f2e4137f1e95db2d340bfc4ad71eed2` | 19 Dec 00:29 UTC |
 | `honesttotal-catalog-watchdog` | `940c06c5` | `589a03529f2e4137f1e95db2d340bfc4ad71eed2` | 19 Dec 00:31 UTC |
-| `honesttotal` (the website) | `80c07642` | **untagged** | 11 Dec 15:39 UTC |
+| `honesttotal` (the website) | `122902df` | `03ad84cf498cc80c51fcd628d18975509241975b` | 19 Dec 00:41 UTC |
 
-The first two are the first deploys made through `tools/scripts/deploy-worker.mjs`,
-and the first whose live version can be traced to a commit **from Cloudflare
-alone** — `wrangler deployments list` prints the tag. The website predates that
-and carries no tag, which is exactly the gap INC-0003 and INC-0004 were about;
-it is the next deploy.
+All three are now traceable to a commit **from Cloudflare alone** —
+`wrangler deployments list` prints the tag. Before today none of them were,
+which is exactly the gap INC-0003 could not close and INC-0004 answered with
+"unrecoverable".
 
 Rollback targets recorded at deploy time: runner `521e378f`, watchdog
-`8a9c7413`.
+`8a9c7413`, website `80c07642`.
 
 ## Data, measured on production D1
 
@@ -76,16 +75,27 @@ In the order they unblock work, with full instructions in
 Nothing in the engineering backlog is waiting on these. They are the only
 things that cannot be done without an account holder.
 
+## Verified live on honesttotal.com this morning
+
+- **The sort menu names what it orders by.** "Cheapest" is gone (0 occurrences
+  on the page). `item_price_asc` returns 990 → 1999 → 1999 → 2199 minor units
+  and `item_price_desc` returns 649800 → 639800 → 429900 → 349800; page 2 of
+  ascending starts at 4499, above page 1's largest, so the order holds **across
+  pages** and not only on the first.
+- **`price_drop` matches the database.** The top four by drop are 5918, 5001,
+  4706 and 4667 basis points in D1, and the live API returns those same four
+  products in that order.
+- **Cards say `item price`**, never a delivered total, because no offer has a
+  verified delivered total.
+- **The summary API carries the watchdog pulse**, so the external heartbeat can
+  now see a watchdog-only outage.
+
 ## Next executable task
 
-1. Deploy the website from `release/product-catalog` — the first tagged web
-   deploy, and it carries five merged-but-undeployed changes, including the
-   named sort options customers still cannot see (the live page still reads
-   "Cheapest").
-2. Then tighten `.github/workflows/automation-heartbeat.yml`: a missing
-   `watchdogCheckedAt` is a NOTE today because the field was not live. After
-   the web deploy it is live, and a missing one becomes a failure.
-3. Verify the 02:17 UTC import run republishes `D1301Z21` (INC-0005).
+1. Verify the 02:17 UTC import run republishes `D1301Z21` (INC-0005). A watch
+   is armed for it.
+2. Merge the remaining documentation PRs (#187, #188) and the two corrections
+   opened after the deploy.
 
 ## Standing rules that are easy to lose
 
