@@ -107,8 +107,8 @@ export default function ForDevelopersPage() {
                     No price will be served through this API that was not read from a
                     merchant&rsquo;s own feed and stamped with the time it was read &mdash; so a
                     hallucinated price cannot reach you. That rule is already in force on the
-                    catalogue, where every published price carries its verification time. What
-                    does not exist yet is this API.
+                    catalogue, where every published price carries its verification time. What does
+                    not exist yet is this API.
                   </AgentPoint>
                 </div>
               </div>
