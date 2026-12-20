@@ -2074,12 +2074,30 @@ function renderDetail(
     detail.categorySlug === null
       ? ''
       : hasPage
-        ? ` · <a href="${escapeHtml(
+        ? `<a href="${escapeHtml(
             categoryUrl(detail.categorySlug).slice(ORIGIN.length),
           )}">${escapeHtml(detail.categorySlug)}</a>`
-        : ` · <a href="/products?category=${encodeURIComponent(
+        : `<a href="/products?category=${encodeURIComponent(
             detail.categorySlug,
           )}">${escapeHtml(detail.categorySlug)}</a>`;
+
+  /*
+   * THE SEPARATOR BELONGS TO THE JOIN, NOT TO THE PART.
+   *
+   * Each piece used to carry its own leading " · ", which works only while
+   * every piece is present. The brand can now legitimately be absent — 19 of
+   * 215 products state none — and the lede opened with a dangling separator:
+   *   " · ttshop-headphone · Data verified …"
+   * Building the parts and joining them once makes an absent part absent
+   * rather than visible, whichever one it is.
+   */
+  const lede = [
+    ledeBrand === null ? '' : escapeHtml(ledeBrand),
+    categoryLabel,
+    `Data verified ${when(detail.dataVerifiedAt)}`,
+  ]
+    .filter((part) => part !== '')
+    .join(' · ');
 
   const alsoHere =
     related.items.length === 0
@@ -2096,9 +2114,7 @@ function renderDetail(
     detail.categorySlug === null ? '' : ` › ${escapeHtml(detail.categorySlug)}`
   } › ${escapeHtml(detail.title)}</nav>
     <h1>${escapeHtml(detail.title)}</h1>
-    <p class="ht-lede">${
-      ledeBrand === null ? '' : escapeHtml(ledeBrand)
-    }${categoryLabel} · Data verified ${when(detail.dataVerifiedAt)}</p>
+    <p class="ht-lede">${lede}</p>
     <h2>Offers</h2>
     ${offers}
     ${specs}
