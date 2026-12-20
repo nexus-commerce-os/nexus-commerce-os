@@ -39,7 +39,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -546,13 +546,34 @@ async function main() {
     d1(terminalRow);
   } catch (error) {
     ledgerWritten = false;
+    /*
+     * The statement goes to a FILE and the printed command reads it with
+     * --file. The first draft of this interpolated the SQL into a
+     * double-quoted --command and escaped `"` by hand; CodeQL pointed out it
+     * did not escape backslashes, and it was right in a way that mattered:
+     * the single purpose of this line is to be pasted, so a command that is
+     * subtly wrong is worse than no command at all. Adding a second
+     * .replace() would have fixed today's input and left the shape — shell
+     * quoting assembled by hand, differently wrong on PowerShell and bash.
+     * A file has no quoting.
+     */
+    let sqlPath = null;
+    try {
+      sqlPath = join(mkdtempSync(join(tmpdir(), 'ht-ledger-')), `close-${short(sha)}.sql`);
+      writeFileSync(sqlPath, `${terminalRow};\n`, 'utf8');
+    } catch {
+      sqlPath = null;
+    }
     console.error(
       `\nLEDGER INCOMPLETE — THE DEPLOY ITSELF IS NOT IN DOUBT.\n` +
         `${target.name} version ${liveId ?? '?'} is live (see [live] above); what failed is ` +
         `recording it: ${error.message}\n` +
         `The ledger now holds a 'started' row for ${short(sha)} with no terminal row, which ` +
-        `provenance checks read as an unfinished deploy. Close it by hand with:\n\n` +
-        `  wrangler d1 execute ${DB} --remote --command "${terminalRow.replace(/"/g, '\\"')}"\n\n` +
+        `provenance checks read as an unfinished deploy. Close it with:\n\n` +
+        (sqlPath === null
+          ? `  (the statement could not be written to a temporary file either; it is the ` +
+            `INSERT that recordDeploymentSql() builds for outcome='${provenance}')\n\n`
+          : `  wrangler d1 execute ${DB} --remote --file ${sqlPath}\n\n`) +
         `Do NOT redeploy to fix this. The Worker is already the one you wanted.`,
     );
   }

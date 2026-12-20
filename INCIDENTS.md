@@ -659,7 +659,14 @@ rollback of something that was fine.
   link is routine, and a single attempt made every row a coin toss.
 - The terminal write is wrapped. On failure the script prints **`LEDGER
   INCOMPLETE — THE DEPLOY ITSELF IS NOT IN DOUBT`**, names the live version,
-  prints the exact SQL that closes the ledger, and says **do not redeploy**.
+  writes the closing statement to a file, prints a `wrangler … --file` command
+  that reads it, and says **do not redeploy**. The first draft interpolated
+  the SQL into a double-quoted `--command` and hand-escaped `"`; CodeQL
+  pointed out that it did not escape backslashes. It was right in a way that
+  mattered, because the single purpose of that line is to be pasted, and a
+  command that is subtly wrong is worse than no command. A second `.replace()`
+  would have fixed the input and kept the shape — shell quoting assembled by
+  hand, differently wrong on PowerShell and bash. **A file has no quoting.**
 - It exits 3 rather than 1, so a caller can tell "live but unrecorded" from
   "did not deploy".
 - `ACTIVATED …` still prints, with ` LEDGER INCOMPLETE — see above.` appended.
