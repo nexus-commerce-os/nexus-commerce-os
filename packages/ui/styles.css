@@ -2674,6 +2674,25 @@ summary:hover {
   color: #a9b6ae;
 }
 
+/*
+ * The paragraph that says the example is not today.
+ *
+ * Deliberately the brightest text in the panel and set off by a rule,
+ * because it is the one line in this section a reader cannot afford to
+ * skim — the table above it demonstrates a capability the catalogue does
+ * not yet have, and a demonstration that outshines its own caveat is how
+ * an honest page ends up misleading anyway.
+ */
+.ex-today {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #22302a;
+  color: #dceae2;
+}
+.ex-today b {
+  color: #8ce9c4;
+}
+
 /* A ghost button inside the CTA band was invisible: .btn-ghost colours its
    text with --ink, the same token the band uses as its BACKGROUND. Scope a
    variant to the band rather than changing the button primitive.

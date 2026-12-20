@@ -124,7 +124,7 @@ const FAQ = [
   },
   {
     q: 'What is actually running today?',
-    a: 'One authorised merchant feed, the catalogue built from it, and the ranking. The feed is Soundcore through CJ Affiliate; it is imported twice a day and 215 products are published from it, each carrying the time its price was read. What is NOT running is comparison between merchants — that needs a second one — and commission reporting, so we cannot tell you what has been earned rather than that nothing has. The worked example further down this page uses illustrative figures and says so where it does; prices on product pages are real.',
+    a: 'One authorised merchant feed, the catalogue built from it, and the ranking. The feed is Soundcore through CJ Affiliate; it is imported twice a day and the products published from it each carry the time their price was read. The catalogue states how many there are at the top of the products page, which is read when that page is served \u2014 a count written into this sentence would be wrong by the next import, and was. What is NOT running is comparison between merchants — that needs a second one — and commission reporting, so we cannot tell you what has been earned rather than that nothing has. The worked example further down this page uses illustrative figures and says so where it does; prices on product pages are real.',
   },
 ];
 
@@ -432,6 +432,28 @@ export default function HowWeRankPage() {
                 until delivery is counted. Merchant A wins on the only number that reaches your
                 account.
               </p>
+              {/*
+               * THE SENTENCE THAT STOPS THIS EXAMPLE OVERSELLING.
+               *
+               * Everything above is true about the rule and false about
+               * today. Every product in the live catalogue is Merchant C:
+               * one merchant, and that merchant states no shipping, so
+               * nothing has a delivered total and nothing can be ranked by
+               * one. A reader who met this table without the next paragraph
+               * would reasonably conclude the site does this now.
+               *
+               * Saying so costs nothing we are entitled to keep. It is also
+               * the one fact a visitor most needs, and burying it under a
+               * demonstration of the mechanism would be the exact move this
+               * page exists to argue against.
+               */}
+              <p className="ex-note ex-today">
+                <b>Today, every product is Merchant C.</b> One merchant is connected and it states
+                no shipping, so no product in the catalogue has a delivered total and none can be
+                ranked by one. The rule above is implemented and tested; it is waiting on merchants
+                who publish what delivery costs. Until then the catalogue shows item prices and
+                says, on every card, that the delivered cost is unknown.
+              </p>
             </div>
           </div>
         </section>
@@ -452,8 +474,11 @@ export default function HowWeRankPage() {
                 </li>
                 <li>
                   <strong>Lowest verified delivered total</strong> — item plus shipping plus
-                  mandatory fees, every part of it stated by the merchant. Products whose delivered
-                  total nobody stated are not ranked here; they follow the ranked ones, labelled.
+                  mandatory fees, every part of it stated by the merchant.{' '}
+                  <b>This order is not offered at the moment</b>, because no product has a delivered
+                  total for it to sort by: offering a control that cannot change what you see is a
+                  decoration, and this site does not ship those. It returns to the menu the day a
+                  merchant states shipping.
                 </li>
                 <li>
                   <strong>Biggest verified price drop</strong> — measured against{' '}
