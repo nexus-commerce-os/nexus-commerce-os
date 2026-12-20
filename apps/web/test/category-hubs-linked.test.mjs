@@ -37,6 +37,28 @@ const source = readFileSync(
   'utf8',
 );
 
+/*
+ * THE CHIPS BLOCK, FOUND BY SOMETHING THAT IS ONLY THE CHIPS BLOCK.
+ *
+ * These tests first sliced between `const withPages` and `const cards`, and
+ * both names were unique on the day they were written. They did not stay
+ * unique: adding /categories and /price-drops put a second `const withPages`
+ * and two more `const cards` in this file, one of them EARLIER than the
+ * chips, so indexOf picked the wrong pair and the slice came out empty or
+ * backwards. Two assertions then passed over nothing, and the repair was to
+ * rename variables in unrelated functions so a test would keep working —
+ * which is the test dictating names to the code.
+ *
+ * `const chips =` is the declaration these assertions are actually about.
+ * The window starts there and the test asserts the anchor exists, so the
+ * failure mode is a named error rather than a silent empty haystack.
+ */
+function chipsBlock() {
+  const start = source.indexOf('const chips =');
+  assert.notEqual(start, -1, 'the chips declaration is gone from catalog.ts');
+  return source.slice(start, start + 900);
+}
+
 test('a category with a page is linked to that page, not to a filter query', () => {
   assert.match(
     source,
@@ -57,7 +79,7 @@ test('the set of linkable categories is the set that HAS pages', () => {
 });
 
 test('a category below the threshold keeps the filter URL rather than a link to a 404', () => {
-  const chips = source.slice(source.indexOf('const withPages'), source.indexOf('const cards'));
+  const chips = chipsBlock();
   assert.match(
     chips,
     /:\s*`\/products\?category=\$\{encodeURIComponent\(entry\.slug\)\}`/,
@@ -67,6 +89,6 @@ test('a category below the threshold keeps the filter URL rather than a link to 
 });
 
 test('the chip href is escaped — a slug is merchant data, not ours', () => {
-  const chips = source.slice(source.indexOf('const withPages'), source.indexOf('const cards'));
+  const chips = chipsBlock();
   assert.match(chips, /href="\$\{escapeHtml\(href\)\}"/);
 });
