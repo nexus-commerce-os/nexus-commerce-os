@@ -34,6 +34,13 @@ const COLUMNS = [
   {
     heading: 'Product',
     links: [
+      /*
+       * The catalogue goes first and is the only entry here that is not a
+       * page ABOUT the catalogue. Until it was added, no footer on any of the
+       * seventeen public pages linked to /products, so the live catalogue was
+       * reachable only by typing the path or arriving from a search result.
+       */
+      { label: 'Browse products', href: '/products' },
       { label: 'How it works', href: '/#how' },
       { label: 'How we rank', href: '/how-we-rank' },
       { label: 'Commission-blind', href: '/commission-blind' },
