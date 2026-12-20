@@ -245,8 +245,15 @@ test('A SORT NOTHING CAN SATISFY IS NOT OFFERED', () => {
    */
   assert.match(
     code,
-    /option\.key !== 'delivered_total_asc' \|\| deliveredTotals > 0/,
+    /option\.key !== 'delivered_total_asc' \|\|\s*deliveredTotals > 0 \|\|/,
     'the option must be gated on there being something it could order',
+  );
+  assert.match(
+    code,
+    /deliveredTotals > 0 \|\|\s*option\.key === sort/,
+    'but it must still be shown when it IS the active order — a legacy ' +
+      '?sort=cheapest ordered by it while the menu showed nothing selected, ' +
+      'which is the same lie as the decorative option, inverted',
   );
   assert.match(
     code,

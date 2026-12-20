@@ -1783,7 +1783,23 @@ function renderList(input: {
          * shipping and fees, the count is non-zero and the option is back
          * without a deploy.
          */
-        .filter((option) => option.key !== 'delivered_total_asc' || deliveredTotals > 0)
+        .filter(
+          (option) =>
+            option.key !== 'delivered_total_asc' ||
+            deliveredTotals > 0 ||
+            /*
+             * ...UNLESS IT IS THE ORDER THE ROWS ARE ACTUALLY IN.
+             *
+             * `?sort=cheapest` is a legacy address that still normalises to
+             * this key. Hiding the option outright meant such a request
+             * ordered by delivered total while the menu showed no selection
+             * at all — the control would have been lying about what it had
+             * just done, which is the same defect as the decorative option,
+             * wearing the opposite disguise. Caught by the existing test for
+             * that legacy address, not by the one I wrote.
+             */
+            option.key === sort,
+        )
         .map(
           (option) =>
             `<option value="${option.key}"${option.key === sort ? ' selected' : ''}>${escapeHtml(option.label)}</option>`,
