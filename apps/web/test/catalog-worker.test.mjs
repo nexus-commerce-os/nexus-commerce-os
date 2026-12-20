@@ -635,7 +635,7 @@ async function detailHead(db) {
 
 test('A PRODUCT PAGE IS NOT 218 COPIES OF THE SAME PAGE', async () => {
   /*
-   * Every catalogue page shipped as `<title>Products — Honest Total</title>`
+   * Every catalogue page shipped as `<title>Products — HonestTotal</title>`
    * with one shared description, no canonical and no structured data: 218
    * pages that, to a search engine, were one page repeated.
    */
@@ -643,7 +643,7 @@ test('A PRODUCT PAGE IS NOT 218 COPIES OF THE SAME PAGE', async () => {
 
   assert.match(head.title, /Northwind Item/, 'the product names itself');
   assert.doesNotMatch(head.title, /^Products —/);
-  assert.match(head.title, /Honest Total$/, 'and still says whose site it is');
+  assert.match(head.title, /HonestTotal$/, 'and still says whose site it is');
   assert.equal(head.canonical, `https://honesttotal.com/products/${head.slug}`);
   assert.equal(head.ogTitle, head.title, 'Open Graph agrees with the title');
   assert.equal(head.robots, null, 'a product page is indexable');
@@ -865,7 +865,7 @@ test('a category page is unique, indexable and self-describing', async () => {
     await handleCatalogPage(get('/products/category/home/drinkware'), env, 'n')
   ).text();
 
-  assert.match(body, /<title>Drinkware — Honest Total<\/title>/);
+  assert.match(body, /<title>Drinkware — HonestTotal<\/title>/);
   assert.match(
     body,
     /<link rel="canonical" href="https:\/\/honesttotal\.com\/products\/category\/home\/drinkware">/,
@@ -1034,7 +1034,7 @@ test('and each one still opens with the product and ends with the site', async (
   const title = /<title>([^<]*)<\/title>/.exec(body)[1];
 
   assert.match(title, /^AeroFit 2 Pro/, 'the head names the product');
-  assert.match(title, / — Honest Total$/, 'and the site is still named');
+  assert.match(title, / — HonestTotal$/, 'and the site is still named');
   assert.ok(title.length <= 70, `${title.length} characters is too long: ${title}`);
   assert.match(title, /…/, 'the elision is visible rather than a silent cut');
 });
@@ -1070,7 +1070,7 @@ test('a short title is left exactly as it is', async () => {
   const body = await (
     await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
   ).text();
-  assert.match(body, /<title>Soundcore Travel Mug — Honest Total<\/title>/);
+  assert.match(body, /<title>Soundcore Travel Mug — HonestTotal<\/title>/);
 });
 
 /*
