@@ -50,8 +50,14 @@ function from(anchor, length = 600) {
 test('the basis travels with the items, so the heading cannot drift from the data', () => {
   assert.match(
     source,
-    /interface RelatedProducts \{\s*readonly basis: 'category' \| 'brand';\s*readonly items:/,
-    'the block must carry WHICH FACT it is based on, not leave the caller to ' + 'remember',
+    /interface RelatedProducts \{\s*readonly basis: 'category' \| 'brand' \| 'merchant';\s*readonly items:/,
+    'the block must carry WHICH FACT it is based on, not leave the caller to remember',
+  );
+  assert.match(
+    source,
+    /readonly brand: string \| null;/,
+    'and the brand it may name must travel WITH it, so a heading cannot name ' +
+      'a brand the items do not share',
   );
 });
 
@@ -65,24 +71,50 @@ test('a category heading is only used for category siblings', () => {
   );
   assert.match(
     heading,
-    /More from \$\{escapeHtml\(detail\.brand/,
-    'and brand siblings must say so, naming the brand — escaped, because a ' +
-      'brand is merchant data',
+    /More from \$\{escapeHtml\(related\.brand\)\}/,
+    'brand siblings must name the DERIVED brand carried on the block — not ' +
+      'detail.brand, which is the advertiser and put "More from Soundcore" ' +
+      'on an Anker power station',
+  );
+  assert.ok(
+    !/More from \$\{escapeHtml\(detail\.brand/.test(source),
+    'the stored advertiser must never again be rendered as a brand heading',
+  );
+  assert.match(
+    heading,
+    /'More from this merchant'/,
+    'and where only the merchant is shared, the heading must claim only ' +
+      'that — a shared shop is not a shared brand',
+  );
+});
+
+test('a brand heading is reachable only when the items were filtered to that brand', () => {
+  const block = from('const pool = await merchantPool', 420);
+  assert.match(
+    block,
+    /brandFromTitle\(item\.title\) === own/,
+    'the items under "More from <brand>" must have been filtered by the ' +
+      'same derived brand the heading names',
+  );
+  assert.match(
+    block,
+    /sameBrand\.length > 0\s*\?\s*\{ basis: 'brand'/,
+    'and the brand basis must be unreachable when that filter kept nothing',
   );
 });
 
 test('the category is tried FIRST — the brand is a fallback, not a replacement', () => {
-  const block = from('const byCategory', 320);
+  const block = from('const byCategory', 900);
   assert.match(
     block,
-    /byCategory\.length > 0\s*\?\s*\{ basis: 'category'/,
+    /if \(byCategory\.length > 0\) \{\s*related = \{ basis: 'category'/,
     'a product with category peers must keep getting category peers; the ' +
       'brand must never displace the more specific fact',
   );
 });
 
 test('a product with neither category nor brand peers still gets nothing', () => {
-  const block = from('const siblings', 560);
+  const block = from('const merchantPool', 560);
   assert.match(
     block,
     /if \(key === null \|\| key === ''\) return \[\];/,
@@ -92,12 +124,13 @@ test('a product with neither category nor brand peers still gets nothing', () =>
 });
 
 test('neither basis invents a similarity score', () => {
-  const block = from('const siblings', 900);
+  const block = from('const merchantPool', 900);
   for (const invented of ['score', 'similar', 'recommend', 'alsoViewed', 'also_viewed']) {
     assert.ok(
       !block.toLowerCase().includes(invented.toLowerCase()),
-      `"${invented}" has no place here: both bases are facts a merchant ` +
-        `stated, and there are no customers whose behaviour could be read`,
+      `"${invented}" has no place here: every basis is a fact on the record ` +
+        `— the category, the product's own name, the shop it came from — and ` +
+        `there are no customers whose behaviour could be read`,
     );
   }
 });

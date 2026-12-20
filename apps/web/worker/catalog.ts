@@ -196,7 +196,23 @@ export async function handleCatalogApi(
   try {
     if (path === 'summary') return json(await catalogue.summary());
     if (path === 'categories') return json({ categories: await catalogue.categories() });
-    if (path === 'brands') return json({ brands: await catalogue.brands() });
+    if (path === 'brands') {
+      /*
+       * THIS ENDPOINT USED TO CALL THE ADVERTISER A BRAND.
+       *
+       * `catalogue.brands()` groups the stored column, and that column is
+       * the advertiser's name — so this answered "Soundcore: 215" for a
+       * catalogue holding Anker, eufy and Nebula hardware. The counts are
+       * still worth serving, under the name of what they actually count,
+       * next to the version of the rule that derives the real brand, so a
+       * consumer can tell the two apart instead of guessing which it got.
+       */
+      return json({
+        advertisers: await catalogue.brands(),
+        brandRulesVersion: BRAND_RULES_VERSION,
+        note: "advertisers are the feed's own brand column, which names the affiliate programme, not the manufacturer",
+      });
+    }
     if (path === 'products') return json(await catalogue.list(queryFrom(url)));
     if (path.startsWith('products/')) {
       const slug = decodeURIComponent(path.slice('products/'.length));
@@ -283,8 +299,11 @@ export async function handleCatalogPage(
     }
 
     if (isCategories) {
-      const categories = await catalogue.categories();
-      return page(renderCategories(categories), nonce, 200, CATEGORIES_META);
+      const [categories, uncategorised] = await Promise.all([
+        catalogue.categories(),
+        catalogue.uncategorised(),
+      ]);
+      return page(renderCategories(categories, uncategorised), nonce, 200, CATEGORIES_META);
     }
 
     if (isDrops) {
@@ -294,18 +313,19 @@ export async function handleCatalogPage(
 
     if (isList) {
       const query = queryFrom(url);
-      const [summary, listed, categories, brands] = await Promise.all([
+      const [summary, listed, categories, brands, deliveredTotals] = await Promise.all([
         // The rendered page shows counts, not the monitor's pulse.
         catalogue.summary({ withWatchdog: false }),
         catalogue.list({ ...query, limit: query.limit ?? 48 }),
         catalogue.categories(),
         catalogue.brands(),
+        catalogue.deliveredTotals(),
       ]);
       if (summary.products === 0 && (await exportedPageExists(request, env))) {
         return null;
       }
       return page(
-        renderList({ summary, listed, categories, brands, url }),
+        renderList({ summary, listed, categories, brands, deliveredTotals, url }),
         nonce,
         200,
         listMeta(summary, url),
@@ -352,39 +372,66 @@ export async function handleCatalogPage(
      * offered no way onward, and in Search Console every product page sat at
      * "Discovered - currently not indexed, Last crawled: N/A".
      *
-     * A brand is not a guess. It is a field the merchant stated, exactly as
-     * the category is, so "more from Anker" is as true a sentence as "more
-     * open-ear earbuds" — and all 68 of those products have a brand that
-     * other published products share. The two bases are kept VISIBLY
-     * DIFFERENT in the rendering: a reader is told which one they are looking
-     * at, because a brand sibling and a category sibling are not the same
-     * claim.
+     * THIS BLOCK ONCE SAID "a brand is not a guess, it is a field the
+     * merchant stated". The field was stated, and it was wrong: it holds the
+     * ADVERTISER, so "More from Soundcore" sat on pages for Anker power
+     * stations and a eufy breast pump. Being sourced is not the same as
+     * being true, and that sentence is how the error got shipped.
      *
-     * A product with neither — no category peers and no brand peers — still
-     * gets nothing. An empty block is better than a dishonest one, and that
-     * was the original rule, not a limitation of it.
+     * So the stored value is used for what it honestly is — a way to find
+     * products from the same MERCHANT — and the heading then says only what
+     * the surviving items support:
+     *
+     *   same category            ->  "More in this category"
+     *   same brand, by its name  ->  "More from <brand>"
+     *   same merchant only       ->  "More from this merchant"
+     *
+     * A product with none of the three still gets nothing. An empty block is
+     * better than a dishonest one, and that was the original rule.
      */
-    const siblings = async (by: 'category' | 'brand'): Promise<readonly PublishedProduct[]> => {
-      const key = by === 'category' ? detail.categorySlug : detail.brand;
+    const merchantPool = async (): Promise<readonly PublishedProduct[]> => {
+      const key = detail.brand;
       if (key === null || key === '') return [];
       return (
-        await catalogue.list({
-          ...(by === 'category' ? { category: key } : { brand: key }),
-          limit: RELATED_PRODUCTS + 1,
-          sort: 'title',
-        })
-      ).items
-        .filter((item) => item.slug !== detail.slug)
-        .slice(0, RELATED_PRODUCTS);
+        await catalogue.list({ brand: key, limit: MERCHANT_POOL, sort: 'title' })
+      ).items.filter((item) => item.slug !== detail.slug);
     };
 
-    const byCategory = await siblings('category');
-    const related =
-      byCategory.length > 0
-        ? { basis: 'category' as const, items: byCategory }
-        : { basis: 'brand' as const, items: await siblings('brand') };
+    const byCategory = (
+      detail.categorySlug === null || detail.categorySlug === ''
+        ? { items: [] as readonly PublishedProduct[] }
+        : await catalogue.list({
+            category: detail.categorySlug,
+            limit: RELATED_PRODUCTS + 1,
+            sort: 'title',
+          })
+    ).items
+      .filter((item) => item.slug !== detail.slug)
+      .slice(0, RELATED_PRODUCTS);
 
-    return page(renderDetail(detail, related), nonce, 200, detailMeta(detail));
+    let related: RelatedProducts;
+    if (byCategory.length > 0) {
+      related = { basis: 'category', items: byCategory, brand: null };
+    } else {
+      const pool = await merchantPool();
+      const own = brandFromTitle(detail.title);
+      const sameBrand =
+        own === null ? [] : pool.filter((item) => brandFromTitle(item.title) === own);
+      related =
+        sameBrand.length > 0
+          ? { basis: 'brand', items: sameBrand.slice(0, RELATED_PRODUCTS), brand: own }
+          : { basis: 'merchant', items: pool.slice(0, RELATED_PRODUCTS), brand: null };
+    }
+
+    /*
+     * The categories are read so the detail page can tell a category that
+     * HAS a page from one that does not. Two live categories hold a single
+     * product each — series-7 and smart-lighting — and the breadcrumb linked
+     * both to a 404, because the eligibility rule lived only on the pages
+     * that build hub links.
+     */
+    const detailCategories = detail.categorySlug === null ? [] : await catalogue.categories();
+    return page(renderDetail(detail, related, detailCategories), nonce, 200, detailMeta(detail));
   } catch (error) {
     /*
      * A DATABASE FAILURE MUST NOT TAKE DOWN A CATALOGUE THAT WORKS.
@@ -580,6 +627,71 @@ export function eligibleCategories(
   categories: readonly { slug: string; name: string; count: number }[],
 ): readonly { slug: string; name: string; count: number }[] {
   return categories.filter((category) => category.count >= MIN_PRODUCTS_FOR_CATEGORY_PAGE);
+}
+
+/*
+ * THE FEED'S BRAND COLUMN HOLDS THE ADVERTISER'S NAME, NOT THE MAKER'S.
+ *
+ * Measured on production on 20 December 2026: all 251 imported offers carry
+ * brand="Soundcore". That includes "Anker SOLIX C1000 Portable Power
+ * Station" and "eufy Wearable Breast Pump S1 Pro". Soundcore, Anker, eufy
+ * and Nebula are different brands of one group, and the feed comes from CJ
+ * advertiser 7382109, which is the SOUNDCORE PROGRAMME. The column names
+ * who pays the commission, not who made the thing.
+ *
+ * We were publishing that column as schema.org Product.brand, which is a
+ * statement about the manufacturer. For 98 of 215 live products it was
+ * false, in structured data, to a search engine, under our name.
+ *
+ * The raw column is not edited. Provenance is not ours to rewrite, and the
+ * feed said what it said. The brand we SHOW and PUBLISH is derived instead,
+ * by one rule, from the product's own name:
+ *
+ *   title begins with a brand on a closed list  ->  that brand
+ *   anything else                               ->  no brand claim at all
+ *
+ * The list is closed deliberately. "First word of the title" would invent a
+ * brand called Life out of "Life Q30 Bluetooth Headphone", and inventing a
+ * brand is the thing we are fixing. 196 of 215 products resolve; the other
+ * 19 state nothing, which is the point — one of them is a eufy video
+ * doorbell that the feed calls Soundcore.
+ */
+const BRAND_RULES_VERSION = 'brand-v1';
+
+/*
+ * Longest first: "AnkerWork" must be tested before "Anker", or an AnkerWork
+ * tripod becomes an Anker one. The boundary check below enforces this a
+ * second time, so neither ordering nor spelling alone is load-bearing.
+ */
+const KNOWN_BRANDS: readonly string[] = [
+  'AnkerWork',
+  'Anker',
+  'eufyMake',
+  'eufy',
+  'Nebula',
+  'soundcore',
+];
+
+/** Where a brand name has to end for the title to be naming that brand. */
+const BRAND_BOUNDARY = /[\s|,.:;/\\()[\]–—-]/;
+
+/**
+ * The brand a product's own title states, or null when it states none.
+ *
+ * Null is a real answer and must stay sayable: it is how a eufy doorbell
+ * avoids being published as a Soundcore one.
+ */
+export function brandFromTitle(title: string | null): string | null {
+  if (title === null) return null;
+  const text = title.trim().toLowerCase();
+  for (const brand of KNOWN_BRANDS) {
+    const lower = brand.toLowerCase();
+    if (!text.startsWith(lower)) continue;
+    const next = text.charAt(lower.length);
+    if (next !== '' && !BRAND_BOUNDARY.test(next)) continue;
+    return brand;
+  }
+  return null;
 }
 
 /** The canonical address of a category page. Slugs may contain slashes. */
@@ -820,6 +932,7 @@ const DROPS_META: PageMeta = {
  */
 function renderCategories(
   categories: readonly { slug: string; name: string; count: number }[],
+  uncategorised = 0,
 ): string {
   if (categories.length === 0) {
     return `<h1>Product categories</h1><div class="ht-empty"><strong>No category has published products yet.</strong>This is the live catalogue's own answer, not a placeholder.</div>`;
@@ -836,11 +949,32 @@ function renderCategories(
       }</span></a></li>`;
     })
     .join('');
+  /*
+   * THE PRODUCTS THIS PAGE CANNOT SHOW ARE COUNTED ON IT.
+   *
+   * `categories()` groups by category_slug, so rows where it is NULL are
+   * invisible to it. This page therefore added up to 155 while the catalogue
+   * held 215, and nothing said so — an audit read the 155 as the whole shop,
+   * which is exactly the reading the page invited.
+   *
+   * The gap is now stated and linked. A hub that silently omits 28% of the
+   * catalogue is worse than one that admits it: the first looks complete.
+   */
+  const gap =
+    uncategorised === 0
+      ? ''
+      : `<p class="ht-meta"><a href="/products?sort=title">${uncategorised} more ${
+          uncategorised === 1 ? 'product is' : 'products are'
+        } published without a category</a> and so appear in no hub above. They are in the full catalogue.</p>`;
+
   return (
     `<h1>Product categories</h1>` +
     `<p class="ht-lede">Every category that has published products, with the number each holds. The counts are read from the live catalogue when this page is served.</p>` +
-    `<div class="ht-stats"><span>categories <b>${categories.length}</b></span><span>products <b>${total}</b></span></div>` +
-    `<ul class="ht-hub">${hubCards}</ul>`
+    `<div class="ht-stats"><span>categories <b>${categories.length}</b></span><span>in a category <b>${total}</b></span>${
+      uncategorised === 0 ? '' : `<span>no category <b>${uncategorised}</b></span>`
+    }<span>published <b>${total + uncategorised}</b></span></div>` +
+    `<ul class="ht-hub">${hubCards}</ul>` +
+    gap
   );
 }
 
@@ -881,7 +1015,7 @@ function renderDrops(
       return (
         `<li class="ht-card">` +
         `<a href="/products/${encodeURIComponent(drop.slug)}">${escapeHtml(drop.title)}</a>` +
-        `<div class="ht-meta">${drop.brand === null ? '' : `${escapeHtml(drop.brand)} · `}` +
+        `<div class="ht-meta">${((b) => (b === null ? '' : `${escapeHtml(b)} · `))(brandFromTitle(drop.title))}` +
         /*
          * NOT escapeHtml(was). money() already returns HTML — it emits a
          * &nbsp; so a price cannot wrap between its currency and its amount
@@ -973,7 +1107,13 @@ function detailMeta(detail: ProductDetail): PageMeta {
     name: detail.title,
     url: canonical,
   };
-  if (detail.brand !== null) product.brand = { '@type': 'Brand', name: detail.brand };
+  /*
+   * DERIVED, never `detail.brand`. See BRAND_RULES_VERSION: the stored value
+   * is the advertiser's name and was publishing Anker hardware as Soundcore.
+   * No brand is published when the product's own name does not carry one.
+   */
+  const statedBrand = brandFromTitle(detail.title);
+  if (statedBrand !== null) product.brand = { '@type': 'Brand', name: statedBrand };
   /*
    * THE IDENTIFIER THE PIPELINE ACTUALLY MATCHED ON.
    *
@@ -1021,11 +1161,11 @@ function detailMeta(detail: ProductDetail): PageMeta {
    * to repeat itself, and those characters are what tells one variant from
    * another.
    */
-  const names =
-    detail.brand !== null && detail.title.toLowerCase().includes(detail.brand.toLowerCase());
+  const metaBrand = brandFromTitle(detail.title);
+  const names = metaBrand !== null && detail.title.toLowerCase().includes(metaBrand.toLowerCase());
 
   return {
-    title: detail.brand === null || names ? detail.title : `${detail.title} — ${detail.brand}`,
+    title: metaBrand === null || names ? detail.title : `${detail.title} — ${metaBrand}`,
     description: priceSentence,
     canonical,
     structuredData: [jsonLd(product), jsonLd(breadcrumb)],
@@ -1506,7 +1646,7 @@ function renderCards(items: readonly PublishedProduct[]): string {
     .map(
       (item) => `<li class="ht-card">
           <a href="/products/${encodeURIComponent(item.slug)}">${escapeHtml(item.title)}</a>
-          <div class="ht-meta">${item.brand === null ? '—' : escapeHtml(item.brand)} · ${item.offerCount} offer${item.offerCount === 1 ? '' : 's'}</div>
+          <div class="ht-meta">${((b) => (b === null ? '—' : escapeHtml(b)))(brandFromTitle(item.title))} · ${item.offerCount} offer${item.offerCount === 1 ? '' : 's'}</div>
           <div class="ht-price">${cardPrice(item)}</div>
           <div class="ht-meta">Verified ${when(item.dataVerifiedAt)}</div>
         </li>`,
@@ -1531,9 +1671,11 @@ function renderList(input: {
   };
   categories: readonly { slug: string; name: string; count: number }[];
   brands: readonly { brand: string; count: number }[];
+  /** How many live products could actually be ranked by a delivered total. */
+  deliveredTotals: number;
   url: URL;
 }): string {
-  const { summary, listed, categories, url } = input;
+  const { summary, listed, categories, deliveredTotals, url } = input;
   const q = url.searchParams.get('q') ?? '';
   const category = url.searchParams.get('category');
   // Resolved, not raw: the option shown as selected must be the one the rows
@@ -1627,6 +1769,37 @@ function renderList(input: {
         // offered until there is something to be relevant to.
         (option) => option.key !== 'relevance' || q !== '',
       )
+        /*
+         * AND NEITHER IS A SORT NOTHING CAN SATISFY.
+         *
+         * Every one of the 251 live offers has shipping_verified = 0, so no
+         * product has a verified delivered total, so "lowest verified
+         * delivered total" could not reorder a single row. It was a control
+         * that looked like it ranked by price and did nothing — the exact
+         * thing the comment at the top of sort.ts says this project refuses
+         * to ship, still being shipped.
+         *
+         * It is withheld, not deleted: the moment one merchant states
+         * shipping and fees, the count is non-zero and the option is back
+         * without a deploy.
+         */
+        .filter(
+          (option) =>
+            option.key !== 'delivered_total_asc' ||
+            deliveredTotals > 0 ||
+            /*
+             * ...UNLESS IT IS THE ORDER THE ROWS ARE ACTUALLY IN.
+             *
+             * `?sort=cheapest` is a legacy address that still normalises to
+             * this key. Hiding the option outright meant such a request
+             * ordered by delivered total while the menu showed no selection
+             * at all — the control would have been lying about what it had
+             * just done, which is the same defect as the decorative option,
+             * wearing the opposite disguise. Caught by the existing test for
+             * that legacy address, not by the one I wrote.
+             */
+            option.key === sort,
+        )
         .map(
           (option) =>
             `<option value="${option.key}"${option.key === sort ? ' selected' : ''}>${escapeHtml(option.label)}</option>`,
@@ -1726,9 +1899,19 @@ const RELATED_PRODUCTS = 6;
  * heading would be stating something the data does not support.
  */
 interface RelatedProducts {
-  readonly basis: 'category' | 'brand';
+  readonly basis: 'category' | 'brand' | 'merchant';
   readonly items: readonly PublishedProduct[];
+  /** Set only when `basis` is 'brand', so the heading cannot name one otherwise. */
+  readonly brand: string | null;
 }
+
+/*
+ * Siblings are filtered by DERIVED brand after the query, because the
+ * database cannot filter on a brand it does not store. The window has to be
+ * wider than the number shown, and bounded, so a page costs a predictable
+ * number of row reads whatever the catalogue grows to.
+ */
+const MERCHANT_POOL = 60;
 
 /** How many days of price history the chart draws. */
 const HISTORY_DAYS = 60;
@@ -1854,8 +2037,10 @@ function renderPriceHistory(
 
 function renderDetail(
   detail: ProductDetail,
-  related: RelatedProducts = { basis: 'category', items: [] },
+  related: RelatedProducts = { basis: 'category', items: [], brand: null },
+  categories: readonly { slug: string; name: string; count: number }[] = [],
 ): string {
+  const ledeBrand = brandFromTitle(detail.title);
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
@@ -1882,12 +2067,19 @@ function renderDetail(
    * not. A link to a 404 is worse than no link, and the same eligibility
    * rule decides both.
    */
+  const hasPage =
+    detail.categorySlug !== null &&
+    eligibleCategories(categories).some((entry) => entry.slug === detail.categorySlug);
   const categoryLabel =
     detail.categorySlug === null
       ? ''
-      : ` · <a href="${escapeHtml(
-          categoryUrl(detail.categorySlug).slice(ORIGIN.length),
-        )}">${escapeHtml(detail.categorySlug)}</a>`;
+      : hasPage
+        ? ` · <a href="${escapeHtml(
+            categoryUrl(detail.categorySlug).slice(ORIGIN.length),
+          )}">${escapeHtml(detail.categorySlug)}</a>`
+        : ` · <a href="/products?category=${encodeURIComponent(
+            detail.categorySlug,
+          )}">${escapeHtml(detail.categorySlug)}</a>`;
 
   const alsoHere =
     related.items.length === 0
@@ -1895,7 +2087,9 @@ function renderDetail(
       : `<h2>${
           related.basis === 'category'
             ? 'More in this category'
-            : `More from ${escapeHtml(detail.brand ?? '')}`
+            : related.basis === 'brand' && related.brand !== null
+              ? `More from ${escapeHtml(related.brand)}`
+              : 'More from this merchant'
         }</h2>${renderCards(related.items)}`;
 
   return `<nav class="ht-meta" aria-label="Breadcrumb"><a href="/products">Products</a>${
@@ -1903,7 +2097,7 @@ function renderDetail(
   } › ${escapeHtml(detail.title)}</nav>
     <h1>${escapeHtml(detail.title)}</h1>
     <p class="ht-lede">${
-      detail.brand === null ? '' : escapeHtml(detail.brand)
+      ledeBrand === null ? '' : escapeHtml(ledeBrand)
     }${categoryLabel} · Data verified ${when(detail.dataVerifiedAt)}</p>
     <h2>Offers</h2>
     ${offers}

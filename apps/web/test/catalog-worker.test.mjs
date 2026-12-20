@@ -672,7 +672,37 @@ test('STRUCTURED DATA CARRIES NO REVIEW, NO RATING AND NO SHIPPING', async () =>
   assert.doesNotMatch(head.body, /aggregateRating|ratingValue|reviewCount/i);
 
   assert.equal(product.name, 'Northwind Item 1');
-  assert.equal(product.brand.name, 'Northwind Trading');
+
+  /*
+   * NO BRAND IS PUBLISHED HERE, AND THAT IS THE FIX.
+   *
+   * This fixture's merchant is "Northwind Trading" and its products are
+   * "Northwind Item N" — a merchant name on a product whose own title does
+   * not carry it. That is precisely the shape that broke production: the CJ
+   * feed put the ADVERTISER "Soundcore" in the brand column of all 215
+   * products, so an Anker SOLIX power station was published to Google as a
+   * Soundcore one. 98 of 215 were wrong.
+   *
+   * The brand now comes from the product's own name against a closed list,
+   * so a title that names no brand yields no brand claim at all. The
+   * assertion is the absence: `brand` must be missing, not empty, not the
+   * merchant's name.
+   */
+  assert.equal(
+    product.brand,
+    undefined,
+    'a brand the title does not carry must not be published from the merchant field',
+  );
+  /*
+   * The merchant may still appear as the SELLER — it is the seller, and that
+   * is a true claim. What it may not be is the brand. The two were the same
+   * string on production and only one of them was correct.
+   */
+  assert.equal(product.offers[0].seller.name, 'Northwind Trading', 'the seller is still named');
+  assert.ok(
+    !('brand' in product),
+    'but the brand key must be absent entirely, not present and empty',
+  );
   assert.match(product.gtin, /^\d{8,14}$/, 'the GTIN the importer verified');
 
   const offer = product.offers[0];
@@ -1061,7 +1091,6 @@ test('THE SORT MENU OFFERS ONLY ORDERS THE DATABASE IMPLEMENTS', async () => {
   for (const [value, label] of [
     ['item_price_asc', 'Lowest item price'],
     ['item_price_desc', 'Highest item price'],
-    ['delivered_total_asc', 'Lowest verified delivered total'],
     ['price_drop', 'Biggest verified price drop'],
     ['newest', 'Newest products'],
     ['freshest', 'Most recently verified'],
@@ -1072,6 +1101,22 @@ test('THE SORT MENU OFFERS ONLY ORDERS THE DATABASE IMPLEMENTS', async () => {
   // Relevance is not offered with nothing typed: it would order by nothing.
   assert.ok(!body.includes('Search relevance'), 'relevance must not be offered without a search');
   assert.ok(!body.includes('Cheapest delivered'), 'the ambiguous option is gone');
+
+  /*
+   * AND "lowest verified delivered total" IS NOT OFFERED EITHER, because
+   * this fixture — like production, where all 251 offers carry
+   * shipping_verified = 0 — has no product that could be ordered by one. An
+   * option that cannot reorder a single row is a decorative control, and
+   * this listing used to show it on every page.
+   */
+  assert.ok(
+    !body.includes('value="delivered_total_asc"'),
+    'a sort nothing can satisfy must not be offered',
+  );
+  assert.ok(
+    !body.includes('Lowest verified delivered total'),
+    'and its label must not appear either',
+  );
 });
 
 test('the option shown as selected is the one the rows were ordered by', async () => {
