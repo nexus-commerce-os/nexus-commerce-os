@@ -532,3 +532,33 @@ test('the page that does not show the pulse can decline to read it', async () =>
   assert.equal((await catalogue.summary({})).watchdogCheckedAt, '2026-12-12T03:41:11.000Z');
   assert.equal((await catalogue.summary()).watchdogCheckedAt, '2026-12-12T03:41:11.000Z');
 });
+
+test('A COMPOUND TYPED AS ONE WORD FINDS THE SPACED TITLE', async () => {
+  /*
+   * Measured on production: "power bank" returned 10 products and
+   * "powerbank" returned 0, while the catalogue held "Anker 733 Power Bank
+   * (GaNPrime PowerCore 65W)".
+   *
+   * One word is how most people type it, and the compound/spaced split is a
+   * coin toss the shopper is not party to — powerbank, soundbar, earbuds,
+   * webcam, keycap are each written both ways by the merchants themselves.
+   * A search box that returns nothing for the commonest spelling of a
+   * product it stocks is the decorative control this project refuses to
+   * ship, just slower to notice than an empty one.
+   */
+  const { catalogue } = await world({ products: 4 });
+
+  // The fixture's titles read "Northwind Item N" — two words, like
+  // "Power Bank" is two words on the live catalogue.
+  const spaced = await catalogue.list({ q: 'northwind item' });
+  assert.ok(spaced.total > 0, 'the spaced spelling must work, as it always did');
+  assert.equal(
+    (await catalogue.list({ q: 'northwinditem' })).total,
+    spaced.total,
+    'and the compound spelling must find exactly the same products',
+  );
+
+  // De-spacing joins words that were adjacent. It may not become a prefix
+  // match, so a word that is merely similar still finds nothing.
+  assert.equal((await catalogue.list({ q: 'northwinditemz' })).total, 0);
+});

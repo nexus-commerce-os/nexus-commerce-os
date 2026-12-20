@@ -269,9 +269,33 @@ export class PublicCatalogue {
       if (terms.length === 0) {
         return { items: [], total: 0, limit, offset, generation: live };
       }
+      /*
+       * A TERM ALSO MATCHES THE COLUMN WITH ITS SPACES TAKEN OUT.
+       *
+       * Measured on production: "power bank" returns 10 products and
+       * "powerbank" returns 0 — while the catalogue holds "Anker 733 Power
+       * Bank (GaNPrime PowerCore 65W)". One word is how most people type it,
+       * and the compound/spaced split is a coin toss the shopper is not
+       * party to: powerbank, soundbar, earbuds, webcam, keycap, USB-C are
+       * each written both ways by the merchants themselves.
+       *
+       * So every term is tried against search_text AND against search_text
+       * with its spaces removed, ORed. "powerbank" then finds "power bank",
+       * while "power bank" keeps working because its two terms still match
+       * the spaced column.
+       *
+       * THIS ADDS NO SCAN. A leading-wildcard LIKE cannot use an index, so
+       * the query was already reading every live row; replace() runs on rows
+       * the scan visits anyway. It does not widen what matches beyond
+       * joining words that were already adjacent — it cannot invent a match
+       * across two different products, because search_text is per row.
+       */
       for (const term of terms.slice(0, 8)) {
-        where.push("search_text LIKE ? ESCAPE '\\'");
-        bind.push(`%${escapeLike(term)}%`);
+        where.push(
+          "(search_text LIKE ? ESCAPE '\\' OR replace(search_text, ' ', '') LIKE ? ESCAPE '\\')",
+        );
+        const pattern = `%${escapeLike(term)}%`;
+        bind.push(pattern, pattern);
       }
     }
 
