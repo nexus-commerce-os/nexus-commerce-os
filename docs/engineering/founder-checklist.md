@@ -315,6 +315,31 @@ in one command instead of unanswerable. It still requires you to ask.
 each name, labelled MEASURED / DOCUMENTED / REPORTED / UNKNOWN. The short
 version, because it changes which application you send first:
 
+- **Apply to Target first.** Its programme runs on **Impact**, sign-up is free
+  with no fees, the cookie is 7 days and credits every order in the window,
+  and — the part that matters — **target.com measurably sells Soundcore**: a
+  search returns 161 results with a Soundcore brand filter and genuine
+  Anker-family products. It is the only candidate whose product overlap was
+  *observed* rather than assumed, and overlap is what decides whether a
+  merchant adds comparisons or merely adds products. Apply at
+  <https://partners.target.com/> → **Apply Now**.
+  **Two things the application cannot tell you and the dashboard can:** whether
+  the feed carries a shipping COST field, and whether the terms permit price
+  comparison. The storefront's *"Ships free - exclusions apply"* is a
+  condition, not a cost, and must never be published as free shipping.
+- **Then Newegg** — free, and its page advertises a *"detailed product catalog
+  updated multiple times daily"* plus RSS feeds, which is the closest thing to
+  an advertised publisher feed among the candidates. Note the application is
+  **reviewed** — *"we will review your application and take a look at your
+  website"* — which is the reason item 1 comes first: a reviewer looks at the
+  site, and a site with verified Search Console and indexed pages is a
+  different proposition from one without.
+- **Not eBay.** Its partner network openly offers feeds and APIs, but a
+  marketplace price is one seller's price for one listing of possibly used
+  stock. Putting that beside an authorised retailer's new product compares two
+  different things while presenting them as one.
+- **B&H and Adorama remain unexamined,** not rejected. B&H serves
+  bot-verification to automated readers and that was not worked around.
 - **NOT the Best Buy developer API — it is ruled out.** Its licence was read
   in full on 20 December and it forbids using the data *"on behalf of or for
   the benefit of any third party (such as other retailers) for the purposes

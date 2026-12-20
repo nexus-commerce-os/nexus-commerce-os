@@ -129,15 +129,75 @@ to read its licence before praising its fields.
 - **Verdict:** plausible, but the feed question is unanswered, and the
   seller-API documentation is a trap: it looks like an answer and is not.
 
-### Target, Newegg, B&H Photo Video, Adorama, eBay — UNKNOWN
+### Target — the strongest candidate found. MEASURED overlap.
 
-Public search did not establish affiliate feed or API terms for these. Target is
-*REPORTED* to run on Impact alongside Walmart. eBay has a partner network with
-its own API, not examined. B&H and Adorama are specialist retailers whose
-Anker overlap is plausible but unverified.
+- **Programme:** real, and its own page names the network: commissions and
+  tracking links run **through Impact**, applications go through *"Impact
+  Radius"*, *"quick, easy & free"*, *"no fees or costs"*, up to 8%, **7-day
+  cookie** that credits every order in the window rather than only the first.
+  *(DOCUMENTED, partners.target.com and its FAQ)*
+- **Product overlap: MEASURED, not assumed.** A search of target.com for
+  `soundcore` returns 161 results with a **Soundcore brand filter** and
+  genuine Anker-family products — Life Q20, Sport X20, P30i, Liberty 5 Pro,
+  AeroClip 2, P31i. This is the first candidate where the overlap was
+  *observed* rather than considered plausible, and overlap is Gate 5, the one
+  that decides whether a merchant adds comparisons or only products.
+- **Shipping:** the storefront shows per-item delivery lines — *"Ships free -
+  exclusions apply"*, *"Shipping arrives Wed, Dec 30"*. **This is not
+  shipping data.** *"Exclusions apply"* is a condition, not a cost, and a
+  delivery date is not a price. Whether the Impact feed carries a shipping
+  COST field is **UNKNOWN** and only the dashboard can answer it. Reading
+  that marketing string as free shipping is exactly the mistake this project
+  forbids.
+- **Feed rights:** UNKNOWN. Neither the programme page nor the FAQ mentions a
+  product feed; Impact commonly offers product catalogues, but commonly is
+  not a fact about Target.
+- **Comparison terms:** UNKNOWN. No clause either way is published outside the
+  dashboard — and after Best Buy, **unread is not permissive.**
 
-**They are listed as unexamined rather than omitted**, so that nobody mistakes a
-short list for a researched one.
+### Newegg — free, reviewed, and it advertises a catalogue
+
+- **Programme:** free to join, *"no startup or maintenance fees"*, and the
+  application is **reviewed**: *"We will review your application and take a
+  look at your website (required)."* The network is not named on the page.
+  *(DOCUMENTED, promotions.newegg.com)*
+- **Feed:** the page advertises a *"Detailed product catalog updated multiple
+  times daily"* plus **RSS feeds** and deep linking. That is the closest thing
+  to an advertised publisher feed among these candidates — but the page says
+  nothing about its FIELDS, so GTIN and shipping coverage are UNKNOWN.
+- **Product overlap: UNEXAMINED.** newegg.com serves a bot-verification
+  interstitial, which was **not** worked around. Newegg is widely expected to
+  carry Anker; expected is not measured.
+- **Comparison terms:** UNKNOWN.
+
+### eBay Partner Network — feeds exist, and the inventory is the problem
+
+- **Programme:** two tracks, and the technical one is explicit about what it
+  offers: EPN is *"For diverse technical needs — the power to scale affiliate
+  integrations and high-volume performance through access to feeds and
+  APIs."* *(DOCUMENTED, partnernetwork.ebay.com)*
+- **Why it is not first anyway:** eBay is a marketplace, so a "price" is one
+  seller's price for one listing of possibly used or unbranded stock. A
+  comparison that puts a marketplace listing beside an authorised retailer's
+  new product is comparing two different things while presenting them as one.
+  Condition and seller variance would have to be modelled before a single
+  eBay offer could honestly appear next to a Soundcore product — real work,
+  and work that buys the least per unit of effort of anything here.
+
+### B&H Photo Video, Adorama — UNEXAMINED
+
+bhphotovideo.com serves a bot-verification interstitial. **It was not worked
+around, so B&H stays unexamined** — and an unexamined programme is not a
+rejected one. Adorama was not reached at all.
+
+### What the four pages changed
+
+Before today the shortlist said *investigate Best Buy first*, on the strength
+of its documented API. Reading the licences and the storefronts reversed it
+completely: **Best Buy's API is disqualified by its own terms, and Target —
+previously a one-line UNKNOWN — is the only candidate with measured product
+overlap.** The ranking was built on what was easiest to read rather than on
+what was permitted, and reading the permissions turned it upside down.
 
 ## Networks beyond CJ
 
