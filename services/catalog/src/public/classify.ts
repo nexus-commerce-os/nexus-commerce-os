@@ -1,0 +1,181 @@
+/*
+ * WHAT WE PUBLISH ABOUT A PRODUCT, AS OPPOSED TO WHAT THE FEED SAID.
+ *
+ * A merchant feed states a brand and a category. Neither is a fact about the
+ * product; both are fields in somebody else's system, filled in for somebody
+ * else's purpose. Measured on production, 20 December 2026:
+ *
+ *   brand     all 251 offers say "Soundcore" — the CJ ADVERTISER, programme
+ *             7382109 — including "Anker SOLIX C1000 Portable Power Station"
+ *             and "eufy Wearable Breast Pump S1 Pro". 98 of 215 published
+ *             products carried a manufacturer claim their own title denies.
+ *   category  the merchant's shelf label, so a wearable bracelet accessory
+ *             sits under "home-theater-projectors".
+ *
+ * These rules turn those fields into something defensible, and every decision
+ * they make is written to `catalog_classification_override` with the source
+ * value, the evidence, this version and a review state. The source row is
+ * never touched.
+ *
+ * THREE OUTCOMES, AND THE THIRD IS NOT A FAILURE:
+ *
+ *   resolved     a rule matched; publish the normalised value
+ *   unresolved   nothing matched; PUBLISH NOTHING
+ *   unchanged    the source already agreed with the rule
+ *
+ * "Publish nothing" has to stay a first-class answer, because the single
+ * clearest demonstration that guessing is wrong lives in this data: of the 19
+ * titles naming no brand, one is "Video Doorbell E340", a eufy product the
+ * feed calls Soundcore. A rule that fell back to the source would be wrong
+ * exactly where falling back felt safest.
+ */
+
+/** Bump when any rule below changes. Old decisions keep their old version. */
+export const CLASSIFY_RULES_VERSION = 'classify-v1';
+
+/*
+ * A CLOSED LIST, NOT A HEURISTIC.
+ *
+ * "First word of the title" is the obvious implementation and it invents
+ * brands: a brand called Life out of "Life Q30 Bluetooth Headphone", a brand
+ * called Replacement out of "Replacement Earpads for soundcore Q11i".
+ * Inventing a brand is the defect being fixed, so the open rule must stay
+ * unreachable — there is a test whose only job is to keep it so.
+ *
+ * Longest prefix FIRST: "AnkerWork" must be tried before "Anker". The
+ * boundary check enforces the same thing a second time, so neither the
+ * ordering nor the spelling is load-bearing alone.
+ *
+ * Spelling is the brand's own: soundcore and eufy style themselves lower
+ * case. We are quoting a name, not formatting a word.
+ */
+export const KNOWN_BRANDS: readonly string[] = [
+  'AnkerWork',
+  'Anker',
+  'eufyMake',
+  'eufy',
+  'Nebula',
+  'soundcore',
+];
+
+/** Where a brand name has to end for the title to be naming that brand. */
+const BRAND_BOUNDARY = /[\s|,.:;/\\()[\]–—-]/;
+
+export interface Classification {
+  /** What we publish. NULL means publish nothing — never the source value. */
+  readonly value: string | null;
+  readonly basis: 'rule' | 'unresolved';
+  readonly evidence: string;
+  readonly reasonCode: string;
+}
+
+/**
+ * The brand a product's own title states.
+ *
+ * The title is source data — the merchant wrote it — so this is a reading of
+ * the record, not an inference about the world. Where it reads nothing, it
+ * says so.
+ */
+export function classifyBrand(title: string | null, sourceValue: string | null): Classification {
+  const text = (title ?? '').trim().toLowerCase();
+  for (const brand of KNOWN_BRANDS) {
+    const lower = brand.toLowerCase();
+    if (!text.startsWith(lower)) continue;
+    const next = text.charAt(lower.length);
+    if (next !== '' && !BRAND_BOUNDARY.test(next)) continue;
+    return {
+      value: brand,
+      basis: 'rule',
+      evidence: `the product's own title begins with "${brand}"`,
+      reasonCode: sourceValue === brand ? 'brand_title_confirms_source' : 'brand_from_title_prefix',
+    };
+  }
+  return {
+    value: null,
+    basis: 'unresolved',
+    evidence:
+      `the title names no brand on the known list, and the source value ` +
+      `${sourceValue === null ? 'is absent' : `"${sourceValue}"`} is the advertiser's ` +
+      `programme name, which is not a manufacturer`,
+    reasonCode: 'brand_not_stated_by_title',
+  };
+}
+
+/*
+ * CATEGORY RULES.
+ *
+ * Far weaker than the brand rule, and deliberately so. A category cannot be
+ * read off a title the way a brand prefix can, so these rules only fire where
+ * the merchant's own label is CONTRADICTED by the product's name — a bracelet
+ * under "home-theater-projectors" — and leave everything else alone.
+ *
+ * Each entry: if the title matches `when` and the source category is NOT in
+ * `unless`, the category is wrong and `to` is what it should be. `to` must be
+ * a category that already exists in the catalogue, so a correction can never
+ * conjure a hub page out of nothing.
+ */
+interface CategoryRule {
+  readonly when: RegExp;
+  readonly to: string;
+  readonly unless: readonly string[];
+  readonly reasonCode: string;
+  readonly because: string;
+}
+
+export const CATEGORY_RULES: readonly CategoryRule[] = [
+  {
+    when: /\b(bracelet|wrist ?strap|lanyard|carrying case|travel case|ear ?pads?|ear ?tips?|replacement|mount|tripod|adapter cable)\b/i,
+    to: 'accessories',
+    unless: ['accessories'],
+    reasonCode: 'category_accessory_misfiled',
+    because: 'the title names an accessory, which is not the thing it accessorises',
+  },
+];
+
+/**
+ * The category to publish for a product.
+ *
+ * Returns `unresolved` ONLY where the source is absent — a category we have
+ * no opinion about keeps the merchant's own, because unlike the brand field
+ * the merchant's shelf label is usually the best information anyone has.
+ */
+export function classifyCategory(
+  title: string | null,
+  sourceValue: string | null,
+  knownCategories: readonly string[],
+): Classification {
+  const text = (title ?? '').trim();
+  for (const rule of CATEGORY_RULES) {
+    if (!rule.when.test(text)) continue;
+    if (sourceValue !== null && rule.unless.includes(sourceValue)) continue;
+    /*
+     * A correction may only point at a category the catalogue already has.
+     * Otherwise a rule change would silently create an empty hub, and an
+     * empty landing page is the thin page in its purest form.
+     */
+    if (!knownCategories.includes(rule.to)) continue;
+    const matched = rule.when.exec(text);
+    return {
+      value: rule.to,
+      basis: 'rule',
+      evidence:
+        `the title says "${matched?.[0] ?? ''}" — ${rule.because}; ` +
+        `the feed filed it under "${sourceValue ?? 'nothing'}"`,
+      reasonCode: rule.reasonCode,
+    };
+  }
+  if (sourceValue === null || sourceValue === '') {
+    return {
+      value: null,
+      basis: 'unresolved',
+      evidence: 'the feed states no category and no rule matched the title',
+      reasonCode: 'category_absent',
+    };
+  }
+  return {
+    value: sourceValue,
+    basis: 'rule',
+    evidence: "no rule contradicts the merchant's own category",
+    reasonCode: 'category_source_kept',
+  };
+}

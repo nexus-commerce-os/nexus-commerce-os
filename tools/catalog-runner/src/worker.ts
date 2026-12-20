@@ -187,6 +187,23 @@ export default {
       publicationSkipped: result.publication?.skipped ?? null,
       generation: result.publication?.generation ?? null,
       productsPublished: result.publication?.counts.products ?? null,
+      /*
+       * The classifier's own line. Written as totals across its subjects
+       * because the log is read when something looks wrong, and the two
+       * questions asked then are "did it run" and "did it change anything".
+       *
+       * `classifyError` is reported separately from a zero: a cycle that
+       * classified nothing because there was nothing to do and a cycle that
+       * classified nothing because it threw are different facts, and a
+       * single number cannot say which.
+       */
+      classifyWritten:
+        result.publication?.classification?.reduce((sum, r) => sum + r.written, 0) ?? null,
+      classifyUnresolved:
+        result.publication?.classification?.reduce((sum, r) => sum + r.unresolved, 0) ?? null,
+      classifyReviewed:
+        result.publication?.classification?.reduce((sum, r) => sum + r.skippedReviewed, 0) ?? null,
+      classifyError: result.publication?.classificationError ?? null,
       rowsWritten: result.cost.rowsWritten,
     });
 
