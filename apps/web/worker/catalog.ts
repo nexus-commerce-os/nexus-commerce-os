@@ -308,7 +308,12 @@ export async function handleCatalogPage(
         catalogue.categories(),
         catalogue.uncategorised(),
       ]);
-      return page(renderCategories(categories, uncategorised), nonce, 200, CATEGORIES_META);
+      return page(
+        renderCategories(categories, uncategorised),
+        nonce,
+        200,
+        categoriesMeta(categories),
+      );
     }
 
     if (isDrops) {
@@ -342,7 +347,7 @@ export async function handleCatalogPage(
         renderList({ summary, listed, categories, brands, deliveredTotals, brandOverrides, url }),
         nonce,
         200,
-        listMeta(summary, url),
+        listMeta(summary, url, listed.items),
       );
     }
 
@@ -784,7 +789,17 @@ export function categoryUrl(slug: string, page = 1): string {
   return page > 1 ? `${ORIGIN}${path}?page=${page}` : `${ORIGIN}${path}`;
 }
 
-const SITE_NAME = 'Honest Total';
+/*
+ * ONE WORDMARK FOR ONE SITE.
+ *
+ * This read "Honest Total" while every Next-rendered page, the OpenGraph
+ * siteName, the applicationName and the WebSite JSON-LD all read
+ * "HonestTotal" — so a visitor moving from the home page to the catalogue
+ * crossed a brand boundary as well as a rendering one, and a search engine
+ * was told two different names for one site. The domain settles which is
+ * the outlier.
+ */
+const SITE_NAME = 'HonestTotal';
 const ORIGIN = 'https://honesttotal.com';
 
 /** Products per category page. One screen, and a stable shard for crawlers. */
@@ -995,12 +1010,45 @@ const UNAVAILABLE_META: PageMeta = {
   noindex: true,
 };
 
-const CATEGORIES_META: PageMeta = {
-  title: 'Product categories',
-  description:
-    'Every category with published products, and how many each holds. Counts come from the live catalogue, not from a hand-written list.',
-  canonical: `${ORIGIN}/categories`,
-};
+/*
+ * The hub's own structured data is built per request, because the set of
+ * categories that HAS a page is read from the catalogue — `eligibleCategories`
+ * excludes the ones below the threshold, and listing a category here that
+ * answers 404 is the dead link this hub was fixed for once already.
+ */
+function categoriesMeta(
+  categories: readonly { slug: string; name: string; count: number }[],
+): PageMeta {
+  const eligible = eligibleCategories(categories);
+  return {
+    title: 'Product categories',
+    description:
+      'Every category with published products, and how many each holds. Counts come from the live catalogue, not from a hand-written list.',
+    canonical: `${ORIGIN}/categories`,
+    structuredData: [
+      jsonLd({
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Products', item: `${ORIGIN}/products` },
+          { '@type': 'ListItem', position: 2, name: 'Categories', item: `${ORIGIN}/categories` },
+        ],
+      }),
+      jsonLd({
+        '@context': 'https://schema.org',
+        '@type': 'ItemList',
+        name: 'Product categories',
+        numberOfItems: eligible.length,
+        itemListElement: eligible.map((entry, index) => ({
+          '@type': 'ListItem',
+          position: index + 1,
+          name: entry.name,
+          url: categoryUrl(entry.slug),
+        })),
+      }),
+    ],
+  };
+}
 
 const DROPS_META: PageMeta = {
   title: 'Verified price drops',
@@ -1147,6 +1195,7 @@ const MISSING_META: PageMeta = {
 function listMeta(
   summary: { readonly products: number; readonly categories: number; readonly brands: number },
   url: URL,
+  items: readonly PublishedProduct[] = [],
 ): PageMeta {
   const filtered = url.searchParams.has('q') || url.searchParams.has('category');
   const counted =
@@ -1155,10 +1204,52 @@ function listMeta(
       : `${summary.products} products from ${summary.brands} ${
           summary.brands === 1 ? 'merchant' : 'merchants'
         } across ${summary.categories} categories.`;
+  /*
+   * THE CATALOGUE'S FRONT DOOR DESCRIBED ITSELF TO NOBODY.
+   *
+   * Product pages carry Product and BreadcrumbList, and category pages
+   * carry BreadcrumbList, but /products — the page the sitemap gives
+   * priority 1 and the only route that reaches every other one — emitted
+   * no structured data at all.
+   *
+   * An ItemList of the rows actually on this page, as URLs rather than as
+   * copies of their data. A copy would be a second place for a price to be
+   * wrong, and the page it points at already states the price with the
+   * verification time beside it.
+   *
+   * A FILTERED VIEW GETS NEITHER. It is already noindex, and an ItemList
+   * describing a search result as though it were a catalogue section is
+   * the kind of structured data that earns a manual action.
+   */
+  const structuredData = filtered
+    ? []
+    : [
+        jsonLd({
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Products', item: `${ORIGIN}/products` },
+          ],
+        }),
+        jsonLd({
+          '@context': 'https://schema.org',
+          '@type': 'ItemList',
+          name: 'Published products',
+          numberOfItems: items.length,
+          itemListOrder: 'https://schema.org/ItemListUnordered',
+          itemListElement: items.map((item, index) => ({
+            '@type': 'ListItem',
+            position: index + 1,
+            url: `${ORIGIN}/products/${item.slug}`,
+          })),
+        }),
+      ];
+
   return {
     title: 'Products',
     description: `${counted} Every price is one a merchant has published, with the delivered cost stated or honestly marked unknown.`,
     canonical: `${ORIGIN}/products`,
+    structuredData,
     noindex: filtered,
   };
 }
@@ -1351,7 +1442,7 @@ ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''
 <script nonce="${nonce}">${THEME_BOOT}</script>${structured}
 </head><body>
 <header class="ht-top">
-  <a class="ht-brand" href="/">Honest&nbsp;Total</a>
+  <a class="ht-brand" href="/">HonestTotal</a>
   <nav class="ht-nav" aria-label="Main">${navLinks(meta.canonical)}<button type="button" class="ht-theme" id="ht-theme" aria-label="Switch between light and dark" title="Light / dark">◐</button></nav>
 </header>
 <main class="ht-main" id="main-content">${body}</main>
@@ -1669,7 +1760,7 @@ function unavailableState(message: string): string {
 function renderEmptyCatalogue(): string {
   return `<div class="ht-empty">
   <strong>No products are published yet.</strong>
-  Honest Total only lists a product once a merchant has authorised us to, and only
+  HonestTotal only lists a product once a merchant has authorised us to, and only
   with prices that merchant has actually published. No merchant authorisation is
   in place today, so this catalogue is empty rather than filled with estimates.
   <p style="margin:14px 0 0">The automation that imports, classifies and publishes a
@@ -1926,7 +2017,7 @@ function renderList(input: {
  *     scripting our page.
  */
 const AFFILIATE_DISCLOSURE = `<p class="ht-meta" style="margin-top:10px">
-  <strong>How we are paid.</strong> Going to a merchant from here may earn Honest Total a
+  <strong>How we are paid.</strong> Going to a merchant from here may earn HonestTotal a
   commission, at no extra cost to you. It does not change the price you pay, and it does not
   change what is listed or in what order — every product on this page is here because a merchant
   published it, not because of what it pays.</p>`;
