@@ -38,6 +38,7 @@ import type {
   ProductDetail,
   PublishedProduct,
 } from '../../../services/catalog/dist/public/read.js';
+import type { Money } from '../../../services/catalog/dist/money.js';
 import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
 /*
  * The sort menu comes from the same module that builds the ORDER BY, so the
@@ -259,8 +260,10 @@ export async function handleCatalogPage(
   const categorySlug = url.pathname.startsWith(CATEGORY_PREFIX)
     ? decodeURIComponent(url.pathname.slice(CATEGORY_PREFIX.length)).replace(/\/+$/, '')
     : null;
+  const isCategories = url.pathname === '/categories' || url.pathname === '/categories/';
+  const isDrops = url.pathname === '/price-drops' || url.pathname === '/price-drops/';
   const isDetail = url.pathname.startsWith('/products/') && !isList && categorySlug === null;
-  if (!isList && !isDetail && categorySlug === null) return null;
+  if (!isList && !isDetail && categorySlug === null && !isCategories && !isDrops) return null;
 
   if (env.CATALOG === undefined) {
     if (await exportedPageExists(request, env)) return null;
@@ -277,6 +280,16 @@ export async function handleCatalogPage(
   try {
     if (categorySlug !== null) {
       return await categoryPage(categorySlug, url, catalogue, nonce);
+    }
+
+    if (isCategories) {
+      const categories = await catalogue.categories();
+      return page(renderCategories(categories), nonce, 200, CATEGORIES_META);
+    }
+
+    if (isDrops) {
+      const drops = await catalogue.priceDrops();
+      return page(renderDrops(drops), nonce, 200, DROPS_META);
     }
 
     if (isList) {
@@ -761,6 +774,109 @@ const UNAVAILABLE_META: PageMeta = {
   noindex: true,
 };
 
+const CATEGORIES_META: PageMeta = {
+  title: 'Product categories',
+  description:
+    'Every category with published products, and how many each holds. Counts come from the live catalogue, not from a hand-written list.',
+  canonical: `${ORIGIN}/categories`,
+};
+
+const DROPS_META: PageMeta = {
+  title: 'Verified price drops',
+  description:
+    'Products whose price this pipeline watched fall: a price we recorded, a lower one we recorded later, both with the dates we saw them.',
+  canonical: `${ORIGIN}/price-drops`,
+};
+
+/**
+ * The category hub.
+ *
+ * Every category with published products, not only the ones large enough for
+ * their own landing page: a category below the threshold still FILTERS, and
+ * saying "Baby monitor (1)" with a working filter behind it is true. The link
+ * target differs — a landing page where one exists, the filter otherwise —
+ * which is the same rule the listing chips use, and for the same reason: a
+ * link to a 404 is worse than a weaker link.
+ */
+function renderCategories(
+  categories: readonly { slug: string; name: string; count: number }[],
+): string {
+  if (categories.length === 0) {
+    return `<h1>Product categories</h1><div class="ht-empty"><strong>No category has published products yet.</strong>This is the live catalogue's own answer, not a placeholder.</div>`;
+  }
+  const categoriesWithPages = new Set(eligibleCategories(categories).map((entry) => entry.slug));
+  const total = categories.reduce((sum, entry) => sum + entry.count, 0);
+  const hubCards = categories
+    .map((entry) => {
+      const href = categoriesWithPages.has(entry.slug)
+        ? `${CATEGORY_PREFIX}${entry.slug.split('/').map(encodeURIComponent).join('/')}`
+        : `/products?category=${encodeURIComponent(entry.slug)}`;
+      return `<li><a href="${escapeHtml(href)}">${escapeHtml(entry.name)}<span>${entry.count} ${
+        entry.count === 1 ? 'product' : 'products'
+      }</span></a></li>`;
+    })
+    .join('');
+  return (
+    `<h1>Product categories</h1>` +
+    `<p class="ht-lede">Every category that has published products, with the number each holds. The counts are read from the live catalogue when this page is served.</p>` +
+    `<div class="ht-stats"><span>categories <b>${categories.length}</b></span><span>products <b>${total}</b></span></div>` +
+    `<ul class="ht-hub">${hubCards}</ul>`
+  );
+}
+
+/**
+ * Verified price drops.
+ *
+ * "Verified" is doing exact work here: this pipeline recorded a price for a
+ * live offer and recorded a lower one later. Both dates are shown because
+ * both are ours. It is NOT a discount the merchant announced, NOT a claim
+ * against a recommended retail price, and NOT a comparison with any other
+ * seller — none of those are things this catalogue knows.
+ */
+function renderDrops(
+  drops: readonly {
+    slug: string;
+    title: string;
+    brand: string | null;
+    currency: string;
+    previousMinor: number;
+    currentMinor: number;
+    peakObservedAt: string;
+    lastObservedAt: string;
+  }[],
+): string {
+  if (drops.length === 0) {
+    return (
+      `<h1>Verified price drops</h1>` +
+      `<div class="ht-empty"><strong>No published product's price has fallen since we started watching.</strong>` +
+      `This is a real answer, not a missing one: every published offer is either at the first price we recorded or above it. ` +
+      `The page will fill as prices move.</div>`
+    );
+  }
+  const dropCards = drops
+    .map((drop) => {
+      const pct = Math.round(((drop.previousMinor - drop.currentMinor) / drop.previousMinor) * 100);
+      const was = money({ amountMinor: drop.previousMinor, currency: drop.currency });
+      const now = money({ amountMinor: drop.currentMinor, currency: drop.currency });
+      return (
+        `<li class="ht-card">` +
+        `<a href="/products/${encodeURIComponent(drop.slug)}">${escapeHtml(drop.title)}</a>` +
+        `<div class="ht-meta">${drop.brand === null ? '' : `${escapeHtml(drop.brand)} · `}` +
+        `seen at ${escapeHtml(was)} on ${when(drop.peakObservedAt)}</div>` +
+        `<div class="ht-price">${now}<span class="ht-was">${was}</span>` +
+        `<span class="ht-pricenote">as of ${when(drop.lastObservedAt)}</span></div>` +
+        `<div><span class="ht-drop">−${pct}% since we started watching</span></div>` +
+        `</li>`
+      );
+    })
+    .join('');
+  return (
+    `<h1>Verified price drops</h1>` +
+    `<p class="ht-lede">Every product below is one whose price <strong>this pipeline watched fall</strong>: a price we recorded, a lower one we recorded later, with the dates we saw each. These are not merchant-announced discounts, and they are not compared against any recommended retail price — only against what we ourselves observed.</p>` +
+    `<ul class="ht-grid">${dropCards}</ul>`
+  );
+}
+
 const MISSING_META: PageMeta = {
   title: 'Product not published',
   description:
@@ -972,19 +1088,24 @@ ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''
 <meta property="og:description" content="${escapeHtml(description)}">
 <meta property="og:url" content="${escapeHtml(meta.canonical)}">
 <meta name="twitter:card" content="summary">
-<style nonce="${nonce}">${STYLE}</style>${structured}
+<style nonce="${nonce}">${STYLE}</style>
+<script nonce="${nonce}">${THEME_BOOT}</script>${structured}
 </head><body>
 <header class="ht-top">
   <a class="ht-brand" href="/">Honest&nbsp;Total</a>
-  <nav class="ht-nav"><a href="/products">Products</a><a href="/how-we-rank">How we rank</a></nav>
+  <nav class="ht-nav" aria-label="Main">${navLinks(meta.canonical)}<button type="button" class="ht-theme" id="ht-theme" aria-label="Switch between light and dark" title="Light / dark">◐</button></nav>
 </header>
-<main class="ht-main">${body}</main>
+<main class="ht-main" id="main-content">${body}</main>
 <footer class="ht-foot">
+  <a href="/products">Products</a> ·
   <a href="/how-we-rank">How we rank</a> ·
+  <a href="/disclosure">Disclosure</a> ·
   <a href="/privacy">Privacy</a> ·
   <a href="/terms">Terms</a> ·
   <a href="/contact">Contact</a>
 </footer>
+<nav class="ht-bottom" aria-label="Sections">${bottomNav(meta.canonical)}</nav>
+<script nonce="${nonce}">${THEME_TOGGLE}</script>
 </body></html>`,
     {
       status,
@@ -996,47 +1117,274 @@ ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''
   );
 }
 
+/*
+ * THE DARK PALETTE, WRITTEN ONCE AND APPLIED TWICE.
+ *
+ * It has to reach two selectors that cannot be combined: CSS has no way to
+ * put `:root[data-theme='dark']` and an `@media (prefers-color-scheme:dark)`
+ * block in one selector list. The first draft tried, producing
+ *
+ *   :root[data-theme='dark'],
+ *   @media (prefers-color-scheme:dark){...
+ *
+ * which is not a selector list at all — the browser discards the whole rule
+ * and dark mode silently does not exist. Interpolating the declarations into
+ * both rules keeps one source for the values.
+ *
+ * The media rule is scoped `:not([data-theme='light'])` so a visitor who
+ * explicitly chose light is not overridden by their operating system.
+ */
+const DARK_TOKENS = `--paper:#0a0e0c;--card:#111815;--ink:#e9efea;--muted:#a9b6af;--line:#1d2622;--line-strong:#2a342e;
+--accent:#2bd48f;--btn-primary-bg:#2bd48f;--accent-ink:#8ce9c4;--accent-wash:#0f241c;
+--amber:#e4a94a;--amber-ink:#e4a94a;--amber-wash:#241b0c;
+--danger:#e5695b;--danger-ink:#f2a89e;--danger-wash:#241110;
+--e1:0 1px 2px rgba(0,0,0,.5),0 2px 4px -2px rgba(0,0,0,.4);
+--e2:0 1px 2px rgba(0,0,0,.5),0 10px 24px -10px rgba(0,0,0,.7),0 24px 48px -28px rgba(0,0,0,.8);
+--surface-hi:inset 0 1px 0 rgba(255,255,255,.06)`;
+
+const DARK_TOKENS_RULE =
+  `:root[data-theme='dark']{${DARK_TOKENS}}\n` +
+  `@media (prefers-color-scheme:dark){:root:not([data-theme='light']){${DARK_TOKENS}}}`;
+
+/*
+ * THE THEME, HONOURED ON THESE PAGES TOO.
+ *
+ * The toggle on the Next pages writes `nexus-theme` to localStorage and the
+ * root layout replays it in a blocking head script, so a visitor who chose
+ * dark keeps dark. These Worker-rendered pages had neither, which meant the
+ * catalogue — the commercial surface — ignored the choice and flipped back
+ * to the operating system's preference the moment a visitor clicked
+ * "Products". Two seams, the colour one and this one, in the same crossing.
+ *
+ * Same storage key, same blocking placement, same reason it is tiny and
+ * wrapped: a thrown error in <head> takes the document down, and a colour
+ * preference is never worth that.
+ */
+const THEME_BOOT =
+  "try{var t=localStorage.getItem('nexus-theme');" +
+  "if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}";
+
+/*
+ * The control itself, at the end of <body> so it never blocks paint. It
+ * resolves the CURRENT appearance before flipping — a visitor who has chosen
+ * nothing yet is on their system preference, and toggling from "no choice"
+ * has to move away from what they can actually see, not from a default this
+ * script assumed.
+ */
+const THEME_TOGGLE =
+  "(function(){var b=document.getElementById('ht-theme');if(!b)return;" +
+  "b.addEventListener('click',function(){try{" +
+  "var r=document.documentElement,c=r.getAttribute('data-theme');" +
+  "if(!c)c=window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';" +
+  "var n=c==='dark'?'light':'dark';r.setAttribute('data-theme',n);" +
+  "localStorage.setItem('nexus-theme',n)}catch(e){}})})();";
+
+/*
+ * The main navigation, with the current section marked.
+ *
+ * `aria-current="page"` is matched on the canonical URL the page already
+ * carries rather than on a path parsed again here: the canonical is the one
+ * address this page agrees it has, and deriving the highlight from anything
+ * else is how a nav ends up disagreeing with the page it sits on.
+ */
+/**
+ * The path of a canonical URL of OURS, or '/' for anything else.
+ *
+ * This was `canonical.startsWith(ORIGIN)` with a slice, and CodeQL was right
+ * to refuse it: a prefix test on an origin matches any host that merely
+ * BEGINS with it. `https://honesttotal.com.example.net/anything` passes, and
+ * so does `https://honesttotal.community/x` — the second is not an attack,
+ * just a real domain that a prefix test would have claimed as ours and whose
+ * path the navigation would then have highlighted.
+ *
+ * Comparing parsed origins has no such ambiguity: an origin either is this
+ * site's or it is not. The parse is wrapped because this runs while rendering
+ * a page, and a navigation highlight is never worth throwing a request away.
+ */
+function pathOfCanonical(canonical: string): string {
+  try {
+    const url = new URL(canonical);
+    return url.origin === ORIGIN ? url.pathname : '/';
+  } catch {
+    return '/';
+  }
+}
+
+function navLinks(canonical: string): string {
+  const path = pathOfCanonical(canonical);
+  const items: readonly { href: string; label: string }[] = [
+    { href: '/', label: 'Home' },
+    { href: '/products', label: 'Products' },
+    { href: '/categories', label: 'Categories' },
+    { href: '/price-drops', label: 'Price drops' },
+    { href: '/how-we-rank', label: 'How we rank' },
+  ];
+  return items
+    .map((item) => {
+      const current =
+        item.href === '/' ? path === '/' : path === item.href || path.startsWith(`${item.href}/`);
+      return `<a href="${item.href}"${current ? ' aria-current="page"' : ''}>${item.label}</a>`;
+    })
+    .join('');
+}
+
+/*
+ * The mobile bottom bar: the same four destinations the brief names, drawn
+ * from the same current-page rule as the top nav so the two can never
+ * disagree about where the visitor is.
+ */
+function bottomNav(canonical: string): string {
+  const path = pathOfCanonical(canonical);
+  const items: readonly { href: string; label: string; mark: string }[] = [
+    { href: '/', label: 'Home', mark: '⌂' },
+    { href: '/products', label: 'Browse', mark: '▦' },
+    { href: '/categories', label: 'Categories', mark: '☰' },
+    { href: '/price-drops', label: 'Drops', mark: '↓' },
+  ];
+  return items
+    .map((item) => {
+      const current =
+        item.href === '/' ? path === '/' : path === item.href || path.startsWith(`${item.href}/`);
+      return (
+        `<a href="${item.href}"${current ? ' aria-current="page"' : ''}>` +
+        `<b aria-hidden="true">${item.mark}</b>${item.label}</a>`
+      );
+    })
+    .join('');
+}
+
 const STYLE = `
-:root{color-scheme:light dark;--fg:#14171a;--muted:#5b6471;--line:#e4e7eb;--bg:#fff;--card:#fff;--accent:#0b5cad;--warn:#8a5a00}
-@media (prefers-color-scheme:dark){:root{--fg:#e8eaed;--muted:#9aa4b2;--line:#2a2f36;--bg:#101316;--card:#171b1f;--accent:#7fb2f0;--warn:#e0b25c}}
+/*
+ * THE SAME DESIGN SYSTEM AS THE REST OF THE SITE.
+ *
+ * These pages are rendered by the Worker as HTML strings, so they cannot
+ * import packages/ui/styles.css the way every Next page does. For most of
+ * this site's life that meant they had their OWN look: a blue #0b5cad
+ * accent against the brand emerald, flat borders where every other surface
+ * has layered elevation, and ad-hoc pixel font sizes where the rest of the
+ * site has a whole-pixel scale. A visitor moving from the home page to the
+ * catalogue crossed a visible seam, and the catalogue is the commercial
+ * surface — the pages that have to look trustworthy are the ones that
+ * looked cheapest.
+ *
+ * The tokens below are COPIES of the ones in packages/ui/styles.css, kept
+ * inline because a render-blocking stylesheet request on the LCP path is a
+ * worse trade than duplication. Duplication is the real risk, so
+ * design-tokens.test.mjs parses both files and fails when any shared token
+ * drifts. That test can exist because both files are on this branch; it is
+ * the guard the cross-lineage drift never had.
+ */
+:root{
+color-scheme:light dark;
+--paper:#f5f7f4;--card:#fff;--ink:#111a16;--muted:#434e4a;--line:#dce3dd;--line-strong:#c4cdc6;
+--accent:#0e9f6e;--btn-primary-bg:#1fbe80;--accent-ink:#0a5c41;--accent-wash:#e4f3ec;
+--amber:#b8791a;--amber-ink:#6d460b;--amber-wash:#f6ecd8;
+--danger:#b23b2e;--danger-ink:#7d2317;--danger-wash:#f4e1de;
+--e1:0 1px 2px rgba(17,26,22,.05),0 2px 4px -2px rgba(17,26,22,.06);
+--e2:0 1px 2px rgba(17,26,22,.05),0 8px 20px -8px rgba(17,26,22,.12),0 20px 40px -24px rgba(17,26,22,.14);
+--surface-hi:inset 0 1px 0 rgba(255,255,255,.85);
+--maxw:1120px;--r:14px;--speed:.18s;
+--fs-2xs:.6875rem;--fs-xs:.75rem;--fs-sm:.8125rem;--fs-md:.875rem;--fs-ms:.9375rem;
+--fs-base:1rem;--fs-lg:1.0625rem;--fs-xl:1.1875rem;--fs-2xl:1.3125rem;--fs-3xl:1.5rem;--fs-4xl:2rem;
+--sans:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif
+}
+${DARK_TOKENS_RULE}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{margin:0;background:var(--paper);color:var(--ink);font:var(--fs-base)/1.6 var(--sans);-webkit-font-smoothing:antialiased}
 a{color:inherit}
-.ht-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-.ht-brand{font-weight:700;text-decoration:none;font-size:18px;letter-spacing:-.01em}
-.ht-nav a{margin-left:16px;text-decoration:none;color:var(--muted);font-size:15px}
-.ht-nav a:hover{color:var(--fg)}
-.ht-main{max-width:1060px;margin:0 auto;padding:24px 16px 56px}
-h1{font-size:26px;margin:8px 0 6px;letter-spacing:-.015em}
-h2{font-size:18px;margin:30px 0 10px}
-.ht-lede{color:var(--muted);margin:0 0 20px;max-width:62ch}
-.ht-stats{display:flex;flex-wrap:wrap;gap:6px 20px;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);font-size:14px;color:var(--muted)}
-.ht-stats b{color:var(--fg);font-variant-numeric:tabular-nums}
-form.ht-search{display:flex;gap:8px;margin:18px 0;flex-wrap:wrap}
-input[type=search]{flex:1 1 220px;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font-size:15px}
-button,select{padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font-size:15px;cursor:pointer}
-button{background:var(--accent);color:#fff;border-color:transparent;font-weight:600}
-.ht-chips{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 18px;padding:0;list-style:none;font-size:14px}
-.ht-chips a{display:inline-block;padding:5px 11px;border:1px solid var(--line);border-radius:999px;text-decoration:none}
-.ht-chips a[aria-current=true]{border-color:var(--accent);color:var(--accent);font-weight:600}
-.ht-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(228px,1fr));gap:12px;list-style:none;padding:0;margin:0}
-.ht-card{border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--card)}
-.ht-card a{font-weight:600;text-decoration:none;display:block;margin-bottom:6px}
-.ht-card a:hover{text-decoration:underline}
-.ht-meta{color:var(--muted);font-size:13px}
-.ht-price{margin-top:10px;font-size:17px;font-variant-numeric:tabular-nums}
-.ht-unknown{color:var(--warn);font-size:13px;font-weight:600}
-.ht-pricenote{display:block;font-size:12px;font-weight:400;color:var(--muted);letter-spacing:.02em}
-table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
-th{color:var(--muted);font-weight:600}
-.ht-empty{border:1px dashed var(--line);border-radius:12px;padding:28px;color:var(--muted);max-width:62ch}
-.ht-empty strong{color:var(--fg);display:block;margin-bottom:8px;font-size:17px}
-.ht-foot{border-top:1px solid var(--line);padding:18px 16px;text-align:center;color:var(--muted);font-size:14px}
-.ht-foot a{color:var(--muted)}
-.ht-pager{display:flex;gap:10px;margin-top:22px;align-items:center;font-size:15px}
-.ht-pager a{padding:8px 14px;border:1px solid var(--line);border-radius:8px;text-decoration:none}
-@media (max-width:420px){h1{font-size:22px}.ht-main{padding:18px 14px 44px}}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.ht-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 20px;background:var(--card);border-bottom:1px solid var(--line);box-shadow:var(--e1);position:sticky;top:0;z-index:20;flex-wrap:wrap}
+.ht-brand{font-weight:700;text-decoration:none;font-size:var(--fs-xl);letter-spacing:-.02em;color:var(--ink)}
+.ht-nav{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.ht-nav a{padding:7px 11px;border-radius:9px;text-decoration:none;color:var(--muted);font-size:var(--fs-md);font-weight:500;transition:color var(--speed),background var(--speed)}
+.ht-nav a:hover{color:var(--ink);background:var(--accent-wash)}
+.ht-nav a[aria-current=page]{color:var(--accent-ink);background:var(--accent-wash);font-weight:600}
+.ht-main{max-width:var(--maxw);margin:0 auto;padding:30px 20px 72px}
+h1{font-size:var(--fs-4xl);line-height:1.18;margin:4px 0 8px;letter-spacing:-.025em}
+h2{font-size:var(--fs-2xl);margin:40px 0 14px;letter-spacing:-.015em}
+.ht-lede{color:var(--muted);margin:0 0 24px;max-width:62ch;font-size:var(--fs-lg)}
+.ht-stats{display:flex;flex-wrap:wrap;gap:8px 28px;padding:14px 18px;margin:0 0 22px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi);font-size:var(--fs-md);color:var(--muted)}
+.ht-stats b{color:var(--ink);font-variant-numeric:tabular-nums;font-weight:650}
+form.ht-search{display:flex;gap:10px;margin:0 0 22px;flex-wrap:wrap}
+input[type=search]{flex:1 1 240px;min-width:0;padding:12px 15px;border:1px solid var(--line-strong);border-radius:11px;background:var(--card);color:var(--ink);font-size:var(--fs-ms);box-shadow:var(--e1);transition:border-color var(--speed),box-shadow var(--speed)}
+input[type=search]:focus{border-color:var(--accent);box-shadow:var(--e1),0 0 0 3px var(--accent-wash);outline:none}
+button,select{padding:12px 16px;border:1px solid var(--line-strong);border-radius:11px;background:var(--card);color:var(--ink);font-size:var(--fs-ms);cursor:pointer;box-shadow:var(--e1);transition:transform var(--speed),box-shadow var(--speed)}
+button{background:var(--btn-primary-bg);color:#06281c;border-color:transparent;font-weight:650}
+button:hover,select:hover{box-shadow:var(--e2)}
+button:active{transform:translateY(1px)}
+.ht-chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 24px;padding:0;list-style:none;font-size:var(--fs-md)}
+.ht-chips a{display:inline-block;padding:7px 14px;border:1px solid var(--line);border-radius:999px;background:var(--card);text-decoration:none;color:var(--muted);font-weight:500;transition:all var(--speed)}
+.ht-chips a:hover{color:var(--ink);border-color:var(--line-strong);box-shadow:var(--e1)}
+.ht-chips a[aria-current=true]{border-color:transparent;background:var(--accent-wash);color:var(--accent-ink);font-weight:650}
+.ht-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(248px,1fr));gap:16px;list-style:none;padding:0;margin:0}
+.ht-card{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--r);padding:18px;background:var(--card);box-shadow:var(--e1),var(--surface-hi);transition:transform var(--speed),box-shadow var(--speed),border-color var(--speed)}
+.ht-card:hover{transform:translateY(-2px);box-shadow:var(--e2),var(--surface-hi);border-color:var(--line-strong)}
+.ht-card a{font-weight:650;text-decoration:none;display:block;margin-bottom:7px;letter-spacing:-.01em;line-height:1.35}
+.ht-card a:hover{color:var(--accent-ink)}
+.ht-meta{color:var(--muted);font-size:var(--fs-sm)}
+.ht-price{margin-top:auto;padding-top:12px;font-size:var(--fs-xl);font-variant-numeric:tabular-nums;font-weight:650;letter-spacing:-.01em}
+.ht-unknown{color:var(--amber-ink);background:var(--amber-wash);border-radius:7px;padding:3px 8px;font-size:var(--fs-xs);font-weight:650;display:inline-block}
+.ht-pricenote{display:block;font-size:var(--fs-2xs);font-weight:400;color:var(--muted);letter-spacing:.03em;text-transform:uppercase;margin-top:3px}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--fs-md);margin-top:12px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;box-shadow:var(--e1)}
+th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--line)}
+tr:last-child td{border-bottom:0}
+th{color:var(--muted);font-weight:650;font-size:var(--fs-sm);letter-spacing:.02em;text-transform:uppercase;background:var(--paper)}
+.ht-empty{border:1px dashed var(--line-strong);border-radius:var(--r);padding:34px;color:var(--muted);max-width:62ch;background:var(--card)}
+.ht-empty strong{color:var(--ink);display:block;margin-bottom:10px;font-size:var(--fs-lg)}
+.ht-foot{border-top:1px solid var(--line);background:var(--card);padding:26px 20px;text-align:center;color:var(--muted);font-size:var(--fs-md)}
+.ht-foot a{color:var(--muted);text-decoration:none}
+.ht-foot a:hover{color:var(--accent-ink)}
+.ht-pager{display:flex;gap:12px;margin-top:30px;align-items:center;font-size:var(--fs-ms)}
+.ht-pager a{padding:10px 16px;border:1px solid var(--line);border-radius:11px;background:var(--card);text-decoration:none;box-shadow:var(--e1);font-weight:500;transition:box-shadow var(--speed)}
+.ht-pager a:hover{box-shadow:var(--e2)}
+.ht-theme{padding:7px 10px;margin-left:6px;border-radius:9px;background:var(--card);color:var(--muted);border:1px solid var(--line);box-shadow:none;font-size:var(--fs-md);line-height:1}
+.ht-theme:hover{color:var(--ink);border-color:var(--line-strong);box-shadow:var(--e1)}
+/* The hub cards on /categories and the drop rows on /price-drops. */
+.ht-hub{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px;list-style:none;padding:0;margin:0}
+.ht-hub a{display:flex;flex-direction:column;gap:5px;padding:20px;border:1px solid var(--line);border-radius:var(--r);background:var(--card);box-shadow:var(--e1),var(--surface-hi);text-decoration:none;font-weight:650;letter-spacing:-.01em;transition:transform var(--speed),box-shadow var(--speed)}
+.ht-hub a:hover{transform:translateY(-2px);box-shadow:var(--e2),var(--surface-hi);color:var(--accent-ink)}
+.ht-hub span{color:var(--muted);font-size:var(--fs-sm);font-weight:400}
+.ht-drop{color:var(--accent-ink);background:var(--accent-wash);border-radius:7px;padding:3px 8px;font-size:var(--fs-xs);font-weight:650;display:inline-block;font-variant-numeric:tabular-nums}
+.ht-was{color:var(--muted);text-decoration:line-through;font-size:var(--fs-md);font-weight:400;margin-left:8px}
+/*
+ * MOBILE BOTTOM NAVIGATION.
+ *
+ * Shown only where the top nav stops being comfortably reachable. It is a
+ * second rendering of the SAME destinations, not a different set, so a
+ * visitor who learns one learns the other.
+ */
+/* The price chart. No script: stroke and fill are the whole rendering. */
+.ht-chart{margin:0 0 10px;padding:16px 10px 10px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi)}
+.ht-chart svg{display:block;width:100%;height:160px}
+.ht-chart-fill{fill:var(--accent-wash)}
+.ht-chart-line{fill:none;stroke:var(--accent);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.ht-chart-dot{fill:var(--accent);stroke:var(--card);stroke-width:2}
+.ht-chart figcaption{margin-top:12px;font-size:var(--fs-sm);line-height:1.5}
+.ht-figures summary{cursor:pointer;color:var(--muted);font-size:var(--fs-md);padding:6px 0;font-weight:500}
+.ht-figures summary:hover{color:var(--ink)}
+/* The merchant offer, as a card rather than a row. */
+.ht-offer{display:flex;flex-wrap:wrap;align-items:center;gap:14px 22px;padding:20px;margin-bottom:12px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi)}
+.ht-offer-main{flex:1 1 220px;min-width:0}
+.ht-offer-seller{font-weight:650;letter-spacing:-.01em;font-size:var(--fs-lg)}
+.ht-offer-price{font-size:var(--fs-3xl);font-weight:680;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.15}
+.ht-offer-cta{display:inline-block;padding:13px 22px;border-radius:11px;background:var(--btn-primary-bg);color:#06281c;font-weight:680;text-decoration:none;box-shadow:var(--e1);white-space:nowrap;transition:box-shadow var(--speed),transform var(--speed)}
+.ht-offer-cta:hover{box-shadow:var(--e2);color:#06281c}
+.ht-offer-cta:active{transform:translateY(1px)}
+.ht-badge{display:inline-block;padding:3px 9px;border-radius:7px;font-size:var(--fs-xs);font-weight:650;background:var(--accent-wash);color:var(--accent-ink)}
+.ht-badge-out{background:var(--amber-wash);color:var(--amber-ink)}
+.ht-bottom{display:none}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}.ht-card:hover{transform:none}.ht-hub a:hover{transform:none}}
+@media (max-width:760px){
+.ht-top{position:static}
+.ht-nav a{padding:6px 9px;font-size:var(--fs-sm)}
+.ht-nav a:nth-of-type(n+4){display:none}
+.ht-bottom{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--card);border-top:1px solid var(--line);box-shadow:0 -2px 12px -4px rgba(0,0,0,.18);padding:6px 4px env(safe-area-inset-bottom)}
+.ht-bottom a{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 2px;text-decoration:none;color:var(--muted);font-size:var(--fs-2xs);font-weight:600;letter-spacing:.01em;border-radius:9px}
+.ht-bottom a[aria-current=page]{color:var(--accent-ink);background:var(--accent-wash)}
+.ht-bottom b{font-size:var(--fs-lg);font-weight:400;line-height:1}
+.ht-main{padding-bottom:88px}
+}
+@media (max-width:420px){h1{font-size:var(--fs-3xl)}.ht-main{padding:22px 16px 92px}.ht-grid{grid-template-columns:1fr}}
 `;
 
 /*
@@ -1287,15 +1635,55 @@ const AFFILIATE_DISCLOSURE = `<p class="ht-meta" style="margin-top:10px">
   published it, not because of what it pays.</p>`;
 
 /** A safe outbound link, or plain text when there is nothing safe to link. */
-function merchantLink(offer: {
-  readonly destinationUrl: string;
+
+/**
+ * One merchant's offer, as a card.
+ *
+ * It was a table row, and a table was the right shape for the comparison this
+ * site exists to make — several sellers, one product, prices side by side. It
+ * is the wrong shape for what the catalogue ACTUALLY HOLDS TODAY: one
+ * authorised merchant, so one row, and a six-column table rendering a single
+ * row implies a comparison that is not happening. A table also puts the one
+ * thing a visitor came to do — go to the merchant — in the last column of a
+ * horizontally scrolling grid on a phone.
+ *
+ * When a second merchant is authorised, a table comes back. That will be a
+ * real comparison; this is not one, and the markup should not pretend.
+ *
+ * THE DELIVERED TOTAL IS UNCHANGED. It appears only where the merchant stated
+ * shipping and fees, and says so plainly where it does not. Every offer in
+ * production today has shipping_verified = 0, so what this card mostly renders
+ * is the absence — which is the honest thing for it to render.
+ */
+function renderOffer(offer: {
   readonly merchantName: string | null;
   readonly merchantId: string;
+  readonly itemPrice: Money | null;
+  readonly deliveredTotal: Money | null;
+  readonly availability: string;
+  readonly lastSeenAt: string;
+  readonly destinationUrl: string;
 }): string {
+  const inStock = offer.availability.toLowerCase().includes('in_stock');
   const url = offer.destinationUrl.trim();
-  if (!url.toLowerCase().startsWith('https://')) return '<span class="ht-meta">no link</span>';
-  const name = escapeHtml(offer.merchantName ?? offer.merchantId);
-  return `<a href="${escapeHtml(url)}" rel="sponsored nofollow noopener" target="_blank">Visit ${name}</a>`;
+  const cta = url.toLowerCase().startsWith('https://')
+    ? `<a class="ht-offer-cta" href="${escapeHtml(url)}" rel="sponsored nofollow noopener" target="_blank">Visit ${escapeHtml(
+        offer.merchantName ?? offer.merchantId,
+      )} &rarr;</a>`
+    : `<span class="ht-meta">No link: this merchant supplied no destination for this offer.</span>`;
+  return (
+    `<div class="ht-offer">` +
+    `<div class="ht-offer-main">` +
+    `<div class="ht-offer-seller">${escapeHtml(offer.merchantName ?? offer.merchantId)}</div>` +
+    `<div class="ht-meta">` +
+    `<span class="ht-badge${inStock ? '' : ' ht-badge-out'}">${escapeHtml(offer.availability)}</span>` +
+    ` · checked ${when(offer.lastSeenAt)}</div>` +
+    `</div>` +
+    `<div><div class="ht-offer-price">${money(offer.itemPrice)}</div>` +
+    `<div class="ht-meta">delivered total: ${money(offer.deliveredTotal)}</div></div>` +
+    `<div>${cta}</div>` +
+    `</div>`
+  );
 }
 
 /** How many related products a page shows. One row, never a wall. */
@@ -1315,6 +1703,128 @@ interface RelatedProducts {
   readonly items: readonly PublishedProduct[];
 }
 
+/** How many days of price history the chart draws. */
+const HISTORY_DAYS = 60;
+
+/**
+ * One day's lowest recorded price.
+ *
+ * WHY THE LOWEST AND WHY PER DAY. The history table holds a row per offer per
+ * observation, so a product with two offers has two rows for the same moment
+ * and a single line through all of them would zig-zag between sellers rather
+ * than show a price moving. The lowest per day is the number this site's whole
+ * premise is about — what the best recorded price was that day — and with the
+ * one offer per product this catalogue currently has, it is simply the price.
+ *
+ * The EFFECTIVE price: sale where there is one, list otherwise. That is the
+ * number a visitor would have paid and the number every other surface shows.
+ * Charting list against list would draw a rise on the day a sale ended.
+ */
+function dailyLows(
+  history: readonly {
+    observedAt: string;
+    listPrice: Money;
+    salePrice: Money | null;
+  }[],
+): readonly { day: string; minor: number; currency: string }[] {
+  const byDay = new Map<string, { minor: number; currency: string }>();
+  for (const entry of history) {
+    const effective = entry.salePrice ?? entry.listPrice;
+    const day = entry.observedAt.slice(0, 10);
+    if (day.length !== 10) continue;
+    const seen = byDay.get(day);
+    if (seen === undefined || effective.amountMinor < seen.minor) {
+      byDay.set(day, { minor: effective.amountMinor, currency: effective.currency });
+    }
+  }
+  return [...byDay.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .slice(-HISTORY_DAYS)
+    .map(([day, value]) => ({ day, ...value }));
+}
+
+/**
+ * The price history: a chart, and the figures it was drawn from.
+ *
+ * The chart is inline SVG with no script. That is not minimalism for its own
+ * sake — a charting library on a product page is render-blocking weight on the
+ * LCP path, and this site's CSP allows no script without the document's own
+ * nonce. The figures stay, inside a <details>, because a picture of a price is
+ * not a price: a reader who wants the numbers must be able to get them, and so
+ * must a screen reader.
+ *
+ * A SINGLE OBSERVATION IS NOT A HISTORY. One point draws a dot that implies a
+ * flat line nobody measured, so below two distinct days this renders the
+ * figures and says plainly how little is known.
+ */
+function renderPriceHistory(
+  history: readonly { observedAt: string; listPrice: Money; salePrice: Money | null }[],
+): string {
+  if (history.length === 0) return '';
+  const points = dailyLows(history);
+  const rows = `<table><thead><tr><th>Observed</th><th>Lowest recorded</th></tr></thead><tbody>${points
+    .slice()
+    .reverse()
+    .map(
+      (point) =>
+        `<tr><td>${when(`${point.day}T00:00:00Z`)}</td><td>${money({
+          amountMinor: point.minor,
+          currency: point.currency,
+        })}</td></tr>`,
+    )
+    .join('')}</tbody></table>`;
+
+  if (points.length < 2) {
+    return (
+      `<h2>Price history</h2>` +
+      `<p class="ht-meta">This product has been recorded on ${points.length === 1 ? 'one day' : 'no day'} so far, which is not enough to draw a trend. The figures are below.</p>` +
+      rows
+    );
+  }
+
+  const lows = points.map((point) => point.minor);
+  const min = Math.min(...lows);
+  const max = Math.max(...lows);
+  const span = max - min;
+  const W = 640;
+  const H = 160;
+  const PAD = 12;
+  const x = (index: number): number =>
+    PAD + (index * (W - PAD * 2)) / Math.max(1, points.length - 1);
+  /*
+   * A FLAT SERIES IS DRAWN FLAT, down the middle. Dividing by a zero span
+   * would put every point at the top of the box and draw a price that never
+   * moved as if it were at its maximum.
+   */
+  const y = (minor: number): number =>
+    span === 0 ? H / 2 : H - PAD - ((minor - min) * (H - PAD * 2)) / span;
+
+  const line = points.map((point, index) => `${x(index)},${y(point.minor)}`).join(' ');
+  const area = `${PAD},${H - PAD} ${line} ${x(points.length - 1)},${H - PAD}`;
+  const currency = points[points.length - 1].currency;
+  const first = money({ amountMinor: lows[0], currency });
+  const last = money({ amountMinor: lows[lows.length - 1], currency });
+  const label =
+    `Lowest recorded price from ${points[0].day} to ${points[points.length - 1].day}: ` +
+    `${first} to ${last}, low ${money({ amountMinor: min, currency })}, high ` +
+    `${money({ amountMinor: max, currency })}.`;
+
+  return (
+    `<h2>Price history</h2>` +
+    `<figure class="ht-chart">` +
+    `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${escapeHtml(label)}" preserveAspectRatio="none">` +
+    `<polygon class="ht-chart-fill" points="${area}"/>` +
+    `<polyline class="ht-chart-line" points="${line}"/>` +
+    `<circle class="ht-chart-dot" cx="${x(points.length - 1)}" cy="${y(lows[lows.length - 1])}" r="4"/>` +
+    `</svg>` +
+    `<figcaption class="ht-meta">Lowest price <strong>this pipeline recorded</strong> on each day it ran, ` +
+    `${points[0].day} to ${points[points.length - 1].day}. ` +
+    `Not a recommended retail price and not a comparison with any other seller.</figcaption>` +
+    `</figure>` +
+    `<details class="ht-figures"><summary>Show the recorded figures</summary>${rows}</details>`
+  );
+}
+
 function renderDetail(
   detail: ProductDetail,
   related: RelatedProducts = { basis: 'category', items: [] },
@@ -1322,18 +1832,7 @@ function renderDetail(
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
-      : `<table><thead><tr><th>Merchant</th><th>Item price</th><th>Delivered total</th><th>Availability</th><th>Last seen</th><th>Go to</th></tr></thead><tbody>${detail.offers
-          .map(
-            (offer) => `<tr>
-        <td>${escapeHtml(offer.merchantName ?? offer.merchantId)}</td>
-        <td>${money(offer.itemPrice)}</td>
-        <td>${money(offer.deliveredTotal)}</td>
-        <td>${escapeHtml(offer.availability)}</td>
-        <td>${when(offer.lastSeenAt)}</td>
-        <td>${merchantLink(offer)}</td>
-      </tr>`,
-          )
-          .join('')}</tbody></table>
+      : `${detail.offers.map(renderOffer).join('')}
       <p class="ht-meta" style="margin-top:10px">A delivered total appears only where the merchant
       stated shipping <em>and</em> fees. Where it does not, no total is shown — an item price is not
       a checkout total.</p>
@@ -1349,17 +1848,7 @@ function renderDetail(
           )
           .join('')}</tbody></table>`;
 
-  const history =
-    detail.priceHistory.length === 0
-      ? ''
-      : `<h2>Price history</h2><table><thead><tr><th>Observed</th><th>List</th><th>Sale</th></tr></thead><tbody>${detail.priceHistory
-          .map(
-            (entry) =>
-              `<tr><td>${when(entry.observedAt)}</td><td>${money(entry.listPrice)}</td><td>${
-                entry.salePrice === null ? '—' : money(entry.salePrice)
-              }</td></tr>`,
-          )
-          .join('')}</tbody></table>`;
+  const history = renderPriceHistory(detail.priceHistory);
 
   /*
    * The category is a LINK when it has a page, and plain text when it does

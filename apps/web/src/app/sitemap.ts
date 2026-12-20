@@ -15,6 +15,15 @@ export default function sitemap(): MetadataRoute.Sitemap {
   return [
     { url: `${BASE}/`, changeFrequency: 'weekly', priority: 1 },
     { url: `${BASE}/how-we-rank`, changeFrequency: 'monthly', priority: 0.9 },
+    /*
+     * Both are rendered by the catalogue Worker, not exported by this build,
+     * so they are listed here by hand like every other entry. /price-drops
+     * changes whenever an import run records a lower price — twice a day at
+     * most — and /categories changes when a category gains or loses its last
+     * product, which is rarer.
+     */
+    { url: `${BASE}/categories`, changeFrequency: 'weekly', priority: 0.9 },
+    { url: `${BASE}/price-drops`, changeFrequency: 'daily', priority: 0.9 },
     { url: `${BASE}/verified-savings`, changeFrequency: 'monthly', priority: 0.9 },
     { url: `${BASE}/commission-blind`, changeFrequency: 'monthly', priority: 0.9 },
     { url: `${BASE}/for-developers`, changeFrequency: 'monthly', priority: 0.7 },

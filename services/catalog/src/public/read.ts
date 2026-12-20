@@ -341,6 +341,104 @@ export class PublicCatalogue {
     }));
   }
 
+  /**
+   * Products whose price WE WATCHED FALL.
+   *
+   * "Verified" here means one specific thing and nothing more: this pipeline
+   * observed a price for a live offer, observed a lower one later, and both
+   * observations are rows in catalog_offer_price_history. It is not a claim
+   * about a recommended retail price, not a discount the merchant announced,
+   * and not a comparison against any other seller. The lowest and the latest
+   * both come from our own record, which is why the page can name the dates.
+   *
+   * Only CURRENTLY PUBLISHED products are eligible, so a drop cannot outlive
+   * the listing it belongs to, and only offers seen in the newest import run
+   * count — a price that fell and then vanished is not a price anyone can pay.
+   *
+   * The comparison is on the effective price (sale where there is one, list
+   * otherwise), because that is the number a visitor would pay and the number
+   * the rest of this site shows. Comparing list against list would report a
+   * "drop" on a product whose sale price had just been withdrawn.
+   */
+  async priceDrops(limit = 24): Promise<
+    readonly {
+      slug: string;
+      title: string;
+      brand: string | null;
+      categorySlug: string | null;
+      currency: string;
+      previousMinor: number;
+      currentMinor: number;
+      peakObservedAt: string;
+      lastObservedAt: string;
+    }[]
+  > {
+    const live = await this.liveGeneration();
+    if (live === null) return [];
+    const rows = await this.db
+      .prepare(
+        `WITH eff AS (
+           SELECT po.product_id AS pid,
+                  h.observed_at AS seen,
+                  COALESCE(h.sale_price_minor, h.list_price_minor) AS minor,
+                  h.currency AS cur
+             FROM catalog_offer_price_history AS h
+             JOIN catalog_product_offer AS po ON po.offer_id = h.offer_id
+            WHERE COALESCE(h.sale_price_minor, h.list_price_minor) IS NOT NULL
+         ),
+         latest AS (
+           SELECT pid, minor, cur, seen FROM eff AS e
+            WHERE e.seen = (SELECT MAX(seen) FROM eff AS x WHERE x.pid = e.pid)
+         ),
+         /*
+          * THE PEAK ROW, NOT THE PEAK PRICE PLUS AN UNRELATED DATE.
+          *
+          * The first version took MAX(minor) and MIN(seen) in one GROUP BY,
+          * which pairs the highest price with the EARLIEST OBSERVATION OF
+          * ANYTHING. The page names that date — "USD 489.99 on <date>" — so
+          * the two have to come from the same row or the sentence is false
+          * whenever the peak was not also the first thing we saw.
+          *
+          * MAX(seen) among rows at the peak price: if a price sat at its high
+          * for a week, the honest "until" date is the last time we still saw
+          * it there, not the first.
+          */
+         peak AS (
+           SELECT e.pid,
+                  e.minor,
+                  MAX(e.seen) AS seen
+             FROM eff AS e
+            WHERE e.minor = (SELECT MAX(x.minor) FROM eff AS x WHERE x.pid = e.pid)
+            GROUP BY e.pid, e.minor
+         )
+         SELECT p.slug, p.title, p.brand, p.category_slug,
+                latest.cur AS currency,
+                peak.minor AS previous_minor,
+                latest.minor AS current_minor,
+                peak.seen AS peak_observed_at,
+                latest.seen AS last_observed_at
+           FROM catalog_published_product AS p
+           JOIN latest ON latest.pid = p.product_id
+           JOIN peak ON peak.pid = p.product_id
+          WHERE ${LIVE_WINDOW} AND peak.minor > latest.minor
+          ORDER BY (peak.minor - latest.minor) * 1.0 / peak.minor DESC, p.title
+          LIMIT ?`,
+      )
+      .bind(live, live, limit)
+      .all<Record<string, unknown>>();
+    return rows.results.map((row) => ({
+      slug: String(row.slug),
+      title: String(row.title),
+      brand: row.brand === null ? null : String(row.brand),
+      categorySlug: row.category_slug === null ? null : String(row.category_slug),
+      currency: String(row.currency),
+      previousMinor: exactInteger(row.previous_minor, 'previousMinor'),
+      currentMinor: exactInteger(row.current_minor, 'currentMinor'),
+      peakObservedAt: String(row.peak_observed_at),
+      lastObservedAt: String(row.last_observed_at),
+    }));
+  }
+
   /** The brands that actually have published products, with counts. */
   async brands(): Promise<readonly { brand: string; count: number }[]> {
     const live = await this.liveGeneration();
