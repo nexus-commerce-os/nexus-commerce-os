@@ -53,7 +53,7 @@ const GROUPS: Group[] = [
       },
       {
         q: 'Is any of it usable today?',
-        a: 'No. Today the site is writing: a published method, buying guides, and a waitlist. There is no comparison to run because no merchant data is connected. We would rather say that than dress a landing page up as a product.',
+        a: 'Partly, and the part that works is the smaller part. A live catalogue of around 215 products from one merchant is browsable now, with real prices read from that merchant\u2019s own feed and re-checked daily. What is NOT usable is the thing the site is for: with one merchant there is nothing to compare it against, and no merchant has yet stated shipping, so no page can show a delivered total. A catalogue is not a comparison, and we would rather say so than let the first one pass for the second.',
       },
       {
         q: 'Why does the site mention NEXUS as well as HonestTotal?',
@@ -69,7 +69,7 @@ const GROUPS: Group[] = [
       },
       {
         q: 'When will it launch?',
-        a: 'No date, and we will not invent one. Launch depends on getting authorised access to merchant data, which is a decision other companies make about us. When there is a date that does not depend on someone else saying yes, it will be published.',
+        a: 'The catalogue launched quietly in November 2026 and has been serving real products since. The comparison has not, and that is the one with no date: it needs a second approved merchant, and whether we get one is a decision other companies make about us. We will not invent a date that depends on somebody else saying yes \u2014 but we are no longer going to describe a live catalogue as though nothing exists.',
       },
     ],
   },

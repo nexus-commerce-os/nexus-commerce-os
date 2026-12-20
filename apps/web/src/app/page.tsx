@@ -306,8 +306,8 @@ export default function NexusLanding() {
               <p className="lede">
                 HonestTotal is a price comparison being built to find the genuinely best price
                 across authorized merchants, hand you off to check out directly, and count a saving
-                only once it is <b>verified</b>. Ranking will be by value — never by who pays us
-                most.
+                only once it is <b>verified</b>. Ranking is by value — never by who pays us most,
+                and the ranker cannot read a commission even if it wanted to.
               </p>
               <ul className="hero-chips">
                 <li>
@@ -498,7 +498,20 @@ export default function NexusLanding() {
          */}
         <section className="proof-strip" aria-label="What we guarantee">
           <div className="wrap">
-            <p className="proof-cap">Guarantees, not usage figures — nothing has launched yet.</p>
+            {/*
+             * "nothing has launched yet" WAS FALSE, and had been for weeks.
+             * A catalogue of 215 real products has been serving since
+             * November. What has not launched is the COMPARISON — one
+             * merchant cannot be compared against anything — and that is the
+             * sentence this always meant. Saying the catalogue does not exist
+             * was no more accurate than claiming the comparison does; it was
+             * just the error that flattered us, which is the kind a site like
+             * this one has to be most careful about.
+             */}
+            <p className="proof-cap">
+              Guarantees, not usage figures. The catalogue is live; the comparison it exists for
+              needs a second merchant.
+            </p>
           </div>
           <div className="wrap proof-grid">
             {[

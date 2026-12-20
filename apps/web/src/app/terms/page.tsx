@@ -67,7 +67,7 @@ export const metadata: Metadata = {
 const SCOPE = [
   {
     n: 'A website',
-    d: 'Pages explaining a method we intend to build, plus buying guides written to be useful on their own.',
+    d: 'Pages explaining the method, buying guides written to be useful on their own, and a live catalogue of products from the merchants that have approved us.',
     state: 'Covered here',
     tone: 'ok',
   },
