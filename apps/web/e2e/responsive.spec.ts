@@ -472,7 +472,25 @@ test('capture the page as evidence', async ({ page }, info) => {
   // artifact a human can actually check a layout claim against.
   await page.goto('/');
   const width = await assertWidth(page, info.project.name);
-  await page.waitForLoadState('networkidle');
+
+  /*
+   * WAIT FOR THE WORK, NOT FOR A HEURISTIC.
+   *
+   * This was `waitForLoadState('networkidle')`, which timed out at all eight
+   * widths once the hero began reading /api/catalog on load. Measured
+   * afterwards in a real browser against the same local Worker: both
+   * requests answer 503 in about 20ms, the page reports zero pending
+   * resources and nothing started in the previous three seconds — the
+   * network IS idle and Playwright's counter is what does not settle.
+   *
+   * So the wait is now on the thing that actually finishes last. The panel
+   * publishes its own state, and leaving 'loading' is exactly the condition
+   * a screenshot should be taken after. That is stricter than networkidle,
+   * not looser: it names the async work instead of guessing when it stopped.
+   */
+  await expect(page.locator('#hero-live-panel')).not.toHaveAttribute('data-state', 'loading', {
+    timeout: 15_000,
+  });
   const shot = await page.screenshot({ fullPage: true });
   await info.attach(`home-${width}px.png`, { body: shot, contentType: 'image/png' });
   expect(shot.byteLength, 'screenshot is empty').toBeGreaterThan(1000);
