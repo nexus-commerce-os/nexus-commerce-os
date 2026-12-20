@@ -282,3 +282,21 @@ test('THE CATEGORY HUB ADMITS WHAT IT CANNOT SHOW', () => {
       'which is how 155 read as the whole catalogue',
   );
 });
+
+test('AN ABSENT PART OF THE LEDE IS ABSENT, NOT A DANGLING SEPARATOR', () => {
+  /*
+   * Measured on the live site straight after deploying the brand fix:
+   * /products/life-q30-… rendered " · ttshop-headphone · Data verified …".
+   * The brand is legitimately empty for 19 of 215 products, and each piece
+   * was carrying its own leading separator — which works only while every
+   * piece is present. A rule that makes a field optional has to make its
+   * punctuation optional too.
+   */
+  const block = sliceBetween('const lede = [', '<p class="ht-lede">', source);
+  assert.match(block, /\.filter\(\(part\) => part !== ''\)/, 'empty parts are dropped');
+  assert.match(block, /\.join\(' · '\)/, 'and the separator is applied by the join');
+  assert.ok(
+    !/` · \$\{/.test(code) && !/\$\{categoryLabel\} · /.test(code),
+    'no part may carry its own leading separator again',
+  );
+});
