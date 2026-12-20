@@ -512,6 +512,26 @@ function money(value: { amountMinor: number; currency: string } | null): string 
   return `${escapeHtml(value.currency)}&nbsp;${(value.amountMinor / 100).toFixed(2)}`;
 }
 
+/**
+ * A price as PLAIN TEXT, for places that are not HTML.
+ *
+ * `money()` returns markup: a non-breaking space entity, and a whole <span>
+ * when the value is missing. That is right in a document and wrong in an
+ * attribute that a screen reader reads aloud. The chart's aria-label was
+ * built from money() and came out as
+ *
+ *   aria-label="Lowest recorded price ... USD&amp;nbsp;28.49 to ..."
+ *
+ * — escapeHtml ran over an entity and escaped its ampersand, so the label a
+ * blind visitor hears contains the literal characters "ampersand n b s p".
+ * The sighted reader saw a correct chart and nobody would have noticed.
+ *
+ * Same numbers, no markup, a real space.
+ */
+function moneyText(value: { amountMinor: number; currency: string }): string {
+  return `${value.currency} ${(value.amountMinor / 100).toFixed(2)}`;
+}
+
 function when(iso: string): string {
   return escapeHtml(iso.slice(0, 16).replace('T', ' ')) + ' UTC';
 }
@@ -862,7 +882,14 @@ function renderDrops(
         `<li class="ht-card">` +
         `<a href="/products/${encodeURIComponent(drop.slug)}">${escapeHtml(drop.title)}</a>` +
         `<div class="ht-meta">${drop.brand === null ? '' : `${escapeHtml(drop.brand)} · `}` +
-        `seen at ${escapeHtml(was)} on ${when(drop.peakObservedAt)}</div>` +
+        /*
+         * NOT escapeHtml(was). money() already returns HTML — it emits a
+         * &nbsp; so a price cannot wrap between its currency and its amount
+         * — and escaping it again turned that entity's ampersand into
+         * &amp;, so the LIVE PAGE READ "seen at USD&nbsp;489.99". Visible,
+         * in a card, under a heading that says "Verified".
+         */
+        `seen at ${was} on ${when(drop.peakObservedAt)}</div>` +
         `<div class="ht-price">${now}<span class="ht-was">${was}</span>` +
         `<span class="ht-pricenote">as of ${when(drop.lastObservedAt)}</span></div>` +
         `<div><span class="ht-drop">−${pct}% since we started watching</span></div>` +
@@ -1802,12 +1829,12 @@ function renderPriceHistory(
   const line = points.map((point, index) => `${x(index)},${y(point.minor)}`).join(' ');
   const area = `${PAD},${H - PAD} ${line} ${x(points.length - 1)},${H - PAD}`;
   const currency = points[points.length - 1].currency;
-  const first = money({ amountMinor: lows[0], currency });
-  const last = money({ amountMinor: lows[lows.length - 1], currency });
   const label =
     `Lowest recorded price from ${points[0].day} to ${points[points.length - 1].day}: ` +
-    `${first} to ${last}, low ${money({ amountMinor: min, currency })}, high ` +
-    `${money({ amountMinor: max, currency })}.`;
+    `${moneyText({ amountMinor: lows[0], currency })} to ` +
+    `${moneyText({ amountMinor: lows[lows.length - 1], currency })}, low ` +
+    `${moneyText({ amountMinor: min, currency })}, high ` +
+    `${moneyText({ amountMinor: max, currency })}.`;
 
   return (
     `<h2>Price history</h2>` +
