@@ -47,6 +47,10 @@ import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
  * decorative control this project refuses to ship.
  */
 import { PRODUCT_SORTS, normaliseSort } from '../../../services/catalog/dist/public/sort.js';
+import {
+  CLASSIFY_RULES_VERSION,
+  classifyBrand,
+} from '../../../services/catalog/dist/public/classify.js';
 
 /*
  * The adapter's own D1 shape, imported rather than restated.
@@ -324,8 +328,17 @@ export async function handleCatalogPage(
       if (summary.products === 0 && (await exportedPageExists(request, env))) {
         return null;
       }
+      /*
+       * Loaded AFTER the listing, because the decisions wanted are the ones
+       * for the rows this page actually shows. Fetching them for the whole
+       * catalogue would be a read per product per page view.
+       */
+      const brandOverrides = await catalogue.classifications(
+        'brand',
+        listed.items.map((item) => item.productId),
+      );
       return page(
-        renderList({ summary, listed, categories, brands, deliveredTotals, url }),
+        renderList({ summary, listed, categories, brands, deliveredTotals, brandOverrides, url }),
         nonce,
         200,
         listMeta(summary, url),
@@ -431,7 +444,24 @@ export async function handleCatalogPage(
      * that build hub links.
      */
     const detailCategories = detail.categorySlug === null ? [] : await catalogue.categories();
-    return page(renderDetail(detail, related, detailCategories), nonce, 200, detailMeta(detail));
+
+    /*
+     * One query for this product and its siblings together: the detail page
+     * renders a brand for each related card as well as for itself, and asking
+     * per card would turn one page into a dozen reads.
+     */
+    const ids = [detail.productId, ...related.items.map((item) => item.productId)];
+    const [brandDecisions, categoryDecisions] = await Promise.all([
+      catalogue.classifications('brand', ids),
+      catalogue.classifications('category', [detail.productId]),
+    ]);
+
+    return page(
+      renderDetail(detail, related, detailCategories, brandDecisions, categoryDecisions),
+      nonce,
+      200,
+      detailMeta(detail, brandDecisions),
+    );
   } catch (error) {
     /*
      * A DATABASE FAILURE MUST NOT TAKE DOWN A CATALOGUE THAT WORKS.
@@ -656,43 +686,63 @@ export function eligibleCategories(
  * 19 state nothing, which is the point — one of them is a eufy video
  * doorbell that the feed calls Soundcore.
  */
-const BRAND_RULES_VERSION = 'brand-v1';
-
-/*
- * Longest first: "AnkerWork" must be tested before "Anker", or an AnkerWork
- * tripod becomes an Anker one. The boundary check below enforces this a
- * second time, so neither ordering nor spelling alone is load-bearing.
- */
-const KNOWN_BRANDS: readonly string[] = [
-  'AnkerWork',
-  'Anker',
-  'eufyMake',
-  'eufy',
-  'Nebula',
-  'soundcore',
-];
-
-/** Where a brand name has to end for the title to be naming that brand. */
-const BRAND_BOUNDARY = /[\s|,.:;/\\()[\]–—-]/;
+const BRAND_RULES_VERSION = CLASSIFY_RULES_VERSION;
 
 /**
  * The brand a product's own title states, or null when it states none.
+ *
+ * ONE RULE, NOT A SECOND COPY OF ONE. This used to hold its own KNOWN_BRANDS
+ * list and its own boundary regex, written before the classifier existed.
+ * Two copies of a rule that must agree is a bug with a delay on it: the
+ * classifier writes decisions into the database and this function answers
+ * for every product that has none yet, so a divergence would show as a
+ * handful of products disagreeing with the rest for no visible reason.
  *
  * Null is a real answer and must stay sayable: it is how a eufy doorbell
  * avoids being published as a Soundcore one.
  */
 export function brandFromTitle(title: string | null): string | null {
-  if (title === null) return null;
-  const text = title.trim().toLowerCase();
-  for (const brand of KNOWN_BRANDS) {
-    const lower = brand.toLowerCase();
-    if (!text.startsWith(lower)) continue;
-    const next = text.charAt(lower.length);
-    if (next !== '' && !BRAND_BOUNDARY.test(next)) continue;
-    return brand;
-  }
-  return null;
+  return classifyBrand(title, null).value;
 }
+
+/*
+ * A RECORDED DECISION BEATS A LIVE RULE — INCLUDING A RECORDED "NOTHING".
+ *
+ * `catalog_classification_override` holds one decision per field per
+ * product, with the value it replaced, the evidence, the rule version and
+ * whether a human has ruled. The map below is that table for the products on
+ * this page.
+ *
+ * PRESENT-WITH-NULL AND ABSENT ARE DIFFERENT, and collapsing them is the
+ * whole bug coming back: present-with-null means somebody (or some rule)
+ * decided to publish no brand — which is correct for a eufy doorbell the
+ * feed calls Soundcore — while absent means nothing has been decided yet.
+ * Only the second may fall back.
+ *
+ * The fallback is the same rule the classifier runs, applied live. That is
+ * deliberate: it means this code is correct before the migration is applied
+ * and before the classifier has ever run, so shipping it cannot regress a
+ * page, and a reviewer's override simply takes precedence once it exists.
+ */
+function publishedBrand(
+  item: { readonly productId: string; readonly title: string },
+  overrides: ReadonlyMap<string, string | null>,
+): string | null {
+  if (overrides.has(item.productId)) return overrides.get(item.productId) ?? null;
+  return brandFromTitle(item.title);
+}
+
+/** The category to show, by the same precedence. */
+function publishedCategory(
+  item: { readonly productId: string; readonly categorySlug: string | null },
+  overrides: ReadonlyMap<string, string | null>,
+): string | null {
+  if (overrides.has(item.productId)) return overrides.get(item.productId) ?? null;
+  return item.categorySlug;
+}
+
+/** No decisions loaded. Every caller then falls back to the live rule. */
+const NO_OVERRIDES: ReadonlyMap<string, string | null> = new Map();
 
 /** The canonical address of a category page. Slugs may contain slashes. */
 export function categoryUrl(slug: string, page = 1): string {
@@ -760,6 +810,11 @@ async function categoryPage(
     )
     .join('');
 
+  const categoryBrands = await catalogue.classifications(
+    'brand',
+    listed.items.map((item) => item.productId),
+  );
+
   const pager = renderCategoryPager(slug, current, pages);
   const counted = `${here.count} product${here.count === 1 ? '' : 's'}`;
   const ofPages = pages > 1 ? ` Page ${current} of ${pages}.` : '';
@@ -770,7 +825,7 @@ async function categoryPage(
     <h1>${escapeHtml(here.name)}</h1>
     <p class="ht-lede">${counted} in this category. Every price here is one a merchant has
     published, with the delivered cost stated or honestly marked unknown.</p>
-    ${renderCards(listed.items)}
+    ${renderCards(listed.items, categoryBrands)}
     ${pager}
     ${siblings === '' ? '' : `<h2>Other categories</h2><ul class="ht-chips">${siblings}</ul>`}`;
 
@@ -1081,7 +1136,10 @@ function listMeta(
  * stated when it is not — which is the same thing the page itself says, and
  * the reason somebody searching an all-in price might want this result.
  */
-function detailMeta(detail: ProductDetail): PageMeta {
+function detailMeta(
+  detail: ProductDetail,
+  brandDecisions: ReadonlyMap<string, string | null> = NO_OVERRIDES,
+): PageMeta {
   const canonical = `${ORIGIN}/products/${detail.slug}`;
   const offer = detail.offers[0];
   const price =
@@ -1112,7 +1170,7 @@ function detailMeta(detail: ProductDetail): PageMeta {
    * is the advertiser's name and was publishing Anker hardware as Soundcore.
    * No brand is published when the product's own name does not carry one.
    */
-  const statedBrand = brandFromTitle(detail.title);
+  const statedBrand = publishedBrand(detail, brandDecisions);
   if (statedBrand !== null) product.brand = { '@type': 'Brand', name: statedBrand };
   /*
    * THE IDENTIFIER THE PIPELINE ACTUALLY MATCHED ON.
@@ -1161,7 +1219,7 @@ function detailMeta(detail: ProductDetail): PageMeta {
    * to repeat itself, and those characters are what tells one variant from
    * another.
    */
-  const metaBrand = brandFromTitle(detail.title);
+  const metaBrand = publishedBrand(detail, brandDecisions);
   const names = metaBrand !== null && detail.title.toLowerCase().includes(metaBrand.toLowerCase());
 
   return {
@@ -1638,7 +1696,10 @@ function cardPrice(item: PublishedProduct): string {
   );
 }
 
-function renderCards(items: readonly PublishedProduct[]): string {
+function renderCards(
+  items: readonly PublishedProduct[],
+  brands: ReadonlyMap<string, string | null> = NO_OVERRIDES,
+): string {
   if (items.length === 0) {
     return `<div class="ht-empty"><strong>Nothing matches that.</strong>Try a different search, or <a href="/products">see everything</a>.</div>`;
   }
@@ -1646,7 +1707,7 @@ function renderCards(items: readonly PublishedProduct[]): string {
     .map(
       (item) => `<li class="ht-card">
           <a href="/products/${encodeURIComponent(item.slug)}">${escapeHtml(item.title)}</a>
-          <div class="ht-meta">${((b) => (b === null ? '—' : escapeHtml(b)))(brandFromTitle(item.title))} · ${item.offerCount} offer${item.offerCount === 1 ? '' : 's'}</div>
+          <div class="ht-meta">${((b) => (b === null ? '—' : escapeHtml(b)))(publishedBrand(item, brands))} · ${item.offerCount} offer${item.offerCount === 1 ? '' : 's'}</div>
           <div class="ht-price">${cardPrice(item)}</div>
           <div class="ht-meta">Verified ${when(item.dataVerifiedAt)}</div>
         </li>`,
@@ -1673,6 +1734,8 @@ function renderList(input: {
   brands: readonly { brand: string; count: number }[];
   /** How many live products could actually be ranked by a delivered total. */
   deliveredTotals: number;
+  /** Recorded brand decisions for the products on this page. */
+  brandOverrides: ReadonlyMap<string, string | null>;
   url: URL;
 }): string {
   const { summary, listed, categories, deliveredTotals, url } = input;
@@ -1738,7 +1801,7 @@ function renderList(input: {
           .join('') +
         '</ul>';
 
-  const cards = renderCards(listed.items);
+  const cards = renderCards(listed.items, input.brandOverrides);
 
   const pageSize = listed.limit;
   const prev = listed.offset - pageSize;
@@ -2039,8 +2102,16 @@ function renderDetail(
   detail: ProductDetail,
   related: RelatedProducts = { basis: 'category', items: [], brand: null },
   categories: readonly { slug: string; name: string; count: number }[] = [],
+  brandDecisions: ReadonlyMap<string, string | null> = NO_OVERRIDES,
+  categoryDecisions: ReadonlyMap<string, string | null> = NO_OVERRIDES,
 ): string {
-  const ledeBrand = brandFromTitle(detail.title);
+  const ledeBrand = publishedBrand(detail, brandDecisions);
+  const relatedBrands = brandDecisions;
+  /*
+   * The category a correction put it in, not the shelf the merchant used: a
+   * wearable bracelet arrived filed under "home-theater-projectors".
+   */
+  const shownCategory = publishedCategory(detail, categoryDecisions);
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
@@ -2068,18 +2139,18 @@ function renderDetail(
    * rule decides both.
    */
   const hasPage =
-    detail.categorySlug !== null &&
-    eligibleCategories(categories).some((entry) => entry.slug === detail.categorySlug);
+    shownCategory !== null &&
+    eligibleCategories(categories).some((entry) => entry.slug === shownCategory);
   const categoryLabel =
-    detail.categorySlug === null
+    shownCategory === null
       ? ''
       : hasPage
         ? `<a href="${escapeHtml(
-            categoryUrl(detail.categorySlug).slice(ORIGIN.length),
-          )}">${escapeHtml(detail.categorySlug)}</a>`
+            categoryUrl(shownCategory).slice(ORIGIN.length),
+          )}">${escapeHtml(shownCategory)}</a>`
         : `<a href="/products?category=${encodeURIComponent(
-            detail.categorySlug,
-          )}">${escapeHtml(detail.categorySlug)}</a>`;
+            shownCategory,
+          )}">${escapeHtml(shownCategory)}</a>`;
 
   /*
    * THE SEPARATOR BELONGS TO THE JOIN, NOT TO THE PART.
@@ -2108,10 +2179,10 @@ function renderDetail(
             : related.basis === 'brand' && related.brand !== null
               ? `More from ${escapeHtml(related.brand)}`
               : 'More from this merchant'
-        }</h2>${renderCards(related.items)}`;
+        }</h2>${renderCards(related.items, relatedBrands)}`;
 
   return `<nav class="ht-meta" aria-label="Breadcrumb"><a href="/products">Products</a>${
-    detail.categorySlug === null ? '' : ` › ${escapeHtml(detail.categorySlug)}`
+    shownCategory === null ? '' : ` › ${escapeHtml(shownCategory)}`
   } › ${escapeHtml(detail.title)}</nav>
     <h1>${escapeHtml(detail.title)}</h1>
     <p class="ht-lede">${lede}</p>

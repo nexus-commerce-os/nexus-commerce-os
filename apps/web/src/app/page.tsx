@@ -1,15 +1,12 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Brand, Button, Eyebrow, MetricStat, PhaseTag, SectionHead, Step } from '@nexus/ui';
 
 import { SiteFooter } from '@/components/SiteFooter';
 
 const DEFAULT_NOTE = 'No spam — just one email the moment HonestTotal opens in your region.';
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-
-/** The one figure the receipt shows; the count-up animates to exactly this. */
-const VERIFIED_SAVINGS = 47.12;
 
 /**
  * Where the chosen theme is remembered. Must match the key the inline script in
@@ -34,7 +31,6 @@ const WEBSITE_LD = {
 };
 
 export default function NexusLanding() {
-  const countRef = useRef<HTMLSpanElement>(null);
   const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
   /*
@@ -51,14 +47,100 @@ export default function NexusLanding() {
   const [who, setWho] = useState('you');
   const [note, setNote] = useState(DEFAULT_NOTE);
   const [noteErr, setNoteErr] = useState(false);
+
   /*
-   * `demoOpen` starts true so the server-rendered HTML carries the panel open;
-   * the effect below closes it on a narrow viewport once scripts run.
-   * `mounted` gates the toggle button for the same reason — a button that does
-   * nothing without JavaScript is worse than no button.
+   * THE CATALOGUE AS IT IS, READ WHEN THE PAGE LOADS.
+   *
+   * `state` is three-valued on purpose. 'loading' and 'failed' must never
+   * render as an empty catalogue: a visitor cannot tell "we are broken" from
+   * "we sell nothing", and the second is a far worse thing to say by
+   * accident than the first is to admit.
    */
-  const [demoOpen, setDemoOpen] = useState(true);
-  const [mounted, setMounted] = useState(false);
+  const [live, setLive] = useState<{
+    state: 'loading' | 'ready' | 'failed';
+    products: number;
+    categories: number;
+    merchants: number;
+    verifiedAt: string | null;
+    items: { title: string; price: string; href: string }[];
+  }>({
+    state: 'loading',
+    products: 0,
+    categories: 0,
+    merchants: 0,
+    verifiedAt: null,
+    items: [],
+  });
+
+  /*
+   * Same-origin, so it needs no CSP widening: connect-src is 'self'.
+   *
+   * The two requests are made together and BOTH must succeed. A page that
+   * showed real counts beside an empty product list would be stating, in the
+   * most confident way available, that the catalogue holds 200 products and
+   * can show none of them.
+   */
+  useEffect(() => {
+    const aborter = new AbortController();
+    (async () => {
+      try {
+        const [summaryRes, productsRes] = await Promise.all([
+          fetch('/api/catalog/summary', { signal: aborter.signal }),
+          fetch('/api/catalog/products?sort=freshest&limit=4', { signal: aborter.signal }),
+        ]);
+        if (!summaryRes.ok || !productsRes.ok) throw new Error('catalogue unavailable');
+        const summary = (await summaryRes.json()) as {
+          products?: number;
+          categories?: number;
+          brands?: number;
+          newestVerifiedAt?: string | null;
+        };
+        const listing = (await productsRes.json()) as {
+          items?: {
+            title?: string;
+            slug?: string;
+            fromItemPrice?: { amountMinor?: number; currency?: string } | null;
+          }[];
+        };
+        setLive({
+          state: 'ready',
+          products: summary.products ?? 0,
+          categories: summary.categories ?? 0,
+          /*
+           * `brands` counts DISTINCT VALUES OF THE FEED'S BRAND COLUMN, and
+           * that column holds the advertiser — so it is a count of merchant
+           * programmes, which is what the label says. It is not a count of
+           * manufacturers, and must never be labelled one.
+           */
+          merchants: summary.brands ?? 0,
+          verifiedAt:
+            typeof summary.newestVerifiedAt === 'string'
+              ? summary.newestVerifiedAt.slice(0, 10)
+              : null,
+          items: (listing.items ?? []).slice(0, 4).map((item) => ({
+            title: typeof item.title === 'string' ? item.title : 'Untitled product',
+            /*
+             * An item price, labelled as one by being the only figure shown.
+             * No delivered total is implied: no merchant has stated shipping,
+             * and the catalogue pages say so in words on every card.
+             */
+            price:
+              item.fromItemPrice && typeof item.fromItemPrice.amountMinor === 'number'
+                ? `${item.fromItemPrice.currency ?? ''} ${(
+                    item.fromItemPrice.amountMinor / 100
+                  ).toFixed(2)}`.trim()
+                : 'price not stated',
+            href: `/products/${encodeURIComponent(item.slug ?? '')}`,
+          })),
+        });
+      } catch (error) {
+        if ((error as Error)?.name === 'AbortError') return;
+        // FAILED, not empty. The panel renders the difference.
+        setLive((prior) => ({ ...prior, state: 'failed' }));
+      }
+    })();
+    return () => aborter.abort();
+  }, []);
 
   const toggleTheme = () => {
     const root = document.documentElement;
@@ -111,17 +193,14 @@ export default function NexusLanding() {
   };
 
   /*
-   * Collapse the hero illustration on a phone, once.
+   * The hero panel no longer needs collapsing on a phone.
    *
-   * Separate from the big effect below so it runs on mount and does not get
-   * tangled in the observer teardown. `mounted` flips here too, which is what
-   * reveals the toggle button — both facts ("scripts are running" and "this is
-   * a narrow screen") are established in the same place.
+   * The illustration it replaced was 1,233px of a 2,059px first screen, so
+   * narrow viewports hid it behind a disclosure. The live panel is four rows
+   * and three counts: it fits, so the toggle — and the no-JS trap of
+   * shipping something closed by default — are both gone.
    */
   useEffect(() => {
-    setMounted(true);
-    if (window.matchMedia('(max-width: 820px)').matches) setDemoOpen(false);
-
     /*
      * A visitor whose browser ran no JavaScript posted the form natively and
      * was sent back here with the outcome in the query string. If scripts are
@@ -157,51 +236,12 @@ export default function NexusLanding() {
     const reduce = window.matchMedia('(prefers-reduced-motion:reduce)').matches;
     const cleanups: Array<() => void> = [];
 
-    // --- Verified-savings count-up (with resilience if the observer is throttled) ---
-    const el = countRef.current;
-    if (el) {
-      const targetVal = VERIFIED_SAVINGS;
-      const fmt = (n: number) => n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-      if (reduce) {
-        el.textContent = fmt(targetVal);
-      } else {
-        let startT: number | null = null;
-        let started = false;
-        const step = (t: number) => {
-          if (startT === null) startT = t;
-          const p = Math.min((t - startT) / 1400, 1);
-          const eased = 1 - Math.pow(1 - p, 3);
-          el.textContent = fmt(targetVal * eased);
-          if (p < 1) requestAnimationFrame(step);
-        };
-        const go = () => {
-          if (started) return;
-          started = true;
-          requestAnimationFrame(step);
-        };
-        const rc = el.closest('[data-countup-root]');
-        if (rc) {
-          const io = new IntersectionObserver(
-            (entries, ob) => {
-              entries.forEach((x) => {
-                if (x.isIntersecting) {
-                  go();
-                  ob.disconnect();
-                }
-              });
-            },
-            { threshold: 0.35 },
-          );
-          io.observe(rc);
-          cleanups.push(() => io.disconnect());
-          const timer = window.setTimeout(() => {
-            const r = rc.getBoundingClientRect();
-            if (r.top < window.innerHeight && r.bottom > 0) go();
-          }, 700);
-          cleanups.push(() => window.clearTimeout(timer));
-        }
-      }
-    }
+    /*
+     * The verified-savings count-up is gone with the receipt it animated.
+     * It counted to $47.12, a figure nobody had ever saved — the hero now
+     * shows the live catalogue instead, and an animation whose only job was
+     * to make an invented number feel earned has nothing left to do.
+     */
 
     // --- Scroll reveal (progressive enhancement: content is visible without `.anim`) ---
     const reveals = Array.from(document.querySelectorAll<HTMLElement>('.reveal'));
@@ -361,131 +401,111 @@ export default function NexusLanding() {
             </div>
 
             {/*
-             * The demo panel. Every merchant is "Merchant A/B/C" and the header
-             * says ILLUSTRATION, because naming Amazon or Best Buy beside a price
-             * we invented would be a fabricated claim attributed to a real
-             * company — and we have no relationship with any of them to invoke.
-             */}
-            {/*
-             * On a phone this illustration is 1,233px of the hero's 2,059px —
-             * more than half the first screen's height, for something the badge
-             * already calls an ILLUSTRATION and that `role="img"` already
-             * summarises in one aria-label. So on narrow screens it collapses
-             * behind a disclosure.
+             * THE LIVE CATALOGUE, NOT A DRAWING OF ONE.
              *
-             * It starts OPEN and JavaScript closes it, never the other way
-             * round: the static HTML a no-JS phone receives is therefore the
-             * panel in full, exactly as before, and the toggle only appears
-             * once `mounted` proves scripts are running. Shipping it closed by
-             * default would have hidden it permanently from anyone without JS.
+             * This space held an illustration: five merchants called
+             * "Merchant A" through "Merchant E", a best price of $328.00 and
+             * a saving of $47.12. Every figure was invented, and the panel
+             * said so in a badge reading ILLUSTRATION — which was honest
+             * while there was nothing real to show.
+             *
+             * There is now. The catalogue has been serving real products
+             * from an approved merchant since November, so a drawing of a
+             * comparison is no longer the most truthful thing available: it
+             * is a worse version of something we have. A site arguing that
+             * invented figures are the problem should not lead with five.
+             *
+             * What replaces it is read live from /api/catalog on each visit,
+             * so it cannot drift from the catalogue the way an illustration
+             * could not help but do.
+             *
+             * THREE STATES, AND THE THIRD IS NOT THE SECOND. Loading says
+             * loading. A real empty catalogue says empty. A FAILED READ says
+             * the read failed — never "no products", because a visitor
+             * cannot tell those apart and the difference is the whole
+             * reliability claim.
              */}
-            {mounted && (
-              <button
-                type="button"
-                className="demo-toggle"
-                aria-expanded={demoOpen}
-                aria-controls="hero-demo-panel"
-                onClick={() => setDemoOpen((open) => !open)}
-              >
-                {demoOpen ? 'Hide the example' : 'See an illustrated example'}
-              </button>
-            )}
             <div
-              id="hero-demo-panel"
-              className={`demo-panel reveal${demoOpen ? ' is-open' : ''}`}
-              data-countup-root
-              role="img"
-              aria-label="Illustration of a price comparison: five merchants checked, best price 328 dollars, 47 dollars 12 cents below the typical price"
+              id="hero-live-panel"
+              className="demo-panel demo-panel-live reveal is-open"
+              data-state={live.state}
             >
               <div className="dp-glow" aria-hidden="true" />
               <div className="dp-head">
                 <div>
-                  <b>HonestTotal</b>
-                  <span className="dp-sub">Illustrative example — not live data</span>
+                  <span className="dp-h">The catalogue, right now</span>
+                  <span className="dp-sub">
+                    {live.state === 'ready'
+                      ? `Read from the live catalogue${
+                          live.verifiedAt === null ? '' : ` · verified ${live.verifiedAt}`
+                        }`
+                      : 'Read from the live catalogue when this page loads'}
+                  </span>
                 </div>
-                <span className="dp-badge">ILLUSTRATION</span>
+                <span className="dp-badge dp-badge-live">LIVE</span>
               </div>
 
-              <div className="dp-product">
-                <div className="dp-thumb" aria-hidden="true">
-                  <svg viewBox="0 0 64 64" width="100%" height="100%">
-                    <path
-                      d="M14 38V32a18 18 0 0 1 36 0v6"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="3.5"
-                      strokeLinecap="round"
-                    />
-                    <rect x="8" y="36" width="12" height="18" rx="5" fill="currentColor" />
-                    <rect x="44" y="36" width="12" height="18" rx="5" fill="currentColor" />
-                  </svg>
+              {live.state === 'failed' ? (
+                <div className="dp-fail" role="status">
+                  <p>
+                    <b>The catalogue could not be read just now.</b> That is a fault on our side,
+                    not an empty shop — the products are there. You can{' '}
+                    <a href="/products">try the catalogue directly</a>.
+                  </p>
                 </div>
-                <div className="dp-facts">
-                  <p className="dp-title">Over-ear headphones</p>
-                  <p className="dp-sub">One product, five merchants, one honest total</p>
-                  <div className="dp-price-row">
-                    <div>
-                      <span className="dp-label">Best price found</span>
-                      <div className="dp-price mono">$328.00</div>
-                    </div>
-                    <div className="dp-save">
-                      <span className="dp-label">You save</span>
-                      <div className="dp-save-v mono">
-                        {/* Rendered with the real figure so a crawler, a social-preview
-                            bot, a throttled tab or JS-off never shows the headline proof
-                            as "$0.00"; the count-up overwrites it from ~0 once it runs. */}
-                        $<span ref={countRef}>{VERIFIED_SAVINGS.toFixed(2)}</span>
-                      </div>
-                      <span className="dp-vs mono">vs typical $375.12</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="dp-lower">
-                <div className="dp-stores">
-                  <div className="dp-stores-h">Merchants checked</div>
-                  {[
-                    { m: 'Merchant A', p: '$328.00', best: true },
-                    { m: 'Merchant B', p: '$341.99' },
-                    { m: 'Merchant C', p: '$348.00' },
-                    { m: 'Merchant D', p: '$349.99' },
-                    { m: 'Merchant E', p: '$352.98' },
-                  ].map((r) => (
-                    <div className="dp-store" key={r.m}>
-                      <span>{r.m}</span>
-                      <span className="mono">{r.p}</span>
-                      {r.best ? (
-                        <span className="dp-best">BEST</span>
-                      ) : (
-                        <span className="dp-ok" aria-hidden="true">
-                          ✓
+              ) : (
+                <>
+                  <div className="dp-livestats" role="status" aria-live="polite">
+                    {[
+                      { k: 'products', v: live.products },
+                      { k: 'categories', v: live.categories },
+                      { k: 'merchant', v: live.merchants },
+                    ].map((stat) => (
+                      <div className="dp-livestat" key={stat.k}>
+                        <span className="dp-stat-v mono">
+                          {live.state === 'ready' ? stat.v : '—'}
                         </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                {/*
-                 * The rings depict what the ranker does, not a live scan — the
-                 * three lines under them are the actual rules, so the ornament
-                 * and the claim say the same thing.
-                 */}
-                <div className="dp-scan">
-                  <div className="dp-stores-h">Ranking rules</div>
-                  <div className="dp-rings" aria-hidden="true">
-                    <span className="ring r1" />
-                    <span className="ring r2" />
-                    <span className="ring r3" />
-                    <span className="core" />
+                        <span className="dp-label">{stat.k}</span>
+                      </div>
+                    ))}
                   </div>
-                  <ul className="dp-rules">
-                    <li>Price and shipping normalised</li>
-                    <li>Commission not in the input</li>
-                    <li>Unverified offers excluded</li>
-                  </ul>
-                </div>
-              </div>
+
+                  <div className="dp-lower">
+                    <div className="dp-stores">
+                      <div className="dp-stores-h">
+                        {live.state === 'ready' ? 'Recently verified' : 'Loading the catalogue…'}
+                      </div>
+                      {live.items.map((item) => (
+                        <a className="dp-store dp-store-link" href={item.href} key={item.href}>
+                          <span className="dp-store-name">{item.title}</span>
+                          <span className="mono">{item.price}</span>
+                        </a>
+                      ))}
+                      {live.state === 'ready' && live.items.length === 0 ? (
+                        <p className="dp-sub">No product is published right now.</p>
+                      ) : null}
+                    </div>
+
+                    {/*
+                     * The rules, unchanged. They were true beside an
+                     * illustration and they are true beside real rows — and
+                     * the third is why a price here can say "shipping not
+                     * stated" rather than a total we cannot stand behind.
+                     */}
+                    <div className="dp-scan">
+                      <div className="dp-stores-h">Ranking rules</div>
+                      <ul className="dp-rules">
+                        <li>Price and shipping normalised</li>
+                        <li>Commission not in the input</li>
+                        <li>Unverified offers excluded</li>
+                      </ul>
+                      <a className="dp-cta" href="/products">
+                        Explore the catalogue →
+                      </a>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </section>

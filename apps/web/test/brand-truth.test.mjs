@@ -26,6 +26,20 @@ const source = readFileSync(
 const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 /*
+ * The RULE itself lives in services/catalog, not in the worker — the worker's
+ * brandFromTitle is a one-line call into it now, so the allow-list and the
+ * boundary are asserted where they actually are. Two copies of a rule that
+ * must agree is a bug with a delay on it.
+ */
+const ruleSource = readFileSync(
+  fileURLToPath(new URL('../../../services/catalog/src/public/classify.ts', import.meta.url)),
+  'utf8',
+);
+const rule = ruleSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+import { between } from './_slice.mjs';
+
+/*
  * The rule, re-implemented from the source so the test fails when the
  * SOURCE changes shape, not merely when behaviour changes. Kept in step by
  * the two structural assertions below.
@@ -91,18 +105,23 @@ test('the list is CLOSED — the first word of a title is not a brand', () => {
     assert.equal(brandFromTitle(title), null);
   }
   assert.match(
-    code,
-    /const KNOWN_BRANDS: readonly string\[\] = \[/,
+    rule,
+    /export const KNOWN_BRANDS: readonly string\[\] = \[/,
     'the allow-list must stay an explicit list in the source',
   );
   assert.ok(
     !/\.split\(['"\s]/.test(
-      code.slice(
-        code.indexOf('function brandFromTitle'),
-        code.indexOf('function brandFromTitle') + 420,
+      rule.slice(
+        rule.indexOf('function classifyBrand'),
+        rule.indexOf('function classifyBrand') + 600,
       ),
     ),
     'and must not be reintroduced as "split the title and take word one"',
+  );
+  assert.match(
+    code,
+    /return classifyBrand\(title, null\)\.value;/,
+    'and the worker must CALL that rule, not keep a second copy of it',
   );
 });
 
@@ -118,7 +137,7 @@ test('a brand name must END at a boundary — ankermade is not Anker', () => {
 });
 
 test('LONGEST FIRST — AnkerWork must be tested before Anker', () => {
-  const list = /const KNOWN_BRANDS: readonly string\[\] = \[([^\]]*)\]/.exec(code);
+  const list = /export const KNOWN_BRANDS: readonly string\[\] = \[([^\]]*)\]/.exec(rule);
   assert.notEqual(list, null, 'the allow-list must be readable from the source');
   const names = [...list[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
   for (const [i, name] of names.entries()) {
@@ -141,8 +160,8 @@ test('THE ADVERTISER FIELD IS NEVER PUBLISHED AS A BRAND', () => {
   );
   assert.match(
     jsonLd,
-    /brandFromTitle\(detail\.title\)/,
-    'it must carry the brand derived from the product name',
+    /publishedBrand\(detail, brandDecisions\)/,
+    'it must carry the resolved brand — a recorded decision, else the rule',
   );
   assert.match(
     jsonLd,
@@ -152,8 +171,58 @@ test('THE ADVERTISER FIELD IS NEVER PUBLISHED AS A BRAND', () => {
   );
 });
 
+test('THE RESOLVER NEVER FALLS BACK TO THE STORED ADVERTISER', () => {
+  /*
+   * The resolver is now the only road from a product to a published brand,
+   * so it is the only place the old bug could return. There are exactly two
+   * answers it may give: the recorded decision (including a recorded null,
+   * which is how a eufy doorbell avoids being republished as a Soundcore
+   * one), or the title rule. `item.brand` is not an input.
+   */
+  const resolver = between('function publishedBrand(', 'function publishedCategory(', code);
+  assert.match(resolver, /overrides\.has\(item\.productId\)/, 'a recorded decision wins');
+  assert.match(
+    resolver,
+    /return brandFromTitle\(item\.title\)/,
+    'and an undecided product falls back to the rule, not to the feed',
+  );
+  assert.ok(
+    !/\.brand\b/.test(resolver),
+    'the stored advertiser field must not appear in the resolver at all',
+  );
+});
+
+test('A RECORDED NULL IS NOT THE SAME AS NO RECORD', () => {
+  /*
+   * Collapsing these is the whole defect returning by the back door: a
+   * decision to publish nothing would silently become "ask the rule again".
+   */
+  const resolver = between('function publishedBrand(', 'function publishedCategory(', code);
+  assert.match(
+    resolver,
+    /overrides\.has\([^)]*\)\) return overrides\.get\([^)]*\) \?\? null/,
+    'presence is tested with has(), never by truthiness of the value',
+  );
+  assert.ok(
+    !/overrides\.get\([^)]*\)\s*\|\|/.test(resolver),
+    '`get(...) || fallback` would turn a deliberate null back into a guess',
+  );
+});
+
 test('the rule carries a VERSION, and the version is served', () => {
-  assert.match(code, /const BRAND_RULES_VERSION = 'brand-v\d+'/);
+  /*
+   * The version is now the CLASSIFIER's version, because the classifier is
+   * now the rule. Before, the worker named its own copy 'brand-v1' while the
+   * stored decisions carried 'classify-v1' — two names for one rule, which
+   * is exactly the drift this consolidation removes. The served field keeps
+   * its name so nothing reading the API has to change.
+   */
+  assert.match(code, /const BRAND_RULES_VERSION = CLASSIFY_RULES_VERSION;/);
+  assert.match(
+    rule,
+    /export const CLASSIFY_RULES_VERSION = 'classify-v\d+'/,
+    'and that version must be a real, bumpable string at the rule itself',
+  );
   assert.match(
     code,
     /brandRulesVersion: BRAND_RULES_VERSION/,

@@ -342,6 +342,87 @@ export class PublicCatalogue {
   }
 
   /**
+   * The published classifications, by product id.
+   *
+   * One query for a whole page rather than one per card: D1 bills rows read,
+   * and a per-row lookup turns a 48-card listing into 96 extra reads.
+   *
+   * A product MISSING from the result is not the same as one present with a
+   * null value. Missing means no decision has been recorded, so the caller
+   * falls back to its own rule; present-and-null means a decision WAS made
+   * and the decision is to publish nothing. Collapsing those two is how a
+   * eufy doorbell gets published as a Soundcore one again.
+   */
+  async classifications(
+    subject: 'brand' | 'category',
+    productIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string | null>> {
+    const found = new Map<string, string | null>();
+    if (productIds.length === 0) return found;
+    /*
+     * D1 refuses more than 100 bound parameters, measured. The subject takes
+     * one, so the ids are chunked to 99.
+     */
+    const CHUNK = 99;
+    for (let i = 0; i < productIds.length; i += CHUNK) {
+      const slice = productIds.slice(i, i + CHUNK);
+      const holes = slice.map(() => '?').join(',');
+      const rows = await this.db
+        .prepare(
+          `SELECT product_id, normalised_value
+             FROM catalog_classification_override
+            WHERE subject = ? AND review_state <> 'rejected'
+              AND product_id IN (${holes})`,
+        )
+        .bind(subject, ...slice)
+        .all<Record<string, unknown>>();
+      for (const row of rows.results) {
+        const value = row.normalised_value;
+        found.set(
+          String(row.product_id),
+          value === null || value === undefined ? null : String(value),
+        );
+      }
+    }
+    return found;
+  }
+
+  /**
+   * How a classification subject currently stands, for the audit surface.
+   *
+   * Counts rather than rows: "how much of the catalogue has a decision, and
+   * how many of those decisions are a human's" is the question an operator
+   * actually asks, and it must be answerable without reading the catalogue.
+   */
+  async classificationCoverage(subject: 'brand' | 'category'): Promise<{
+    decided: number;
+    byRule: number;
+    byReview: number;
+    unresolved: number;
+    publishingNothing: number;
+  }> {
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS decided,
+                SUM(CASE WHEN basis = 'rule' THEN 1 ELSE 0 END) AS by_rule,
+                SUM(CASE WHEN basis = 'review' THEN 1 ELSE 0 END) AS by_review,
+                SUM(CASE WHEN basis = 'unresolved' THEN 1 ELSE 0 END) AS unresolved,
+                SUM(CASE WHEN normalised_value IS NULL THEN 1 ELSE 0 END) AS nothing
+           FROM catalog_classification_override
+          WHERE subject = ? AND review_state <> 'rejected'`,
+      )
+      .bind(subject)
+      .first<Record<string, unknown>>();
+    return {
+      decided: exactInteger(row?.decided ?? 0, 'decided'),
+      byRule: exactInteger(row?.by_rule ?? 0, 'byRule'),
+      byReview: exactInteger(row?.by_review ?? 0, 'byReview'),
+      unresolved: exactInteger(row?.unresolved ?? 0, 'unresolved'),
+      publishingNothing: exactInteger(row?.nothing ?? 0, 'publishingNothing'),
+    };
+  }
+
+  /**
    * How many live products are in no category at all.
    *
    * `categories()` groups by `category_slug` and therefore cannot see the
