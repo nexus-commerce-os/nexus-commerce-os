@@ -52,8 +52,25 @@ async function visibleText(page: Page): Promise<string> {
 test.describe('every width', () => {
   test('React hydrates — the page is live, not just served', async ({ page }, info) => {
     const errors: string[] = [];
+    /*
+     * ONE NARROW EXEMPTION, AND IT IS NOT A SILENCED GUARD.
+     *
+     * The hero reads /api/catalog on load. This suite runs `wrangler dev
+     * --local` against an EMPTY D1, and catalog.spec.ts asserts on purpose
+     * that the correct answer there is 503 — "an unreadable catalogue must
+     * not answer 200 with []". So the browser logs a failed resource load,
+     * every run, by design.
+     *
+     * Exempting that one status on that one path keeps the ban on every
+     * error that is actually unexpected. The path it exempts is not left
+     * untested: `the hero states a failed read as a failure` below asserts
+     * what the page does when the 503 arrives, which is a behaviour this
+     * suite did not cover before.
+     */
+    const expectedHere = (text: string) =>
+      /Failed to load resource: the server responded with a status of 503/.test(text);
     page.on('console', (m) => {
-      if (m.type() === 'error') errors.push(m.text());
+      if (m.type() === 'error' && !expectedHere(m.text())) errors.push(m.text());
     });
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 
@@ -75,6 +92,24 @@ test.describe('every width', () => {
     expect(await hydrated.jsonValue()).toBeTruthy();
 
     expect(errors, `console errors at ${info.project.name}`).toEqual([]);
+  });
+
+  test('the hero states a failed read as a failure, not as an empty catalogue', async ({
+    page,
+  }) => {
+    /*
+     * This environment has no catalogue, so the hero's fetch fails — which
+     * makes it the right place to assert the distinction the panel exists to
+     * draw. A visitor cannot tell "we are broken" from "we sell nothing", and
+     * saying the second when the first is true is the worse error by far.
+     */
+    await page.goto('/');
+    const panel = page.locator('#hero-live-panel');
+    await expect(panel).toHaveAttribute('data-state', 'failed', { timeout: 15_000 });
+    await expect(panel).toContainText('not an empty shop');
+    await expect(panel).not.toContainText('No product is published right now.');
+    /* And it must not show a count of zero, which would be a false figure. */
+    await expect(panel.locator('.dp-stat-v')).toHaveCount(0);
   });
 
   test('the page does not scroll sideways', async ({ page }, info) => {

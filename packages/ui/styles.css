@@ -3005,6 +3005,18 @@ summary:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /*
+   * A GRID ITEM'S DEFAULT min-width IS auto, NOT ZERO.
+   *
+   * Without this the three counts refuse to shrink below their content, the
+   * panel's min-content width becomes the hero grid's width, and at 320px
+   * every element in the hero's LEFT column reports right=339 — the headline,
+   * the lede, the chips, none of which have anything to do with these
+   * numbers. Measured: 8 elements overflowing by 19px at w320, and the panel
+   * itself was not among the names reported, which is what makes it a
+   * genuinely confusing failure to read.
+   */
+  min-width: 0;
 }
 .dp-stat-v {
   font-size: var(--fs-2xl);
@@ -3035,7 +3047,9 @@ summary:hover {
   padding-left: 20px;
 }
 .dp-store-name {
-  /* One line. A 90-character product title must not reflow the panel. */
+  /* One line. A 90-character product title must not reflow the panel —
+     and ellipsis cannot do its job without min-width: 0 above it. */
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3082,5 +3096,14 @@ summary:hover {
   }
   .dp-stat-v {
     font-size: var(--fs-xl);
+  }
+}
+
+/* At 320px three columns leave about 90px each, which is not enough for
+   "categories" beside a number. Two columns and a wrap is honest; shrinking
+   the label until it truncates is not. */
+@media (max-width: 400px) {
+  .dp-livestats {
+    grid-template-columns: repeat(2, 1fr);
   }
 }
