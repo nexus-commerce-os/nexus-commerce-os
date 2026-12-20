@@ -838,6 +838,21 @@ export class PublicCatalogue {
         ...watchdog,
       };
     }
+    /*
+     * `brands` COUNTS MERCHANTS, NOT BRANDS.
+     *
+     * catalog_published_product.brand carries the SOURCE feed's brand
+     * column, and that column holds the affiliate ADVERTISER — "Soundcore"
+     * on all 251 offers, whatever the product actually is. The
+     * manufacturer a visitor sees is derived at read time by
+     * classifyBrand, and is not this.
+     *
+     * The number is right; only its name was ever wrong. The field keeps
+     * the name its column has, and every surface that shows it to a
+     * person must label it "merchant" — "brands 1" printed above Anker,
+     * soundcore, eufy and Nebula cards is a plain contradiction on one
+     * screen.
+     */
     const row = await this.db
       .prepare(
         `SELECT COUNT(*) AS products,
