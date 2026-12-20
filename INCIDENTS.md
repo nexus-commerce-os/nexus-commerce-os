@@ -583,3 +583,117 @@ Nothing reconciles an `unknown` row against Cloudflare afterwards — the row
 stays `unknown` for ever even though the answer becomes available minutes
 later. That was listed as open in INC-0008 and is still open here, and it is
 the reason both of today's ledger corrections had to be made by hand.
+
+---
+
+## INC-0010 — the third "DEPLOY ABORTED" about a Worker that was live
+
+**Date:** 19 December 2026, 23:44–23:52 UTC
+**Severity:** deployment tooling; no production outage
+**Status:** fixed, with a retry, a different message, and a test
+
+### 1. What happened
+
+`catalog-watchdog` was deployed at `b17c252`. The upload succeeded, the
+version was tagged correctly and took 100% of traffic. The script printed
+`[live] version 39051cb0 tag b17c2528bf14… traffic 39051cb0=100%` and then,
+four lines later, **`DEPLOY ABORTED: D1 unavailable`**.
+
+The ledger held row 45, `outcome='started'`, and no terminal row.
+
+### 2. The defect
+
+The terminal ledger row is written **after** activation:
+
+```js
+d1(recordDeploymentSql({ …, outcome: provenance, … }));
+```
+
+`d1()` made exactly one attempt and threw on failure. The throw reached
+`main().catch`, whose only vocabulary is `DEPLOY ABORTED`.
+
+So one unreachable database — on a link that had failed perhaps a dozen times
+in the preceding hour, needing five and six retries for ordinary reads —
+turned a successful deploy into a failure report.
+
+### 3. Why this is the third time
+
+| | what was wrong | what it said |
+|---|---|---|
+| INC-0008 | an unreadable tag was recorded as `failed` | wrong outcome, deploy finished |
+| INC-0009 | `unknown` was rejected by the SQL validator | `DEPLOY ABORTED`, no row |
+| INC-0010 | the row could not be written at all | `DEPLOY ABORTED`, no row |
+
+INC-0008 and INC-0009 were both about the *vocabulary* of outcomes: first the
+wrong word, then a word the validator did not know. **INC-0010 is not about
+the vocabulary.** `unknown` exists now and is accepted everywhere. The
+failure is that no word can be written when the database holding the words is
+unreachable — which is precisely the moment the ledger is least able to
+describe itself.
+
+Extending an enumeration does not help with a write that never lands. Each
+fix was correct and none of them generalised, because each addressed the
+instance rather than the shape: **a step that runs after the irreversible
+part must not be able to report the irreversible part as not having
+happened.**
+
+### 4. How it was noticed
+
+By disbelieving the script, for the third time, and asking Cloudflare
+directly — the same way INC-0008 and INC-0009 were found. That habit is now
+the only thing standing between this class of fault and a redeploy or a
+rollback of something that was fine.
+
+### 5. Why every gate let it through
+
+- The provenance gates all passed; they run *before* the upload.
+- The INC-0009 test compares the three places an outcome *value* must be
+  known. Every one of them agreed. The value was never the problem.
+- Nothing tested the failure of the ledger write itself. The ledger is the
+  mechanism by which deploys are audited, and its own failure mode was
+  unexamined.
+
+### 6. The fix
+
+- `d1()` retries three times with 5s/10s backoff. `fetch failed` from this
+  link is routine, and a single attempt made every row a coin toss.
+- The terminal write is wrapped. On failure the script prints **`LEDGER
+  INCOMPLETE — THE DEPLOY ITSELF IS NOT IN DOUBT`**, names the live version,
+  writes the closing statement to a file, prints a `wrangler … --file` command
+  that reads it, and says **do not redeploy**. The first draft interpolated
+  the SQL into a double-quoted `--command` and hand-escaped `"`; CodeQL
+  pointed out that it did not escape backslashes. It was right in a way that
+  mattered, because the single purpose of that line is to be pasted, and a
+  command that is subtly wrong is worse than no command. A second `.replace()`
+  would have fixed the input and kept the shape — shell quoting assembled by
+  hand, differently wrong on PowerShell and bash. **A file has no quoting.**
+- It exits 3 rather than 1, so a caller can tell "live but unrecorded" from
+  "did not deploy".
+- `ACTIVATED …` still prints, with ` LEDGER INCOMPLETE — see above.` appended.
+
+### 7. What now catches it
+
+`deploy-safety.test.mjs` asserts that exactly one ledger row is written as a
+bare `d1(recordDeploymentSql(...))` call and that it is the pre-upload
+`'started'` row — because that one *should* abort, nothing being live yet.
+Verified by reverting the fix: the test fails with "found 2".
+
+It also asserts that `LEDGER INCOMPLETE` still exists and that `d1()` still
+takes an `attempts` parameter.
+
+### 8. The honest limitation
+
+This is a test that reads source code. It pins a shape, not a behaviour,
+because exercising the real path means performing a real deploy. That is
+weaker than the INC-0009 test and is recorded as weaker.
+
+### 9. Still open
+
+Row 45 was closed **by hand**, as rows 36/37 were for INC-0009. That is three
+hand-corrections to a ledger whose purpose is to be trustworthy without
+hand-correction. Nothing reconciles a `started` row with no terminal row
+against Cloudflare afterwards, and until something does, the ledger's
+completeness depends on an operator noticing. The `started`-with-no-terminal
+shape is now at least *detectable* — it is a single query — and a watchdog
+condition for it is the obvious next step, deliberately not taken in the same
+change as the fix.

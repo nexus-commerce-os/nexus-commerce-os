@@ -329,3 +329,61 @@ test('every outcome the deploy scripts can write is accepted by the validator AN
       .run();
   }
 });
+
+/*
+ * INC-0010. The terminal ledger row is written AFTER activation. A bare
+ * `d1(recordDeploymentSql(...))` therefore turns one unreachable database
+ * into the sentence "DEPLOY ABORTED" about a Worker serving 100% of
+ * production traffic — which on 19 December is exactly what happened to
+ * catalog-watchdog version 39051cb0.
+ *
+ * This is checked by reading the source rather than by running a deploy,
+ * because running one means deploying. That is a weaker test than a
+ * behavioural one and is written down as such — but the specific regression
+ * it guards is a shape in the source, and a shape in the source is something
+ * a reader can check.
+ */
+test('a failed terminal ledger write is never reported as a failed deploy', () => {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const source = readFileSync(join(root, 'tools/scripts/deploy-worker.mjs'), 'utf8');
+
+  /*
+   * There are two ledger rows and they need opposite treatment. The
+   * 'started' row is written BEFORE anything is uploaded, so if it cannot be
+   * written the deploy should indeed abort — nothing is live yet and the
+   * ledger is the thing that makes the deploy recoverable. The terminal row
+   * is written AFTER activation, where aborting is a lie.
+   *
+   * So the check is not "no bare d1(recordDeploymentSql(...))" — it is that
+   * the only bare one is the row written before the upload.
+   */
+  const bare = [...source.matchAll(/d1\(\s*recordDeploymentSql\(\{([^]*?)\}\),?\s*\)/g)];
+  assert.equal(
+    bare.length,
+    1,
+    `expected exactly one ledger row to be written as a bare d1() call (the pre-upload ` +
+      `'started' row); found ${bare.length}`,
+  );
+  assert.match(
+    bare[0][1],
+    /outcome: 'started'/,
+    "the bare d1(recordDeploymentSql(...)) call is not the pre-upload 'started' row. " +
+      'The terminal row is written after the Worker is live, so when it throws, ' +
+      'main()\'s catch prints "DEPLOY ABORTED" about a version that is already ' +
+      'serving production. Wrap it and report LEDGER INCOMPLETE instead (INC-0010).',
+  );
+
+  assert.ok(
+    source.includes('LEDGER INCOMPLETE'),
+    'the message that distinguishes "the deploy failed" from "the deploy worked and ' +
+      'I could not write it down" is gone. Those two need different words, because ' +
+      'they need different actions: one invites a redeploy and the other forbids it.',
+  );
+
+  assert.ok(
+    /function d1\(sql, attempts = \d+\)/.test(source),
+    'd1() no longer retries. `fetch failed` from this link is routine — it happened ' +
+      'repeatedly on 19 December — and a single attempt makes every ledger row a ' +
+      'coin toss, including the one written after the Worker is already live.',
+  );
+});
