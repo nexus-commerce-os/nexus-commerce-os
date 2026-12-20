@@ -51,6 +51,25 @@ const BANNED = [
   'there is no comparison to run because no merchant',
   'ranking will be by value',
   'not launched yet',
+  /*
+   * ADDED AFTER /for-developers WAS FOUND SAYING IT, LIVE.
+   *
+   * The page carried a truth rule written before launch: "the API is
+   * designed, not built — there is no agent, no endpoint and no price
+   * being served". Every clause of that was true when it was written.
+   *
+   * The catalogue then went live with 212 products, each publishing a
+   * price read from the merchant's own feed with the time it was read,
+   * and nothing told this page. So the site spent weeks denying, on a
+   * public page, something it did on every other page.
+   *
+   * The lesson is not that the sentence was wrong — it is that this list
+   * only catches the phrasings somebody thought of. A truth rule that
+   * drifts into falsehood because the product moved past it reads as
+   * deliberate, which is the one thing this site cannot afford.
+   */
+  'no price is served',
+  'no price being served',
 ];
 
 test('NO PAGE CLAIMS THE CATALOGUE DOES NOT EXIST', () => {
