@@ -542,3 +542,73 @@ they live on branches that share no files. Each of the last three incidents
 has been a variation on that. The entry is kept open deliberately: the
 honest state is that this repository has two deploy paths maintained by hand
 in parallel, and the only mechanism keeping them in step is attention.
+
+## INC-0008 — the safety check refused the word its own database had agreed on
+
+**1. What happened.** A deploy of `83aa6e4f` on 20 December 2026, carrying the
+category-hub links, died with:
+
+```
+deploy-cf: lock released
+Error: refusing unsafe outcome value: "unknown"
+    at checked (scripts/lib/deploy-ledger.mjs:50:11)
+    at recordDeploymentSql (scripts/lib/deploy-ledger.mjs:136:9)
+```
+
+**2. What shipped.** Nothing. `wrangler versions list` showed the newest
+version still `371cd778` tagged `3ceb47e2`, created 01:19:54Z — the previous
+deploy. No version was created for `83aa6e4f`, and production served the
+commit it had been serving.
+
+**3. The defect.** `PATTERNS.outcome` accepted `started|activated|failed`.
+Three words were enough while a deploy could only be starting, live or
+broken — and it cannot be only those three. `deploy-cf.mjs` asks Cloudflare
+which commit the live version was built from, and that question has a fourth
+answer: *the read failed, so nothing was learned.* The script writes `unknown`
+for it and carries a comment explaining why `unknown` is neither `activated`
+nor `failed`. The production D1 CHECK on `catalog_deployment` has accepted
+`started|activated|failed|unknown` since migration 0012.
+
+**This validator was the only place that had not been told.** A tag read
+failed mid-run, the script produced the word its own schema, its own database
+and its own comment had agreed on, and the ledger refused it.
+
+**4. Why it stopped the deploy.** Nothing shipped, which is the right outcome
+for the wrong reason. The run did not stop because anything was unsafe. It
+stopped because two halves of this repository disagreed about a word, and the
+disagreement surfaced as a thrown error rather than a decision.
+
+**5. The family.** This is INC-0007 again — a lesson learned on the pipeline
+lineage and never carried to the web lineage, because the branches share no
+files. The pipeline lineage extended this vocabulary in its own INC-0008; the
+database was migrated for both; only this validator was left behind.
+
+| Incident | The word that was missing | Where it was missing |
+|---|---|---|
+| pipeline INC-0008 | `unknown` | the pipeline's deploy script |
+| pipeline INC-0009 | a terminal row at all | the pipeline's abort path |
+| pipeline INC-0010 | any word, D1 unreachable | the pipeline's ledger write |
+| web INC-0007 | the D1 retry itself | this lineage's deploy script |
+| **web INC-0008** | **`unknown`** | **this lineage's validator** |
+
+**6. The fix.** `unknown` added to the accepted set.
+
+**7. The test.** Not "unknown is allowed" — that assertion would pass a
+validator that accepted every string. It reads the `provenance` branch of
+`deploy-cf.mjs`, collects the outcomes the script can literally emit, and
+asserts the ledger accepts each one; a second test asserts the ledger still
+refuses `activate`, `ACTIVATED`, `unknown ` and `''`, because widening a
+vocabulary is not the same as removing a guard. Reverting the one-word change
+fails the first test with the message naming this incident.
+
+**8. Still open.** The test compares the script to the validator *on this
+branch*. It cannot compare either to the pipeline lineage's copies, for the
+same reason INC-0007 left that gap open: a test here cannot read a file that
+exists only on `main`. A third vocabulary change would drift again, and
+nothing but a human reading both branches would notice.
+
+**9. Not fixed here.** Why the tag read failed. The script already retries D1;
+the Cloudflare tag read is a separate call with no retry, and it is the
+proximate trigger of this run's `unknown`. Left open deliberately — `unknown`
+is a legitimate answer that must be recordable, and making the read more
+reliable does not remove the need to record it.

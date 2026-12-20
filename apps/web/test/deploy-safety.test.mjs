@@ -246,3 +246,50 @@ test('deploy-cf.mjs retries D1 rather than failing a deploy on one bad packet', 
       'unlucky packet or a database that is genuinely down.',
   );
 });
+
+/*
+ * THE LEDGER MUST ACCEPT EVERY WORD ITS CALLER CAN PRODUCE.
+ *
+ * On 20 December a deploy died inside the ledger with
+ *
+ *   Error: refusing unsafe outcome value: "unknown"
+ *
+ * — a safety check refusing the exact word that deploy-cf.mjs computes when
+ * Cloudflare's tag read fails, that the production D1 CHECK has accepted
+ * since migration 0012, and that the script's own comment explains at
+ * length. Nothing shipped, which was the right outcome for the wrong reason.
+ *
+ * So the assertion is not "unknown is allowed". It is that the set the
+ * validator accepts and the set the script can emit are THE SAME SET, in
+ * both directions.
+ */
+import { readFileSync as readFile } from 'node:fs';
+import { fileURLToPath as toPath } from 'node:url';
+
+function scriptSource(name) {
+  return readFile(toPath(new URL(`../scripts/${name}`, import.meta.url)), 'utf8');
+}
+
+test('every outcome deploy-cf.mjs can write is an outcome the ledger accepts', () => {
+  const script = scriptSource('deploy-cf.mjs');
+  const block = script.slice(script.indexOf('const provenance'), script.indexOf('const tagShown'));
+  const emitted = [...block.matchAll(/'(activated|failed|unknown|started)'/g)].map((m) => m[1]);
+  assert.ok(emitted.length >= 3, 'the provenance branch should name its outcomes literally');
+  for (const outcome of new Set([...emitted, 'started'])) {
+    assert.doesNotThrow(
+      () => checked('outcome', outcome),
+      `deploy-cf.mjs can write "${outcome}" and the ledger would refuse it, ` +
+        `which is how a deploy died in the ledger on 20 December`,
+    );
+  }
+});
+
+test('and the ledger accepts NOTHING MORE than that — a typo is still refused', () => {
+  for (const bad of ['activate', 'ACTIVATED', 'unknown ', 'done', '']) {
+    assert.throws(
+      () => checked('outcome', bad),
+      /refusing unsafe outcome/,
+      `"${bad}" must not pass: widening the vocabulary is not the same as ` + `removing the guard`,
+    );
+  }
+});

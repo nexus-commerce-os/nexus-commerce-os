@@ -28,7 +28,6 @@
  */
 import { randomBytes } from 'node:crypto';
 
-
 const PATTERNS = {
   worker: /^[a-z][a-z0-9-]{0,48}$/,
   sha: /^[0-9a-f]{40}$/,
@@ -36,7 +35,29 @@ const PATTERNS = {
   branch: /^[A-Za-z0-9._\/-]{1,64}$/,
   timestamp: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/,
   version: /^[0-9a-f-]{1,64}$/,
-  outcome: /^(?:started|activated|failed)$/,
+  /*
+   * `unknown` BELONGS HERE, AND LEAVING IT OUT ABORTED A DEPLOY.
+   *
+   * Three words were enough while a deploy could only be starting, live or
+   * broken. It cannot: deploy-cf.mjs asks Cloudflare which commit the live
+   * version was built from, and that question has a fourth answer — the read
+   * failed, so the script learned nothing. It writes `unknown` for that, with
+   * its own comment saying `unknown` is not `activated` and not `failed`, and
+   * the production D1 CHECK on catalog_deployment has accepted
+   * started|activated|failed since migration 0012.
+   *
+   * This validator was the only place that had not been told. On 20 December
+   * a tag read failed mid-deploy and the run died HERE, in the ledger, with
+   * `refusing unsafe outcome value: "unknown"` — a safety check refusing the
+   * exact word its own database, its own schema and its own caller had agreed
+   * on. Nothing shipped, which is the right outcome for the wrong reason: the
+   * deploy did not stop because it was unsafe, it stopped because two halves
+   * of this repository disagreed about a word.
+   *
+   * The same drift as INC-0007: a lesson learned on the pipeline lineage,
+   * never carried to the web lineage, because the branches share no files.
+   */
+  outcome: /^(?:started|activated|failed|unknown)$/,
   holder: /^deploy-[0-9a-f]{10}$/,
   /** Free-ish text, but still no quotes, newlines or backslashes. */
   safeText: /^[A-Za-z0-9 ._@:;,=+()\/-]{1,200}$/,
