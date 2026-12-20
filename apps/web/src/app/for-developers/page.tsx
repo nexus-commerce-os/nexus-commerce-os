@@ -11,10 +11,22 @@ import { SiteFooter } from '@/components/SiteFooter';
  * wrong reader in that position, and it was a tenth of the home page's height.
  *
  * TRUTH RULE FOR THIS FILE, carried over verbatim in spirit from the section
- * it replaces: the API is DESIGNED, NOT BUILT. There is no agent, no endpoint
- * and no price being served. Every sentence here is future tense on purpose,
- * and the terminal below is labelled as an illustrative exchange because that
- * is exactly what it is — no live data, no real merchant, no real price.
+ * it replaces: the AGENT API is DESIGNED, NOT BUILT. There is no agent and no
+ * agent endpoint. Every sentence about it is future tense on purpose, and the
+ * terminal below is labelled as an illustrative exchange because that is
+ * exactly what it is — no live data, no real merchant, no real price.
+ *
+ * WHAT THAT RULE MUST NO LONGER BE STRETCHED TO COVER. It once also said
+ * "no price being served", and that was true when it was written. It is not
+ * true now: the catalogue publishes 212 products, each with a price read
+ * from the merchant's own feed and the time it was read. The site was
+ * denying, on a public page, something it does on every other page.
+ *
+ * The distinction is the whole point of the fix. "The agent API does not
+ * exist yet" is a promise not yet kept. "No price is served" is a statement
+ * about the live site, and a false one. A truth rule that drifts into
+ * falsehood because the product moved past it is worse than no rule, because
+ * it reads as deliberate.
  */
 
 const BASE = 'https://honesttotal.com';
@@ -92,8 +104,11 @@ export default function ForDevelopersPage() {
                     verbalized before any redirect. The API is designed, not yet built.
                   </AgentPoint>
                   <AgentPoint index="03" title="No unverified price, ever">
-                    Prices will be deterministically verified before they are shown, so a
-                    hallucinated price cannot reach you. No price is served today.
+                    No price will be served through this API that was not read from a
+                    merchant&rsquo;s own feed and stamped with the time it was read &mdash; so a
+                    hallucinated price cannot reach you. That rule is already in force on the
+                    catalogue, where every published price carries its verification time. What does
+                    not exist yet is this API.
                   </AgentPoint>
                 </div>
               </div>
