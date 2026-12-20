@@ -23,7 +23,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const APP = fileURLToPath(new URL('../src/app', import.meta.url));
 
@@ -193,5 +193,80 @@ test('THE HERO READS THE FIELDS THE API ACTUALLY SERVES', () => {
   assert.ok(
     !/item\.itemPrice/.test(home),
     'itemPrice is not a field the API serves; reading it renders a false "price not stated"',
+  );
+});
+
+test('NO PAGE WRITES THE CATALOGUE SIZE INTO ITS OWN PROSE', () => {
+  /*
+   * Four pages said "215 products". The live catalogue held 212, and had
+   * for a day — generation 40 published 212 after generation 39 published
+   * 215, which is ordinary: the merchant's feed changes and the catalogue
+   * follows it. A count written into prose does not follow anything.
+   *
+   * Worse, the home page carried BOTH: a hardcoded 215 in its copy and a
+   * live panel reading 212 from the API, on the same screen. A site whose
+   * argument is that it does not publish figures it cannot defend should
+   * not contradict itself in two places at once.
+   *
+   * The rule is therefore not "update the number". It is that a static
+   * page may not state the count at all. The count belongs where it is
+   * read: the catalogue, when the catalogue is served.
+   */
+  const offenders = [];
+  for (const file of pages()) {
+    const text = prose(file);
+    for (const hit of text.matchAll(/\b(\d{2,5})\s+(?:real\s+|live\s+)?products?\b/gi)) {
+      /* "one product", "a product", "two products" are prose, not counts. */
+      offenders.push(`${basename(dirname(file))}: "${hit[0]}"`);
+    }
+    for (const hit of text.matchAll(/catalogue of (?:around |about |roughly )?(\d{2,5})/gi)) {
+      offenders.push(`${basename(dirname(file))}: "${hit[0]}"`);
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    'a catalogue size written into a static page is wrong by the next import: ' +
+      `${offenders.join('; ')}`,
+  );
+});
+
+test('THE WORKED EXAMPLE SAYS IT IS NOT TODAY', () => {
+  /*
+   * The table on /how-we-rank shows three merchants, one with verified
+   * free shipping winning on the all-in total. Every word of it is true
+   * about the rule and false about the catalogue: one merchant is
+   * connected, it states no shipping, so every live product is the row
+   * labelled "Not ranked".
+   *
+   * The example stays — a page explaining a ranking rule needs to show the
+   * rule, and deleting it would leave the argument undemonstrated. What it
+   * may not do is let a reader infer the capability exists today.
+   */
+  const page = prose(join(APP, 'how-we-rank', 'page.tsx'));
+  assert.match(
+    page,
+    /Today, every product is Merchant C/,
+    'the example must state, beside itself, that it is not the current state',
+  );
+  assert.match(
+    page,
+    /no product in the catalogue has a delivered total/,
+    'and say exactly why, not merely that limitations exist',
+  );
+});
+
+test('a sort that is not offered is not described as available', () => {
+  /*
+   * delivered_total_asc was removed from the menu because nothing can
+   * satisfy it. The page that explains the sorts went on describing it as
+   * one a reader can ask for — the same decorative-control problem as the
+   * menu entry, moved one page away and harder to see.
+   */
+  const page = prose(join(APP, 'how-we-rank', 'page.tsx'));
+  assert.match(
+    page,
+    /This order is not offered at the moment/,
+    'the delivered-total sort must be described as absent while it is absent',
   );
 });

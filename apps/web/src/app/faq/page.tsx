@@ -53,7 +53,7 @@ const GROUPS: Group[] = [
       },
       {
         q: 'Is any of it usable today?',
-        a: 'Partly, and the part that works is the smaller part. A live catalogue of around 215 products from one merchant is browsable now, with real prices read from that merchant\u2019s own feed and re-checked daily. What is NOT usable is the thing the site is for: with one merchant there is nothing to compare it against, and no merchant has yet stated shipping, so no page can show a delivered total. A catalogue is not a comparison, and we would rather say so than let the first one pass for the second.',
+        a: 'Partly, and the part that works is the smaller part. A live catalogue from one merchant is browsable now, with real prices read from that merchant\u2019s own feed and re-checked daily; the catalogue states its own size at the top of the products page, which is the only place that count can be right. What is NOT usable is the thing the site is for: with one merchant there is nothing to compare it against, and no merchant has yet stated shipping, so no page can show a delivered total. A catalogue is not a comparison, and we would rather say so than let the first one pass for the second.',
       },
       {
         q: 'Why does the site mention NEXUS as well as HonestTotal?',
