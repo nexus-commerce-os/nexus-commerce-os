@@ -57,7 +57,9 @@ export async function applyClassifications(
   options: { now: Date; subject?: 'brand' | 'category' },
 ): Promise<readonly ApplyReport[]> {
   const products = (
-    await db.prepare(`SELECT id, title, brand, category_slug FROM catalog_product`).all<ProductRow>()
+    await db
+      .prepare(`SELECT id, title, brand, category_slug FROM catalog_product`)
+      .all<ProductRow>()
   ).results;
 
   const categories = (

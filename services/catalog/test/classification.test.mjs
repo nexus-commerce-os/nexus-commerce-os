@@ -50,7 +50,16 @@ async function seeded() {
            (id, slug, title, brand, brand_normalised, category_slug, created_at, updated_at)
          VALUES (?,?,?,?,?,?,?,?)`,
       )
-      .bind(id, id, title, brand, brand.toLowerCase(), category, NOW.toISOString(), NOW.toISOString())
+      .bind(
+        id,
+        id,
+        title,
+        brand,
+        brand.toLowerCase(),
+        category,
+        NOW.toISOString(),
+        NOW.toISOString(),
+      )
       .run();
   }
   return db;
@@ -81,7 +90,11 @@ test('THE SOURCE ROW IS NEVER EDITED', async () => {
   for (const row of products.results) {
     const original = LIVE.find((entry) => entry[0] === row.id);
     assert.equal(row.brand, original[2], `${row.id}: the feed's brand must be untouched`);
-    assert.equal(row.category_slug, original[3], `${row.id}: the feed's category must be untouched`);
+    assert.equal(
+      row.category_slug,
+      original[3],
+      `${row.id}: the feed's category must be untouched`,
+    );
   }
 });
 

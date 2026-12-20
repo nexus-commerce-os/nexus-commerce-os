@@ -378,7 +378,10 @@ export class PublicCatalogue {
         .all<Record<string, unknown>>();
       for (const row of rows.results) {
         const value = row.normalised_value;
-        found.set(String(row.product_id), value === null || value === undefined ? null : String(value));
+        found.set(
+          String(row.product_id),
+          value === null || value === undefined ? null : String(value),
+        );
       }
     }
     return found;
