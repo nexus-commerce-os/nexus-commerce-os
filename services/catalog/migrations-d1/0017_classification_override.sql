@@ -1,3 +1,24 @@
+-- NUMBERED 0017, NOT 0015, AND THE REASON MATTERS.
+--
+-- This repository carries TWO lineages that share no files and ONE production
+-- D1 that they both write to. Migrations 0001-0014 are byte-identical in both
+-- `services/catalog/migrations-d1` directories. From 0015 they diverge:
+--
+--   main    0015_alert_webhook_ref.sql, 0016_commission_report.sql
+--   release 0017_classification_override.sql  (this file)
+--
+-- Written as 0015 this file would have taken a number already spent on a
+-- different migration against the same database, leaving the applied order
+-- ambiguous and two unrelated files answering to one name. 0017 is after
+-- everything either lineage has issued, so it is unambiguous from both sides.
+--
+-- The divergence itself is older than this file and is not fixed here: the
+-- release lineage's directory is simply missing main's 0015 and 0016, so its
+-- test helper (which concatenates every .sql in this folder) builds a schema
+-- without `alert_webhook_ref` or `catalog_commission_report`. Nothing in this
+-- migration touches either, so nothing here depends on that gap — but the
+-- next person to add a table should know the two sets are not the same set.
+
 -- 0015 — a classification we can defend, beside the one the feed sent.
 --
 -- The feed's own fields were being published as facts about the product.
