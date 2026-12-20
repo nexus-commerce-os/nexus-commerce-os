@@ -612,3 +612,91 @@ the Cloudflare tag read is a separate call with no retry, and it is the
 proximate trigger of this run's `unknown`. Left open deliberately — `unknown`
 is a legitimate answer that must be recordable, and making the read more
 reliable does not remove the need to record it.
+
+---
+
+## INC-0009 — three public pages stated figures the live site contradicted
+
+| Field | Value |
+| --- | --- |
+| **Date found** | 2026-12-20 |
+| **Severity** | Medium — no outage; the site published four false statements about itself for days |
+| **Status** | Fixed, deployed and verified in production (`c0a04f90`) |
+| **Fix** | #232, #234, #235 |
+
+**1. Summary.** Four public claims drifted into falsehood because the product
+moved and the prose did not. None was a bug in the usual sense — each sentence
+was true when it was written, every test passed, and nothing failed. A visitor
+could check all four without leaving the site.
+
+- `/faq` and `/how-we-rank` said the catalogue held **215 products**. It held
+  212, and had since generation 40 replaced 39.
+- `/products` printed **`brands 1`** directly above a grid of Anker, soundcore,
+  eufy and Nebula cards.
+- `/for-developers` said **"No price is served today."** while 212 products
+  each served a price.
+- `/how-we-rank` demonstrated ranking by verified delivered total — a
+  capability no live product has, since all 212 are the "unknown shipping" row.
+
+**2. Impact.** No user action failed. The damage is to the one thing this site
+sells: a visitor who checks a number and finds it wrong has no way to tell a
+stale sentence from a dishonest one, and the site's entire argument is that it
+does not state what it cannot defend.
+
+**3. Root cause.** Three different mechanisms, one shape — *a fact written
+down in a place that does not watch the fact.*
+
+- **The counts** were literals in JSX. The catalogue publishes a new count
+  every import; nothing connected the two. The home page carried a hardcoded
+  215 in copy and a live panel reading 212 on the same screen.
+- **`brands 1`** was a true number with a wrong name.
+  `catalog_published_product.brand` holds the affiliate **advertiser**, not the
+  manufacturer — "Soundcore" on all 251 offers. The hero panel was labelled
+  "merchant" when it was built, because the mismatch was obvious while writing
+  it; the stats strip, written earlier, was never revisited.
+- **"No price is served"** was one clause of a pre-launch truth rule whose
+  other clauses — no agent, no endpoint — are still true. The false clause
+  sheltered behind the true ones.
+
+**4. Why no test caught it.** `launch-state-claims` already banned five
+pre-launch phrasings. It is a list of strings somebody thought to write down,
+so it catches yesterday's wording and nothing else. No test compared rendered
+prose against database state, and none does now.
+
+**5. Detection.** A person fetched the live pages and read them. Not an alert,
+not CI, not a monitor — the same detection path as INC-0007, which is the part
+of this entry worth remembering.
+
+**6. Fix.**
+
+- A static page may no longer state the catalogue size **at all**. Removing
+  the number beats updating it: the count belongs where it is read. A test
+  fails any page whose prose contains one.
+- Every surface rendering `summary.brands` must label it "merchant". The field
+  keeps its column's name, with a comment at the query saying what it counts.
+- `/for-developers` now separates the promise not yet kept (the agent API)
+  from the statement about the live site (prices are served, verified, and
+  stamped with the time they were read).
+- The worked example stays — a page explaining a rule must show the rule — but
+  ends with "Today, every product is Merchant C", set as its brightest line,
+  because a demonstration that outshines its own caveat misleads anyway.
+
+**7. Mutation controls.** Each guard was proved to fail on the defect and
+nothing else: restoring `215 products`, restoring `brands`, and restoring
+"No price is served today." each failed exactly one test.
+
+**8. Verified in production.** `/products` reads `products 212 · categories 25
+· merchant 1`; no page contains `215 products`; `/for-developers` no longer
+denies serving prices; `/how-we-rank` states the Merchant C caveat.
+
+**9. What this did not fix.** The ban list is still a ban list. Nothing
+compares what a page says about the catalogue with what the catalogue holds.
+Three of the four fixes work by **deleting the claim**, which is durable
+precisely because it removes the thing that can go stale — but the fourth
+(`merchant`) is a label that could be mislabelled again by anyone adding a
+surface, and only a test stands between it and a repeat.
+
+**10. Honest limits.** The real lesson is not about any of these four
+sentences. It is that this codebase has repeatedly shipped prose that outlived
+its facts, and the only detector that has ever worked is a person reading the
+live site. That step is still not automated and still not scheduled.
