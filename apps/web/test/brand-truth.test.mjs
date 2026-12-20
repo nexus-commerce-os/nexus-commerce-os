@@ -240,3 +240,45 @@ test('the catalogue API no longer calls the advertiser a brand', () => {
     'the key "brands" must not be served from the advertiser column',
   );
 });
+
+test('CATEGORY AND BRAND FALL BACK THE SAME WAY', () => {
+  /*
+   * They did not. `publishedBrand` fell back to the live rule; its twin
+   * `publishedCategory` fell back to the raw feed value. The asymmetry is
+   * invisible in review and expensive in production: a bracelet the
+   * merchant filed under "home-theater-projectors" stayed there until a
+   * scheduled cycle happened to run — and stayed there forever if the
+   * classifier was failing, which is a state the publication cycle
+   * deliberately survives rather than halts on.
+   *
+   * A rule should be in force when it ships. The stored decision is what
+   * makes it AUDITABLE afterwards, not what makes it true.
+   */
+  const resolver = between('function publishedCategory(', 'const NO_OVERRIDES', code);
+  assert.match(
+    resolver,
+    /return classifyCategory\(item\.title, item\.categorySlug, known\)\.value;/,
+    'the category resolver must consult the rule, not return the feed value raw',
+  );
+  assert.ok(
+    !/return item\.categorySlug;/.test(resolver),
+    'returning the feed value unexamined is the asymmetry coming back',
+  );
+});
+
+test('a correction can never point at a category the catalogue lacks', () => {
+  /* Otherwise a rule change silently creates an empty hub page, which is
+     the thin page in its purest form. The guard lives in the rule, and the
+     caller has to supply the list for it to check against. */
+  assert.match(
+    rule,
+    /if \(!knownCategories\.includes\(rule\.to\)\) continue;/,
+    'the rule itself must refuse a destination the catalogue does not have',
+  );
+  assert.match(
+    code,
+    /const detailCategories = await catalogue\.categories\(\);/,
+    'and the detail page must fetch that list unconditionally — skipping it ' +
+      'for uncategorised products made the accessory case unreachable',
+  );
+});

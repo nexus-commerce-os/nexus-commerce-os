@@ -50,6 +50,7 @@ import { PRODUCT_SORTS, normaliseSort } from '../../../services/catalog/dist/pub
 import {
   CLASSIFY_RULES_VERSION,
   classifyBrand,
+  classifyCategory,
 } from '../../../services/catalog/dist/public/classify.js';
 
 /*
@@ -443,7 +444,16 @@ export async function handleCatalogPage(
      * both to a 404, because the eligibility rule lived only on the pages
      * that build hub links.
      */
-    const detailCategories = detail.categorySlug === null ? [] : await catalogue.categories();
+    /*
+     * Fetched unconditionally now. It used to be skipped when the product
+     * carried no category, on the reasoning that an uncategorised product
+     * needs no hub links — true then, wrong now: the category rule needs the
+     * catalogue's own list to check that a correction points somewhere real,
+     * and an uncategorised ACCESSORY is exactly the case a correction should
+     * be able to rescue. Skipping the read made that case unreachable by
+     * construction, which is the quietest kind of unreachable.
+     */
+    const detailCategories = await catalogue.categories();
 
     /*
      * One query for this product and its siblings together: the detail page
@@ -732,13 +742,37 @@ function publishedBrand(
   return brandFromTitle(item.title);
 }
 
-/** The category to show, by the same precedence. */
+/**
+ * The category to show, by the same precedence — AND WITH THE SAME FALLBACK.
+ *
+ * This used to fall back to `item.categorySlug`, the raw feed value, while
+ * the brand resolver beside it fell back to the live rule. That asymmetry
+ * had a cost nobody would have chosen on purpose: a wearable bracelet filed
+ * by the merchant under "home-theater-projectors" stayed there until the
+ * next scheduled cycle happened to run, and stayed there FOREVER if the
+ * classifier was failing — which is precisely the case the publication
+ * cycle is designed to survive, because it refuses to let a classification
+ * failure stop a catalogue.
+ *
+ * Making the two symmetric means a rule is in force the moment it ships,
+ * and the stored decision is what makes it auditable afterwards, rather
+ * than what makes it true in the first place.
+ *
+ * `known` is required for the same reason the classifier requires it: a
+ * correction may only point at a category the catalogue already has, or a
+ * rule change silently creates an empty hub page.
+ */
 function publishedCategory(
-  item: { readonly productId: string; readonly categorySlug: string | null },
+  item: {
+    readonly productId: string;
+    readonly categorySlug: string | null;
+    readonly title: string;
+  },
   overrides: ReadonlyMap<string, string | null>,
+  known: readonly string[],
 ): string | null {
   if (overrides.has(item.productId)) return overrides.get(item.productId) ?? null;
-  return item.categorySlug;
+  return classifyCategory(item.title, item.categorySlug, known).value;
 }
 
 /** No decisions loaded. Every caller then falls back to the live rule. */
@@ -2111,7 +2145,11 @@ function renderDetail(
    * The category a correction put it in, not the shelf the merchant used: a
    * wearable bracelet arrived filed under "home-theater-projectors".
    */
-  const shownCategory = publishedCategory(detail, categoryDecisions);
+  const shownCategory = publishedCategory(
+    detail,
+    categoryDecisions,
+    categories.map((entry) => entry.slug),
+  );
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
