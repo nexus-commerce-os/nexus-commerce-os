@@ -38,6 +38,7 @@ import type {
   ProductDetail,
   PublishedProduct,
 } from '../../../services/catalog/dist/public/read.js';
+import type { Money } from '../../../services/catalog/dist/money.js';
 import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
 /*
  * The sort menu comes from the same module that builds the ORDER BY, so the
@@ -1329,6 +1330,25 @@ th{color:var(--muted);font-weight:650;font-size:var(--fs-sm);letter-spacing:.02e
  * second rendering of the SAME destinations, not a different set, so a
  * visitor who learns one learns the other.
  */
+/* The price chart. No script: stroke and fill are the whole rendering. */
+.ht-chart{margin:0 0 10px;padding:16px 10px 10px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi)}
+.ht-chart svg{display:block;width:100%;height:160px}
+.ht-chart-fill{fill:var(--accent-wash)}
+.ht-chart-line{fill:none;stroke:var(--accent);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.ht-chart-dot{fill:var(--accent);stroke:var(--card);stroke-width:2}
+.ht-chart figcaption{margin-top:12px;font-size:var(--fs-sm);line-height:1.5}
+.ht-figures summary{cursor:pointer;color:var(--muted);font-size:var(--fs-md);padding:6px 0;font-weight:500}
+.ht-figures summary:hover{color:var(--ink)}
+/* The merchant offer, as a card rather than a row. */
+.ht-offer{display:flex;flex-wrap:wrap;align-items:center;gap:14px 22px;padding:20px;margin-bottom:12px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi)}
+.ht-offer-main{flex:1 1 220px;min-width:0}
+.ht-offer-seller{font-weight:650;letter-spacing:-.01em;font-size:var(--fs-lg)}
+.ht-offer-price{font-size:var(--fs-3xl);font-weight:680;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.15}
+.ht-offer-cta{display:inline-block;padding:13px 22px;border-radius:11px;background:var(--btn-primary-bg);color:#06281c;font-weight:680;text-decoration:none;box-shadow:var(--e1);white-space:nowrap;transition:box-shadow var(--speed),transform var(--speed)}
+.ht-offer-cta:hover{box-shadow:var(--e2);color:#06281c}
+.ht-offer-cta:active{transform:translateY(1px)}
+.ht-badge{display:inline-block;padding:3px 9px;border-radius:7px;font-size:var(--fs-xs);font-weight:650;background:var(--accent-wash);color:var(--accent-ink)}
+.ht-badge-out{background:var(--amber-wash);color:var(--amber-ink)}
 .ht-bottom{display:none}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}.ht-card:hover{transform:none}.ht-hub a:hover{transform:none}}
 @media (max-width:760px){
@@ -1592,15 +1612,55 @@ const AFFILIATE_DISCLOSURE = `<p class="ht-meta" style="margin-top:10px">
   published it, not because of what it pays.</p>`;
 
 /** A safe outbound link, or plain text when there is nothing safe to link. */
-function merchantLink(offer: {
-  readonly destinationUrl: string;
+
+/**
+ * One merchant's offer, as a card.
+ *
+ * It was a table row, and a table was the right shape for the comparison this
+ * site exists to make — several sellers, one product, prices side by side. It
+ * is the wrong shape for what the catalogue ACTUALLY HOLDS TODAY: one
+ * authorised merchant, so one row, and a six-column table rendering a single
+ * row implies a comparison that is not happening. A table also puts the one
+ * thing a visitor came to do — go to the merchant — in the last column of a
+ * horizontally scrolling grid on a phone.
+ *
+ * When a second merchant is authorised, a table comes back. That will be a
+ * real comparison; this is not one, and the markup should not pretend.
+ *
+ * THE DELIVERED TOTAL IS UNCHANGED. It appears only where the merchant stated
+ * shipping and fees, and says so plainly where it does not. Every offer in
+ * production today has shipping_verified = 0, so what this card mostly renders
+ * is the absence — which is the honest thing for it to render.
+ */
+function renderOffer(offer: {
   readonly merchantName: string | null;
   readonly merchantId: string;
+  readonly itemPrice: Money | null;
+  readonly deliveredTotal: Money | null;
+  readonly availability: string;
+  readonly lastSeenAt: string;
+  readonly destinationUrl: string;
 }): string {
+  const inStock = offer.availability.toLowerCase().includes('in_stock');
   const url = offer.destinationUrl.trim();
-  if (!url.toLowerCase().startsWith('https://')) return '<span class="ht-meta">no link</span>';
-  const name = escapeHtml(offer.merchantName ?? offer.merchantId);
-  return `<a href="${escapeHtml(url)}" rel="sponsored nofollow noopener" target="_blank">Visit ${name}</a>`;
+  const cta = url.toLowerCase().startsWith('https://')
+    ? `<a class="ht-offer-cta" href="${escapeHtml(url)}" rel="sponsored nofollow noopener" target="_blank">Visit ${escapeHtml(
+        offer.merchantName ?? offer.merchantId,
+      )} &rarr;</a>`
+    : `<span class="ht-meta">No link: this merchant supplied no destination for this offer.</span>`;
+  return (
+    `<div class="ht-offer">` +
+    `<div class="ht-offer-main">` +
+    `<div class="ht-offer-seller">${escapeHtml(offer.merchantName ?? offer.merchantId)}</div>` +
+    `<div class="ht-meta">` +
+    `<span class="ht-badge${inStock ? '' : ' ht-badge-out'}">${escapeHtml(offer.availability)}</span>` +
+    ` · checked ${when(offer.lastSeenAt)}</div>` +
+    `</div>` +
+    `<div><div class="ht-offer-price">${money(offer.itemPrice)}</div>` +
+    `<div class="ht-meta">delivered total: ${money(offer.deliveredTotal)}</div></div>` +
+    `<div>${cta}</div>` +
+    `</div>`
+  );
 }
 
 /** How many related products a page shows. One row, never a wall. */
@@ -1620,6 +1680,128 @@ interface RelatedProducts {
   readonly items: readonly PublishedProduct[];
 }
 
+/** How many days of price history the chart draws. */
+const HISTORY_DAYS = 60;
+
+/**
+ * One day's lowest recorded price.
+ *
+ * WHY THE LOWEST AND WHY PER DAY. The history table holds a row per offer per
+ * observation, so a product with two offers has two rows for the same moment
+ * and a single line through all of them would zig-zag between sellers rather
+ * than show a price moving. The lowest per day is the number this site's whole
+ * premise is about — what the best recorded price was that day — and with the
+ * one offer per product this catalogue currently has, it is simply the price.
+ *
+ * The EFFECTIVE price: sale where there is one, list otherwise. That is the
+ * number a visitor would have paid and the number every other surface shows.
+ * Charting list against list would draw a rise on the day a sale ended.
+ */
+function dailyLows(
+  history: readonly {
+    observedAt: string;
+    listPrice: Money;
+    salePrice: Money | null;
+  }[],
+): readonly { day: string; minor: number; currency: string }[] {
+  const byDay = new Map<string, { minor: number; currency: string }>();
+  for (const entry of history) {
+    const effective = entry.salePrice ?? entry.listPrice;
+    const day = entry.observedAt.slice(0, 10);
+    if (day.length !== 10) continue;
+    const seen = byDay.get(day);
+    if (seen === undefined || effective.amountMinor < seen.minor) {
+      byDay.set(day, { minor: effective.amountMinor, currency: effective.currency });
+    }
+  }
+  return [...byDay.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .slice(-HISTORY_DAYS)
+    .map(([day, value]) => ({ day, ...value }));
+}
+
+/**
+ * The price history: a chart, and the figures it was drawn from.
+ *
+ * The chart is inline SVG with no script. That is not minimalism for its own
+ * sake — a charting library on a product page is render-blocking weight on the
+ * LCP path, and this site's CSP allows no script without the document's own
+ * nonce. The figures stay, inside a <details>, because a picture of a price is
+ * not a price: a reader who wants the numbers must be able to get them, and so
+ * must a screen reader.
+ *
+ * A SINGLE OBSERVATION IS NOT A HISTORY. One point draws a dot that implies a
+ * flat line nobody measured, so below two distinct days this renders the
+ * figures and says plainly how little is known.
+ */
+function renderPriceHistory(
+  history: readonly { observedAt: string; listPrice: Money; salePrice: Money | null }[],
+): string {
+  if (history.length === 0) return '';
+  const points = dailyLows(history);
+  const rows = `<table><thead><tr><th>Observed</th><th>Lowest recorded</th></tr></thead><tbody>${points
+    .slice()
+    .reverse()
+    .map(
+      (point) =>
+        `<tr><td>${when(`${point.day}T00:00:00Z`)}</td><td>${money({
+          amountMinor: point.minor,
+          currency: point.currency,
+        })}</td></tr>`,
+    )
+    .join('')}</tbody></table>`;
+
+  if (points.length < 2) {
+    return (
+      `<h2>Price history</h2>` +
+      `<p class="ht-meta">This product has been recorded on ${points.length === 1 ? 'one day' : 'no day'} so far, which is not enough to draw a trend. The figures are below.</p>` +
+      rows
+    );
+  }
+
+  const lows = points.map((point) => point.minor);
+  const min = Math.min(...lows);
+  const max = Math.max(...lows);
+  const span = max - min;
+  const W = 640;
+  const H = 160;
+  const PAD = 12;
+  const x = (index: number): number =>
+    PAD + (index * (W - PAD * 2)) / Math.max(1, points.length - 1);
+  /*
+   * A FLAT SERIES IS DRAWN FLAT, down the middle. Dividing by a zero span
+   * would put every point at the top of the box and draw a price that never
+   * moved as if it were at its maximum.
+   */
+  const y = (minor: number): number =>
+    span === 0 ? H / 2 : H - PAD - ((minor - min) * (H - PAD * 2)) / span;
+
+  const line = points.map((point, index) => `${x(index)},${y(point.minor)}`).join(' ');
+  const area = `${PAD},${H - PAD} ${line} ${x(points.length - 1)},${H - PAD}`;
+  const currency = points[points.length - 1].currency;
+  const first = money({ amountMinor: lows[0], currency });
+  const last = money({ amountMinor: lows[lows.length - 1], currency });
+  const label =
+    `Lowest recorded price from ${points[0].day} to ${points[points.length - 1].day}: ` +
+    `${first} to ${last}, low ${money({ amountMinor: min, currency })}, high ` +
+    `${money({ amountMinor: max, currency })}.`;
+
+  return (
+    `<h2>Price history</h2>` +
+    `<figure class="ht-chart">` +
+    `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${escapeHtml(label)}" preserveAspectRatio="none">` +
+    `<polygon class="ht-chart-fill" points="${area}"/>` +
+    `<polyline class="ht-chart-line" points="${line}"/>` +
+    `<circle class="ht-chart-dot" cx="${x(points.length - 1)}" cy="${y(lows[lows.length - 1])}" r="4"/>` +
+    `</svg>` +
+    `<figcaption class="ht-meta">Lowest price <strong>this pipeline recorded</strong> on each day it ran, ` +
+    `${points[0].day} to ${points[points.length - 1].day}. ` +
+    `Not a recommended retail price and not a comparison with any other seller.</figcaption>` +
+    `</figure>` +
+    `<details class="ht-figures"><summary>Show the recorded figures</summary>${rows}</details>`
+  );
+}
+
 function renderDetail(
   detail: ProductDetail,
   related: RelatedProducts = { basis: 'category', items: [] },
@@ -1627,18 +1809,7 @@ function renderDetail(
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
-      : `<table><thead><tr><th>Merchant</th><th>Item price</th><th>Delivered total</th><th>Availability</th><th>Last seen</th><th>Go to</th></tr></thead><tbody>${detail.offers
-          .map(
-            (offer) => `<tr>
-        <td>${escapeHtml(offer.merchantName ?? offer.merchantId)}</td>
-        <td>${money(offer.itemPrice)}</td>
-        <td>${money(offer.deliveredTotal)}</td>
-        <td>${escapeHtml(offer.availability)}</td>
-        <td>${when(offer.lastSeenAt)}</td>
-        <td>${merchantLink(offer)}</td>
-      </tr>`,
-          )
-          .join('')}</tbody></table>
+      : `${detail.offers.map(renderOffer).join('')}
       <p class="ht-meta" style="margin-top:10px">A delivered total appears only where the merchant
       stated shipping <em>and</em> fees. Where it does not, no total is shown — an item price is not
       a checkout total.</p>
@@ -1654,17 +1825,7 @@ function renderDetail(
           )
           .join('')}</tbody></table>`;
 
-  const history =
-    detail.priceHistory.length === 0
-      ? ''
-      : `<h2>Price history</h2><table><thead><tr><th>Observed</th><th>List</th><th>Sale</th></tr></thead><tbody>${detail.priceHistory
-          .map(
-            (entry) =>
-              `<tr><td>${when(entry.observedAt)}</td><td>${money(entry.listPrice)}</td><td>${
-                entry.salePrice === null ? '—' : money(entry.salePrice)
-              }</td></tr>`,
-          )
-          .join('')}</tbody></table>`;
+  const history = renderPriceHistory(detail.priceHistory);
 
   /*
    * The category is a LINK when it has a page, and plain text when it does
