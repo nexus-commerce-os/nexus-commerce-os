@@ -205,3 +205,44 @@ test('a value that could reshape the SQL is refused rather than escaped', () => 
   assert.throws(() => checked('holder', 'DESKTOP-PC\\someone'));
   assert.match(newDeployerId(), /^deploy-[0-9a-f]{10}$/);
 });
+
+/*
+ * INC-0010, the web half.
+ *
+ * The pipeline lineage learned on 20 December that a single-attempt D1 call
+ * makes every ledger row a coin toss. This lineage learned it the same
+ * morning and twice over: a deploy of this Worker was refused outright
+ * because the lock could not be taken, and the one that then succeeded could
+ * not release its lock afterwards. Both were `fetch failed`.
+ *
+ * The recurring defect across INC-0008, INC-0009 and INC-0010 is not any one
+ * of those bugs. It is that A FIX LANDS IN ONE LINEAGE AND NOT THE OTHER, and
+ * the two share no files, so nothing compares them. A test cannot reach
+ * across the branches either — so each side asserts its own copy, and this is
+ * the web side's.
+ */
+test('deploy-cf.mjs retries D1 rather than failing a deploy on one bad packet', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const source = readFileSync(
+    fileURLToPath(new URL('../scripts/deploy-cf.mjs', import.meta.url)),
+    'utf8',
+  );
+
+  assert.match(
+    source,
+    /function d1\(sql, attempts = \d+\)/,
+    'deploy-cf.mjs calls production D1 exactly once per statement. `fetch ' +
+      'failed` from this link is routine — it refused one deploy and lost one ' +
+      'lock release on 20 December alone — so a single attempt makes the lock, ' +
+      'the ledger and the deploy itself depend on one lucky packet.',
+  );
+
+  assert.match(
+    source,
+    /D1 unreachable after \$\{attempts\} attempts/,
+    'the exhausted-retries message no longer says how many attempts were made. ' +
+      'An operator reading "D1 unreachable" needs to know whether that was one ' +
+      'unlucky packet or a database that is genuinely down.',
+  );
+});

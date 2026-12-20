@@ -451,3 +451,94 @@ nobody has written yet will pass it, exactly as these did. Nothing checks render
 database state — the only reason this was caught is that a person fetched the pages and read them,
 and that step is not automated and is not scheduled. The narrower hole is closed; the shape of the
 hole is not.
+
+---
+
+## INC-0007 — one unlucky packet refused a deploy, and the fix for it lived on the other branch
+
+**Date:** 20 December 2026, 01:16–01:20 UTC
+**Severity:** deployment tooling; no production outage
+**Status:** fixed, with a test on this side of the repository
+
+### 1. What happened
+
+A website deploy of `3ceb47e2` was **refused** before it began:
+
+```
+deploy-cf: refusing — the deployment lock is unreachable. D1 unreachable: {
+  "error": { "text": "fetch failed" }
+}
+```
+
+A retry minutes later succeeded — `ACTIVATED 371cd778 from 3ceb47e2` — and
+then could not release its lock, for the same reason.
+
+So the same link failed twice inside four minutes, on opposite sides of one
+deploy.
+
+### 2. The defect
+
+`d1()` in `scripts/deploy-cf.mjs` made **one** attempt per statement and
+threw. Every D1 call in a deploy — taking the lock, writing the ledger,
+releasing the lock — therefore depended on one packet arriving.
+
+The refusal itself was **correct behaviour**: a deploy that cannot take its
+lock must not proceed, and nothing was uploaded. The defect is not that it
+refused. It is that *a working database looked like a broken one*, and the
+operator's only option was to run the deploy again and hope.
+
+### 3. Why this is the recurring shape, not a new bug
+
+The pipeline lineage recorded this as its **INC-0010** the same morning and
+fixed it there. This file is the website lineage, and the fix was not here.
+
+| incident | the fix | where it did not land |
+|---|---|---|
+| pipeline INC-0008 | `unknown` as a third outcome | the SQL validator |
+| pipeline INC-0009 | `unknown` in the validator | — (caught by a test) |
+| pipeline INC-0010 | retry `d1()`, never abort after activation | **this lineage** |
+
+**The repeating defect is not any one of those bugs. It is that a fix lands in
+one lineage and not the other.** The two branches share no files, so nothing
+compares them, and no test can reach across them either — a test on this
+branch cannot read a file that only exists on `main`.
+
+That is a real limit, and it is why this entry exists rather than a shared
+guard: **each side has to assert its own copy, and the only thing that makes
+the second side happen is somebody remembering.** Today it was remembered
+because the founder's deploy failed in front of him.
+
+### 4. How it was noticed
+
+The refusal was visible in the deploy output. What was *not* automatic was
+connecting it to a fix made ninety minutes earlier on another branch.
+
+### 5. Why every gate let it through
+
+No gate watches deploy tooling for reliability; the gates watch it for
+**safety**, and on safety it behaved perfectly — it failed closed, uploaded
+nothing, and said why. A tool can be completely safe and still unusable.
+
+### 6. The fix
+
+`d1()` takes `attempts = 3` with 5s/10s backoff, mirroring the pipeline's.
+The exhausted message now says `D1 unreachable after 3 attempts`, because an
+operator needs to know whether that was one unlucky packet or a database that
+is genuinely down.
+
+Retrying does not soften a real failure: a deploy that still cannot take its
+lock still refuses.
+
+### 7. What now catches it
+
+`test/deploy-safety.test.mjs` asserts that `d1()` takes an `attempts`
+parameter and that the exhausted message reports the count. Verified by
+removing the parameter: the test fails naming both the lock and the ledger.
+
+### 8. Still open
+
+Nothing compares the two lineages' deploy scripts, and nothing can, while
+they live on branches that share no files. Each of the last three incidents
+has been a variation on that. The entry is kept open deliberately: the
+honest state is that this repository has two deploy paths maintained by hand
+in parallel, and the only mechanism keeping them in step is attention.

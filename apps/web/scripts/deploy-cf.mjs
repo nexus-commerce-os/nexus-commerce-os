@@ -97,15 +97,33 @@ const WRANGLER = (() => {
 
 const wrangler = (...args) => capture(process.execPath, [WRANGLER, ...args]);
 
-/** One statement against production D1, or a throw — which fails the deploy closed. */
-function d1(sql) {
-  const r = wrangler('d1', 'execute', DB, '--remote', '--json', '--command', sql);
-  const start = r.out.indexOf('[');
-  if (r.code !== 0 || start === -1) {
-    throw new Error(`D1 unreachable: ${`${r.out}\n${r.err}`.trim().slice(0, 240)}`);
+/**
+ * One statement against production D1, or a throw — which fails the deploy
+ * closed.
+ *
+ * RETRIED, for the reason INC-0010 records on the pipeline side: `fetch
+ * failed` from this link is routine rather than exceptional. On 20 December
+ * it refused one deploy of this very Worker at lock acquisition and then,
+ * minutes later, lost the lock release of the deploy that succeeded. A single
+ * attempt makes every D1 call in a deploy a coin toss.
+ *
+ * The retry does not change what a real failure means. A deploy that cannot
+ * take its lock still refuses; this only stops a working database from
+ * looking like a broken one because the first packet was unlucky.
+ */
+function d1(sql, attempts = 3) {
+  let last = '';
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const r = wrangler('d1', 'execute', DB, '--remote', '--json', '--command', sql);
+    const start = r.out.indexOf('[');
+    if (r.code === 0 && start !== -1) {
+      const first = JSON.parse(r.out.slice(start))[0];
+      return { results: first.results ?? [], meta: first.meta ?? {} };
+    }
+    last = `${r.out}\n${r.err}`.trim().slice(0, 240);
+    if (attempt < attempts) sleepSeconds(5 * attempt);
   }
-  const first = JSON.parse(r.out.slice(start))[0];
-  return { results: first.results ?? [], meta: first.meta ?? {} };
+  throw new Error(`D1 unreachable after ${attempts} attempts: ${last}`);
 }
 
 /** What Cloudflare says is live, and with how much traffic. */
@@ -258,7 +276,11 @@ const activated = tagAnswer.status === 'read' && tagAnswer.tag === sha;
  * `unknown` is NOT activated — nothing may read it as proof the commit is
  * live — and NOT failed, because nothing went wrong that we learned about.
  */
-const provenance = activated ? 'activated' : tagAnswer.status === 'unreadable' ? 'unknown' : 'failed';
+const provenance = activated
+  ? 'activated'
+  : tagAnswer.status === 'unreadable'
+    ? 'unknown'
+    : 'failed';
 const tagShown =
   tagAnswer.status === 'read'
     ? tagAnswer.tag
