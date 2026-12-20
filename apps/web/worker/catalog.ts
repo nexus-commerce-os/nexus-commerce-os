@@ -47,6 +47,10 @@ import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
  * decorative control this project refuses to ship.
  */
 import { PRODUCT_SORTS, normaliseSort } from '../../../services/catalog/dist/public/sort.js';
+import {
+  CLASSIFY_RULES_VERSION,
+  classifyBrand,
+} from '../../../services/catalog/dist/public/classify.js';
 
 /*
  * The adapter's own D1 shape, imported rather than restated.
@@ -682,42 +686,23 @@ export function eligibleCategories(
  * 19 state nothing, which is the point — one of them is a eufy video
  * doorbell that the feed calls Soundcore.
  */
-const BRAND_RULES_VERSION = 'brand-v1';
-
-/*
- * Longest first: "AnkerWork" must be tested before "Anker", or an AnkerWork
- * tripod becomes an Anker one. The boundary check below enforces this a
- * second time, so neither ordering nor spelling alone is load-bearing.
- */
-const KNOWN_BRANDS: readonly string[] = [
-  'AnkerWork',
-  'Anker',
-  'eufyMake',
-  'eufy',
-  'Nebula',
-  'soundcore',
-];
-
-/** Where a brand name has to end for the title to be naming that brand. */
-const BRAND_BOUNDARY = /[\s|,.:;/\\()[\]–—-]/;
+const BRAND_RULES_VERSION = CLASSIFY_RULES_VERSION;
 
 /**
  * The brand a product's own title states, or null when it states none.
+ *
+ * ONE RULE, NOT A SECOND COPY OF ONE. This used to hold its own KNOWN_BRANDS
+ * list and its own boundary regex, written before the classifier existed.
+ * Two copies of a rule that must agree is a bug with a delay on it: the
+ * classifier writes decisions into the database and this function answers
+ * for every product that has none yet, so a divergence would show as a
+ * handful of products disagreeing with the rest for no visible reason.
  *
  * Null is a real answer and must stay sayable: it is how a eufy doorbell
  * avoids being published as a Soundcore one.
  */
 export function brandFromTitle(title: string | null): string | null {
-  if (title === null) return null;
-  const text = title.trim().toLowerCase();
-  for (const brand of KNOWN_BRANDS) {
-    const lower = brand.toLowerCase();
-    if (!text.startsWith(lower)) continue;
-    const next = text.charAt(lower.length);
-    if (next !== '' && !BRAND_BOUNDARY.test(next)) continue;
-    return brand;
-  }
-  return null;
+  return classifyBrand(title, null).value;
 }
 
 /*

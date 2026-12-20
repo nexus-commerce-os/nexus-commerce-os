@@ -25,6 +25,18 @@ const source = readFileSync(
 /* Bans must never run against the prose explaining them. */
 const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
+/*
+ * The RULE itself lives in services/catalog, not in the worker — the worker's
+ * brandFromTitle is a one-line call into it now, so the allow-list and the
+ * boundary are asserted where they actually are. Two copies of a rule that
+ * must agree is a bug with a delay on it.
+ */
+const ruleSource = readFileSync(
+  fileURLToPath(new URL('../../../services/catalog/src/public/classify.ts', import.meta.url)),
+  'utf8',
+);
+const rule = ruleSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
 import { between } from './_slice.mjs';
 
 /*
@@ -93,18 +105,23 @@ test('the list is CLOSED — the first word of a title is not a brand', () => {
     assert.equal(brandFromTitle(title), null);
   }
   assert.match(
-    code,
-    /const KNOWN_BRANDS: readonly string\[\] = \[/,
+    rule,
+    /export const KNOWN_BRANDS: readonly string\[\] = \[/,
     'the allow-list must stay an explicit list in the source',
   );
   assert.ok(
     !/\.split\(['"\s]/.test(
-      code.slice(
-        code.indexOf('function brandFromTitle'),
-        code.indexOf('function brandFromTitle') + 420,
+      rule.slice(
+        rule.indexOf('function classifyBrand'),
+        rule.indexOf('function classifyBrand') + 600,
       ),
     ),
     'and must not be reintroduced as "split the title and take word one"',
+  );
+  assert.match(
+    code,
+    /return classifyBrand\(title, null\)\.value;/,
+    'and the worker must CALL that rule, not keep a second copy of it',
   );
 });
 
@@ -120,7 +137,7 @@ test('a brand name must END at a boundary — ankermade is not Anker', () => {
 });
 
 test('LONGEST FIRST — AnkerWork must be tested before Anker', () => {
-  const list = /const KNOWN_BRANDS: readonly string\[\] = \[([^\]]*)\]/.exec(code);
+  const list = /export const KNOWN_BRANDS: readonly string\[\] = \[([^\]]*)\]/.exec(rule);
   assert.notEqual(list, null, 'the allow-list must be readable from the source');
   const names = [...list[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
   for (const [i, name] of names.entries()) {
@@ -193,7 +210,19 @@ test('A RECORDED NULL IS NOT THE SAME AS NO RECORD', () => {
 });
 
 test('the rule carries a VERSION, and the version is served', () => {
-  assert.match(code, /const BRAND_RULES_VERSION = 'brand-v\d+'/);
+  /*
+   * The version is now the CLASSIFIER's version, because the classifier is
+   * now the rule. Before, the worker named its own copy 'brand-v1' while the
+   * stored decisions carried 'classify-v1' — two names for one rule, which
+   * is exactly the drift this consolidation removes. The served field keeps
+   * its name so nothing reading the API has to change.
+   */
+  assert.match(code, /const BRAND_RULES_VERSION = CLASSIFY_RULES_VERSION;/);
+  assert.match(
+    rule,
+    /export const CLASSIFY_RULES_VERSION = 'classify-v\d+'/,
+    'and that version must be a real, bumpable string at the rule itself',
+  );
   assert.match(
     code,
     /brandRulesVersion: BRAND_RULES_VERSION/,
