@@ -342,6 +342,61 @@ export class PublicCatalogue {
   }
 
   /**
+   * How many live products are in no category at all.
+   *
+   * `categories()` groups by `category_slug` and therefore cannot see the
+   * rows where it is NULL. On production that is 60 of 215 products — so a
+   * category hub adding up to 155 looked complete, and the 60 were reachable
+   * only by paging the full list. A number nobody can see is how a gap
+   * survives an audit, so the hub states it.
+   */
+  async uncategorised(): Promise<number> {
+    const live = await this.liveGeneration();
+    if (live === null) return 0;
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM catalog_published_product AS p
+          WHERE ${LIVE_WINDOW} AND (p.category_slug IS NULL OR p.category_slug = '')`,
+      )
+      .bind(live, live)
+      .first<Record<string, unknown>>();
+    return exactInteger(row?.n ?? 0, 'uncategorised');
+  }
+
+  /**
+   * How many live products could actually be ranked by delivered total.
+   *
+   * The condition is the one `deliveredTotal` uses in this file — shipping
+   * AND fees both verified — because a sort offered on a looser rule than
+   * the figure it sorts by would rank rows that show no total.
+   *
+   * On production this is 0: all 251 offers carry shipping_verified = 0. The
+   * listing offered "lowest verified delivered total" anyway, which could
+   * never reorder anything. The option is not removed from the system; it is
+   * not OFFERED while nothing can satisfy it, and it returns by itself when a
+   * merchant states shipping.
+   */
+  async deliveredTotals(): Promise<number> {
+    const live = await this.liveGeneration();
+    if (live === null) return 0;
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(DISTINCT p.product_id) AS n
+           FROM catalog_published_product AS p
+           JOIN catalog_product_offer AS po ON po.product_id = p.product_id
+           JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
+           JOIN catalog_merchant AS m ON m.id = o.merchant_id
+          WHERE ${LIVE_WINDOW}
+            AND o.state = 'active' AND m.relationship = 'approved'
+            AND o.shipping_verified = 1 AND o.fees_verified = 1
+            AND o.shipping_cost_minor IS NOT NULL AND o.fees_total_minor IS NOT NULL`,
+      )
+      .bind(live, live)
+      .first<Record<string, unknown>>();
+    return exactInteger(row?.n ?? 0, 'deliveredTotals');
+  }
+
+  /**
    * Products whose price WE WATCHED FALL.
    *
    * "Verified" here means one specific thing and nothing more: this pipeline

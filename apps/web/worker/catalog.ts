@@ -299,8 +299,11 @@ export async function handleCatalogPage(
     }
 
     if (isCategories) {
-      const categories = await catalogue.categories();
-      return page(renderCategories(categories), nonce, 200, CATEGORIES_META);
+      const [categories, uncategorised] = await Promise.all([
+        catalogue.categories(),
+        catalogue.uncategorised(),
+      ]);
+      return page(renderCategories(categories, uncategorised), nonce, 200, CATEGORIES_META);
     }
 
     if (isDrops) {
@@ -310,18 +313,19 @@ export async function handleCatalogPage(
 
     if (isList) {
       const query = queryFrom(url);
-      const [summary, listed, categories, brands] = await Promise.all([
+      const [summary, listed, categories, brands, deliveredTotals] = await Promise.all([
         // The rendered page shows counts, not the monitor's pulse.
         catalogue.summary({ withWatchdog: false }),
         catalogue.list({ ...query, limit: query.limit ?? 48 }),
         catalogue.categories(),
         catalogue.brands(),
+        catalogue.deliveredTotals(),
       ]);
       if (summary.products === 0 && (await exportedPageExists(request, env))) {
         return null;
       }
       return page(
-        renderList({ summary, listed, categories, brands, url }),
+        renderList({ summary, listed, categories, brands, deliveredTotals, url }),
         nonce,
         200,
         listMeta(summary, url),
@@ -419,7 +423,15 @@ export async function handleCatalogPage(
           : { basis: 'merchant', items: pool.slice(0, RELATED_PRODUCTS), brand: null };
     }
 
-    return page(renderDetail(detail, related), nonce, 200, detailMeta(detail));
+    /*
+     * The categories are read so the detail page can tell a category that
+     * HAS a page from one that does not. Two live categories hold a single
+     * product each — series-7 and smart-lighting — and the breadcrumb linked
+     * both to a 404, because the eligibility rule lived only on the pages
+     * that build hub links.
+     */
+    const detailCategories = detail.categorySlug === null ? [] : await catalogue.categories();
+    return page(renderDetail(detail, related, detailCategories), nonce, 200, detailMeta(detail));
   } catch (error) {
     /*
      * A DATABASE FAILURE MUST NOT TAKE DOWN A CATALOGUE THAT WORKS.
@@ -920,6 +932,7 @@ const DROPS_META: PageMeta = {
  */
 function renderCategories(
   categories: readonly { slug: string; name: string; count: number }[],
+  uncategorised = 0,
 ): string {
   if (categories.length === 0) {
     return `<h1>Product categories</h1><div class="ht-empty"><strong>No category has published products yet.</strong>This is the live catalogue's own answer, not a placeholder.</div>`;
@@ -936,11 +949,32 @@ function renderCategories(
       }</span></a></li>`;
     })
     .join('');
+  /*
+   * THE PRODUCTS THIS PAGE CANNOT SHOW ARE COUNTED ON IT.
+   *
+   * `categories()` groups by category_slug, so rows where it is NULL are
+   * invisible to it. This page therefore added up to 155 while the catalogue
+   * held 215, and nothing said so — an audit read the 155 as the whole shop,
+   * which is exactly the reading the page invited.
+   *
+   * The gap is now stated and linked. A hub that silently omits 28% of the
+   * catalogue is worse than one that admits it: the first looks complete.
+   */
+  const gap =
+    uncategorised === 0
+      ? ''
+      : `<p class="ht-meta"><a href="/products?sort=title">${uncategorised} more ${
+          uncategorised === 1 ? 'product is' : 'products are'
+        } published without a category</a> and so appear in no hub above. They are in the full catalogue.</p>`;
+
   return (
     `<h1>Product categories</h1>` +
     `<p class="ht-lede">Every category that has published products, with the number each holds. The counts are read from the live catalogue when this page is served.</p>` +
-    `<div class="ht-stats"><span>categories <b>${categories.length}</b></span><span>products <b>${total}</b></span></div>` +
-    `<ul class="ht-hub">${hubCards}</ul>`
+    `<div class="ht-stats"><span>categories <b>${categories.length}</b></span><span>in a category <b>${total}</b></span>${
+      uncategorised === 0 ? '' : `<span>no category <b>${uncategorised}</b></span>`
+    }<span>published <b>${total + uncategorised}</b></span></div>` +
+    `<ul class="ht-hub">${hubCards}</ul>` +
+    gap
   );
 }
 
@@ -1637,9 +1671,11 @@ function renderList(input: {
   };
   categories: readonly { slug: string; name: string; count: number }[];
   brands: readonly { brand: string; count: number }[];
+  /** How many live products could actually be ranked by a delivered total. */
+  deliveredTotals: number;
   url: URL;
 }): string {
-  const { summary, listed, categories, url } = input;
+  const { summary, listed, categories, deliveredTotals, url } = input;
   const q = url.searchParams.get('q') ?? '';
   const category = url.searchParams.get('category');
   // Resolved, not raw: the option shown as selected must be the one the rows
@@ -1733,6 +1769,21 @@ function renderList(input: {
         // offered until there is something to be relevant to.
         (option) => option.key !== 'relevance' || q !== '',
       )
+        /*
+         * AND NEITHER IS A SORT NOTHING CAN SATISFY.
+         *
+         * Every one of the 251 live offers has shipping_verified = 0, so no
+         * product has a verified delivered total, so "lowest verified
+         * delivered total" could not reorder a single row. It was a control
+         * that looked like it ranked by price and did nothing — the exact
+         * thing the comment at the top of sort.ts says this project refuses
+         * to ship, still being shipped.
+         *
+         * It is withheld, not deleted: the moment one merchant states
+         * shipping and fees, the count is non-zero and the option is back
+         * without a deploy.
+         */
+        .filter((option) => option.key !== 'delivered_total_asc' || deliveredTotals > 0)
         .map(
           (option) =>
             `<option value="${option.key}"${option.key === sort ? ' selected' : ''}>${escapeHtml(option.label)}</option>`,
@@ -1971,6 +2022,7 @@ function renderPriceHistory(
 function renderDetail(
   detail: ProductDetail,
   related: RelatedProducts = { basis: 'category', items: [], brand: null },
+  categories: readonly { slug: string; name: string; count: number }[] = [],
 ): string {
   const ledeBrand = brandFromTitle(detail.title);
   const offers =
@@ -1999,12 +2051,19 @@ function renderDetail(
    * not. A link to a 404 is worse than no link, and the same eligibility
    * rule decides both.
    */
+  const hasPage =
+    detail.categorySlug !== null &&
+    eligibleCategories(categories).some((entry) => entry.slug === detail.categorySlug);
   const categoryLabel =
     detail.categorySlug === null
       ? ''
-      : ` · <a href="${escapeHtml(
-          categoryUrl(detail.categorySlug).slice(ORIGIN.length),
-        )}">${escapeHtml(detail.categorySlug)}</a>`;
+      : hasPage
+        ? ` · <a href="${escapeHtml(
+            categoryUrl(detail.categorySlug).slice(ORIGIN.length),
+          )}">${escapeHtml(detail.categorySlug)}</a>`
+        : ` · <a href="/products?category=${encodeURIComponent(
+            detail.categorySlug,
+          )}">${escapeHtml(detail.categorySlug)}</a>`;
 
   const alsoHere =
     related.items.length === 0

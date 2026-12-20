@@ -9,6 +9,7 @@
  * no section.
  */
 import assert from 'node:assert/strict';
+import { between as sliceBetween } from './_slice.mjs';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -175,5 +176,102 @@ test('A PREFIX TEST ON AN ORIGIN IS NOT AN ORIGIN TEST', () => {
     'the prefix test must not come back — checked against the source with ' +
       'comments stripped, because the paragraph above explains the very ' +
       'pattern it forbids',
+  );
+});
+
+/*
+ * DEFECTS FOUND BY AN INDEPENDENT BROWSER AUDIT OF THE LIVE SITE,
+ * 20 December 2026. Each one was verified against production before it was
+ * fixed, and each assertion below names the measurement.
+ */
+
+test('THE CATALOGUE ITSELF IS IN THE SITEMAP', () => {
+  /*
+   * Measured: sitemap-products-1.xml carried all 215 product URLs and
+   * sitemap-static.xml carried 27 pages, and /products was in neither. The
+   * page every product hangs off, and the only one that changes with every
+   * import, was the one never submitted.
+   */
+  const sitemap = readFileSync(
+    fileURLToPath(new URL('../src/app/sitemap.ts', import.meta.url)),
+    'utf8',
+  );
+  assert.match(
+    sitemap,
+    /\{ url: `\$\{BASE\}\/products`,/,
+    '/products must be listed: it is Worker-rendered, so nothing discovers it',
+  );
+});
+
+test('A CATEGORY WITHOUT A PAGE IS NOT LINKED TO ONE', () => {
+  /*
+   * Measured: series-7 and smart-lighting hold one product each, below
+   * MIN_PRODUCTS_FOR_CATEGORY_PAGE, so their hub pages 404 — and the product
+   * detail page linked to them anyway. The comment above that code already
+   * claimed "the category is a LINK when it has a page, and plain text when
+   * it does not". The comment was right; the code never did it.
+   */
+  /*
+   * Anchored on the whole function, not on `const gap =`: the pager declares
+   * a `gap` of its own HUNDREDS OF LINES EARLIER, so the short anchor sliced
+   * the wrong block and the assertion ran against pagination code. Fifth
+   * anchor collision in this suite — prefer a declaration that can occur
+   * once.
+   */
+  const block = sliceBetween('const hasPage =', 'const alsoHere', source);
+  assert.match(
+    block,
+    /eligibleCategories\(categories\)\.some\(/,
+    'the detail page must decide with the SAME eligibility rule the hubs use',
+  );
+  assert.match(
+    block,
+    /\/products\?category=\$\{encodeURIComponent\(/,
+    'and must fall back to the filter, which always exists, not to a 404',
+  );
+  assert.ok(
+    !/hasPage[\s\S]{0,80}\?\s*''/.test(block),
+    'the category must still be REACHABLE when it has no hub — dropping the ' +
+      'link entirely would orphan the small categories instead of the hubs',
+  );
+});
+
+test('A SORT NOTHING CAN SATISFY IS NOT OFFERED', () => {
+  /*
+   * Measured: all 251 live offers have shipping_verified = 0, so no product
+   * has a verified delivered total, so "lowest verified delivered total"
+   * could not reorder one row. sort.ts already said a control that appears
+   * to rank and does not is one this project refuses to ship.
+   */
+  assert.match(
+    code,
+    /option\.key !== 'delivered_total_asc' \|\| deliveredTotals > 0/,
+    'the option must be gated on there being something it could order',
+  );
+  assert.match(
+    code,
+    /catalogue\.deliveredTotals\(\)/,
+    'and the gate must read the live count, not a constant — the option has ' +
+      'to come back by itself when a merchant states shipping',
+  );
+});
+
+test('THE CATEGORY HUB ADMITS WHAT IT CANNOT SHOW', () => {
+  /*
+   * Measured: the hub totalled 155 products while the catalogue held 215.
+   * 60 live products have no category, and categories() groups by
+   * category_slug so it cannot see them. The page looked complete.
+   */
+  const block = sliceBetween('function renderCategories(', 'Verified price drops', source);
+  assert.match(block, /uncategorised === 0\s*\?\s*''/, 'nothing is said when there is no gap');
+  assert.match(
+    block,
+    /published without a category/,
+    'and the gap is stated in words when there is one',
+  );
+  assert.ok(
+    !/products <b>\$\{total\}<\/b>/.test(code),
+    'the stat may no longer label the categorised subtotal "products", ' +
+      'which is how 155 read as the whole catalogue',
   );
 });

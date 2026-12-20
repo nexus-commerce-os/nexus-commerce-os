@@ -22,6 +22,19 @@ export default function sitemap(): MetadataRoute.Sitemap {
      * most — and /categories changes when a category gains or loses its last
      * product, which is rarer.
      */
+    /*
+     * /products — THE CATALOGUE ITSELF — was missing from every sitemap.
+     *
+     * All 215 product pages were listed, and the page they all hang from was
+     * not, because this file lists the statically exported routes and
+     * /products is rendered by the Worker. So the one URL that links to the
+     * most of the catalogue, and the only one whose content changes with
+     * every import, was the one URL never submitted.
+     *
+     * It is not a static export, and that is precisely why it has to be
+     * written down here by hand rather than discovered.
+     */
+    { url: `${BASE}/products`, changeFrequency: 'daily', priority: 1 },
     { url: `${BASE}/categories`, changeFrequency: 'weekly', priority: 0.9 },
     { url: `${BASE}/price-drops`, changeFrequency: 'daily', priority: 0.9 },
     { url: `${BASE}/verified-savings`, changeFrequency: 'monthly', priority: 0.9 },
