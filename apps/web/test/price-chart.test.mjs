@@ -48,6 +48,19 @@ const source = readFileSync(
  * anchors are asserted, so a renamed anchor fails by name instead of quietly
  * measuring an empty string.
  */
+/*
+ * THE SOURCE WITH ITS COMMENTS REMOVED.
+ *
+ * Any assertion that FORBIDS a pattern has to run against this, not against
+ * `source`. A forbidden pattern is exactly the thing a comment explaining the
+ * ban will quote, so scanning raw source makes the explanation fail the test
+ * — and the only ways out are to delete the explanation or weaken the rule.
+ * This has now happened four times in this directory: on "recommended
+ * retail", on `canonical.startsWith(ORIGIN)`, and on `escapeHtml(was)` in the
+ * paragraph directly above the line it describes.
+ */
+const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
 function between(startAnchor, endAnchor, haystack = source) {
   const start = haystack.indexOf(startAnchor);
   assert.notEqual(start, -1, `start anchor not found: ${startAnchor}`);
@@ -258,5 +271,39 @@ test('and money() keeps its markup, because the document still needs it', () => 
     'and a missing delivered total must still render as the styled "Shipping ' +
       'not stated" it has always been — this fix adds a formatter, it does ' +
       'not change the one the pages use',
+  );
+});
+
+/*
+ * THE SAME MISTAKE, TWICE, IN TWO DIRECTIONS.
+ *
+ * money() returns HTML: a &nbsp; entity so a price cannot wrap between its
+ * currency and its amount, and a styled <span> when the value is missing.
+ * That makes it wrong in two places, and both shipped:
+ *
+ *   - in an aria-label, where escapeHtml turned &nbsp; into &amp;nbsp; and a
+ *     screen reader read "ampersand n b s p" aloud;
+ *   - in the price-drops card, where escapeHtml(was) did the same thing on a
+ *     VISIBLE line, so the live page read "seen at USD&nbsp;489.99" under a
+ *     heading that says "Verified".
+ *
+ * One rule covers both: a value that is already HTML is never escaped again,
+ * and a value that must be plain text is never built from money(). This
+ * assertion is the durable form of that rule, because noticing it twice by
+ * eye is not a system.
+ */
+test('MONEY OUTPUT IS NEVER ESCAPED AGAIN — it is already HTML', () => {
+  const offenders = [
+    ...code.matchAll(/escapeHtml\(\s*(was|now|price|total|[a-zA-Z]*[Mm]oney[a-zA-Z]*)\s*\)/g),
+  ].map((m) => m[0]);
+  assert.deepEqual(
+    offenders,
+    [],
+    `these escape a value that money() already made safe, which turns its ` +
+      `&nbsp; into the literal text "&nbsp;" on the page: ${offenders.join(', ')}`,
+  );
+  assert.ok(
+    !/escapeHtml\(money\(/.test(code),
+    'and escapeHtml(money(...)) is the same bug written inline',
   );
 });

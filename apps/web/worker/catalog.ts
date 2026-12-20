@@ -882,7 +882,14 @@ function renderDrops(
         `<li class="ht-card">` +
         `<a href="/products/${encodeURIComponent(drop.slug)}">${escapeHtml(drop.title)}</a>` +
         `<div class="ht-meta">${drop.brand === null ? '' : `${escapeHtml(drop.brand)} · `}` +
-        `seen at ${escapeHtml(was)} on ${when(drop.peakObservedAt)}</div>` +
+        /*
+         * NOT escapeHtml(was). money() already returns HTML — it emits a
+         * &nbsp; so a price cannot wrap between its currency and its amount
+         * — and escaping it again turned that entity's ampersand into
+         * &amp;, so the LIVE PAGE READ "seen at USD&nbsp;489.99". Visible,
+         * in a card, under a heading that says "Verified".
+         */
+        `seen at ${was} on ${when(drop.peakObservedAt)}</div>` +
         `<div class="ht-price">${now}<span class="ht-was">${was}</span>` +
         `<span class="ht-pricenote">as of ${when(drop.lastObservedAt)}</span></div>` +
         `<div><span class="ht-drop">−${pct}% since we started watching</span></div>` +
