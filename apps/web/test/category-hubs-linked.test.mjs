@@ -1,0 +1,72 @@
+/*
+ * CAN A CRAWLER REACH A PRODUCT PAGE, AND BY WHICH ADDRESS?
+ *
+ * Measured in Search Console on 20 December 2026, four months after the
+ * sitemap was first read: 39 pages indexed, 224 not, and of those 224 the
+ * largest group by far was 210 product pages under "Discovered - currently
+ * not indexed" with `Last crawled: N/A`. Google had every address from the
+ * sitemap and had never fetched a single product page.
+ *
+ * What the site looked like from outside on that date:
+ *
+ *   /            → links to category pages:  0
+ *   /products    → links to category pages:  0
+ *   /guides/*    → links to category pages:  0
+ *   /products    → products listed: 48, then ONE link: ?offset=48
+ *
+ * The twelve category pages each list 24 products and 13 sibling
+ * categories. They were a working hub network with no door into it, and the
+ * only route to products 49 onward was a five-link chain of `?offset=`
+ * URLs — putting the last products six hops from the home page, through
+ * addresses a crawler is entitled to treat as filter parameters.
+ *
+ * The chips on /products did exist. They pointed at
+ * `/products?category=<slug>`, which filters correctly and, as an internal
+ * link, is close to worthless: the canonical address is
+ * `/products/category/<slug>`, and that is what the sitemap submits.
+ *
+ * These assertions are about the door, not the rooms.
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const source = readFileSync(
+  fileURLToPath(new URL('../worker/catalog.ts', import.meta.url)),
+  'utf8',
+);
+
+test('a category with a page is linked to that page, not to a filter query', () => {
+  assert.match(
+    source,
+    /withPages\.has\(entry\.slug\)\s*\?\s*`\$\{CATEGORY_PREFIX\}/,
+    'the chip href must be the canonical /products/category/<slug> when the ' +
+      'category has a landing page — a query-parameter twin of an indexable ' +
+      'page is a link a crawler may ignore',
+  );
+});
+
+test('the set of linkable categories is the set that HAS pages', () => {
+  assert.match(
+    source,
+    /const withPages = new Set\(eligibleCategories\(categories\)\.map/,
+    'eligibleCategories is the single definition of which categories have a ' +
+      'page; the chips must not keep a second, drifting copy of that rule',
+  );
+});
+
+test('a category below the threshold keeps the filter URL rather than a link to a 404', () => {
+  const chips = source.slice(source.indexOf('const withPages'), source.indexOf('const cards'));
+  assert.match(
+    chips,
+    /:\s*`\/products\?category=\$\{encodeURIComponent\(entry\.slug\)\}`/,
+    'a category too small for a landing page still has a working filter, and ' +
+      'inventing a link to a page that 404s would be worse than a weak link',
+  );
+});
+
+test('the chip href is escaped — a slug is merchant data, not ours', () => {
+  const chips = source.slice(source.indexOf('const withPages'), source.indexOf('const cards'));
+  assert.match(chips, /href="\$\{escapeHtml\(href\)\}"/);
+});

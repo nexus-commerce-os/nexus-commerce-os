@@ -1154,17 +1154,45 @@ function renderList(input: {
     ${summary.newestVerifiedAt === null ? '' : `<span>data verified <b>${when(summary.newestVerifiedAt)}</b></span>`}
   </div>`;
 
+  /*
+   * A CATEGORY THAT HAS A PAGE IS LINKED TO ITS PAGE, NOT TO A FILTER.
+   *
+   * These chips used to point at `/products?category=<slug>` without
+   * exception. That URL filters correctly, and as an internal link it was
+   * close to worthless: the canonical address of a category is
+   * `/products/category/<slug>`, that is what the sitemap submits, and a
+   * query-parameter twin of an indexable page is the kind of URL a crawler
+   * is entitled to ignore.
+   *
+   * Measured on 20 December 2026, four months after the sitemap was first
+   * read: 210 product pages sat in Search Console as "Discovered - currently
+   * not indexed" with `Last crawled: N/A` — Google had the addresses and had
+   * never fetched one. Nothing on the site linked to a category page, and
+   * the only route to products 49 onward was a five-link chain of
+   * `?offset=` URLs. The category pages each list 24 products and 13
+   * siblings; they were a working hub network with no door into it.
+   *
+   * Linking the eligible ones here puts every product three hops from the
+   * home page instead of six, through addresses that are canonical.
+   *
+   * A category BELOW the threshold has no page to link to, so it keeps the
+   * filter URL — the filter is what it has, and inventing a link to a 404
+   * would be worse than a weak link.
+   */
+  const withPages = new Set(eligibleCategories(categories).map((entry) => entry.slug));
   const chips =
     categories.length === 0
       ? ''
       : `<ul class="ht-chips"><li><a href="/products"${category ? '' : ' aria-current="true"'}>All</a></li>` +
         categories
-          .map(
-            (entry) =>
-              `<li><a href="/products?category=${encodeURIComponent(entry.slug)}"${
-                category === entry.slug ? ' aria-current="true"' : ''
-              }>${escapeHtml(entry.name)} (${entry.count})</a></li>`,
-          )
+          .map((entry) => {
+            const href = withPages.has(entry.slug)
+              ? `${CATEGORY_PREFIX}${entry.slug.split('/').map(encodeURIComponent).join('/')}`
+              : `/products?category=${encodeURIComponent(entry.slug)}`;
+            return `<li><a href="${escapeHtml(href)}"${
+              category === entry.slug ? ' aria-current="true"' : ''
+            }>${escapeHtml(entry.name)} (${entry.count})</a></li>`;
+          })
           .join('') +
         '</ul>';
 
