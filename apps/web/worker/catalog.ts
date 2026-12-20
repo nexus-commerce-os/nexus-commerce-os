@@ -780,6 +780,26 @@ function publishedCategory(
   return classifyCategory(item.title, item.categorySlug, known).value;
 }
 
+/*
+ * AN ABSENT BRAND IS ABSENT, NOT A DASH.
+ *
+ * The card printed "—" where no brand could be established, which was
+ * about one card in five: 21 of a 100-product sample state no brand their
+ * title can be trusted for. A row of em-dashes reads as broken data, and
+ * it is not broken data — it is the absence of a claim we are not entitled
+ * to make, which is a different thing and should not look like a fault.
+ *
+ * Same lesson the lede learned: build the parts, join once, and a missing
+ * part disappears instead of leaving its punctuation behind.
+ */
+function cardMeta(item: PublishedProduct, brands: ReadonlyMap<string, string | null>): string {
+  const brand = publishedBrand(item, brands);
+  const offers = `${item.offerCount} offer${item.offerCount === 1 ? '' : 's'}`;
+  return [brand === null ? '' : escapeHtml(brand), offers]
+    .filter((part) => part !== '')
+    .join(' · ');
+}
+
 /** No decisions loaded. Every caller then falls back to the live rule. */
 const NO_OVERRIDES: ReadonlyMap<string, string | null> = new Map();
 
@@ -1832,7 +1852,7 @@ function renderCards(
     .map(
       (item) => `<li class="ht-card">
           <a href="/products/${encodeURIComponent(item.slug)}">${escapeHtml(item.title)}</a>
-          <div class="ht-meta">${((b) => (b === null ? '—' : escapeHtml(b)))(publishedBrand(item, brands))} · ${item.offerCount} offer${item.offerCount === 1 ? '' : 's'}</div>
+          <div class="ht-meta">${cardMeta(item, brands)}</div>
           <div class="ht-price">${cardPrice(item)}</div>
           <div class="ht-meta">Verified ${when(item.dataVerifiedAt)}</div>
         </li>`,
@@ -2270,16 +2290,34 @@ function renderDetail(
   const hasPage =
     shownCategory !== null &&
     eligibleCategories(categories).some((entry) => entry.slug === shownCategory);
-  const categoryLabel =
+
+  /*
+   * THE NAME, NOT THE SLUG.
+   *
+   * This printed `shownCategory` directly, so a visitor read "series-7"
+   * and "ttshop-headphone" where the category hub three clicks away said
+   * "Series 7" and "TTshop headphone". The slug is a URL component; it
+   * was never meant to be shown to anybody, and showing it is the detail
+   * page quietly looking less finished than the hub.
+   *
+   * It falls back to the slug when the catalogue has no name for it,
+   * which is better than printing nothing — but the fallback is the
+   * unusual case now, not the only case.
+   */
+  const categoryName =
     shownCategory === null
+      ? null
+      : (categories.find((entry) => entry.slug === shownCategory)?.name ?? shownCategory);
+  const categoryLabel =
+    shownCategory === null || categoryName === null
       ? ''
       : hasPage
         ? `<a href="${escapeHtml(
             categoryUrl(shownCategory).slice(ORIGIN.length),
-          )}">${escapeHtml(shownCategory)}</a>`
+          )}">${escapeHtml(categoryName)}</a>`
         : `<a href="/products?category=${encodeURIComponent(
             shownCategory,
-          )}">${escapeHtml(shownCategory)}</a>`;
+          )}">${escapeHtml(categoryName)}</a>`;
 
   /*
    * THE SEPARATOR BELONGS TO THE JOIN, NOT TO THE PART.
@@ -2311,7 +2349,7 @@ function renderDetail(
         }</h2>${renderCards(related.items, relatedBrands)}`;
 
   return `<nav class="ht-meta" aria-label="Breadcrumb"><a href="/products">Products</a>${
-    shownCategory === null ? '' : ` › ${escapeHtml(shownCategory)}`
+    categoryName === null ? '' : ` › ${escapeHtml(categoryName)}`
   } › ${escapeHtml(detail.title)}</nav>
     <h1>${escapeHtml(detail.title)}</h1>
     <p class="ht-lede">${lede}</p>

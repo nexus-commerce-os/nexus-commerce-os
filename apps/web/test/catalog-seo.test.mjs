@@ -90,3 +90,47 @@ test('A FILTERED VIEW PUBLISHES NO ITEMLIST', () => {
     'a filtered or searched view must emit no structured data',
   );
 });
+
+test('A CATEGORY IS SHOWN BY ITS NAME, NOT ITS URL SLUG', () => {
+  /*
+   * The detail page printed the slug: a visitor read "series-7" and
+   * "ttshop-headphone" where the category hub, one click away, said
+   * "Series 7" and "TTshop headphone". A slug is a URL component. It was
+   * never meant to be read, and showing it is the detail page quietly
+   * looking less finished than the hub it links to.
+   */
+  assert.match(
+    source,
+    /categories\.find\(\(entry\) => entry\.slug === shownCategory\)\?\.name \?\? shownCategory/,
+    'the label must resolve the slug to the catalogue name, falling back only ' +
+      'when the catalogue has no name for it',
+  );
+  const detail = between('const categoryLabel =', 'THE SEPARATOR BELONGS TO THE JOIN', source);
+  assert.ok(
+    !/escapeHtml\(shownCategory\)/.test(detail),
+    'the slug must not be printed as the label text',
+  );
+});
+
+test('AN ABSENT BRAND IS ABSENT, NOT A DASH', () => {
+  /*
+   * One card in five: 21 of a 100-product sample state no brand their own
+   * title can be trusted for, and each printed "—". A column of em-dashes
+   * reads as broken data. It is not broken data — it is the absence of a
+   * claim we are not entitled to make, and that should not look like a
+   * fault.
+   */
+  const meta = between('function cardMeta(', 'No decisions loaded', source);
+  /* Prettier may break the chain across lines; the shape is what matters. */
+  assert.match(
+    meta,
+    /\.filter\(\(part\) => part !== ''\)\s*\.join\(' · '\)/,
+    'the parts must be filtered and joined once, not concatenated with a separator',
+  );
+  assert.ok(!/'—'/.test(meta), 'no dash placeholder may be reintroduced');
+  assert.match(
+    meta,
+    /brand === null \? '' :/,
+    'an unknown brand contributes nothing, not a glyph standing in for it',
+  );
+});
