@@ -23,6 +23,8 @@ import {
   describeCommissionReport,
   fetchCommissionReport,
   recordCommissionReportSql,
+  redactSecrets,
+  refusalDetail,
 } from '../dist/index.js';
 import { createSqliteD1, d1Schema } from './helpers/sqlite-d1.mjs';
 
@@ -419,4 +421,126 @@ test('the stored amount is CJ figure as stated, never converted to minor units',
   assert.equal(rows.results[0].sale_amount, '149.98');
   assert.equal(rows.results[0].commission_amount, '7.49');
   assert.equal(rows.results[0].currency, 'USD');
+});
+
+/*
+ * The first persisted commission answer, 20 December 2026, read in full:
+ *
+ *   state=unknown  reason="CJ answered HTTP 400"
+ *
+ * A 400 is not a permission problem — 401 and 403 are — so that row was
+ * reporting OUR malformed request, which had been failing on every cycle
+ * since the call was added and had never been readable. The row knew that
+ * something was wrong and could not say what.
+ *
+ * These assertions are about the second half: a refusal has to carry the
+ * provider's own words, minus the one identifier the query contains.
+ */
+test("a refusal carries CJ's own message, so the next operator knows which field", async () => {
+  const body = JSON.stringify({
+    errors: [
+      { message: "Validation error of type FieldUndefined: Field 'sincePostingDate' is undefined" },
+    ],
+  });
+  const detail = await refusalDetail(new Response(body, { status: 400 }), {
+    publisherCid: '7654321',
+    token: 't',
+  });
+  assert.match(detail, /FieldUndefined/);
+  assert.match(detail, /sincePostingDate/);
+});
+
+test('THE PUBLISHER ID IS REMOVED even when CJ echoes the whole query back', async () => {
+  const cid = '7654321';
+  const body = JSON.stringify({
+    errors: [{ message: `Invalid argument in publisherCommissions(forPublishers: ["${cid}"])` }],
+  });
+  const detail = await refusalDetail(new Response(body, { status: 400 }), {
+    publisherCid: cid,
+    token: 't',
+  });
+  assert.ok(!detail.includes(cid), 'the publisher id survived into a stored reason');
+  assert.match(detail, /<publisher-cid>/, 'and it should be visible that something was removed');
+});
+
+test('several GraphQL errors are all kept — the first is not always the useful one', async () => {
+  const body = JSON.stringify({
+    errors: [{ message: 'first complaint' }, { message: 'second complaint' }],
+  });
+  const detail = await refusalDetail(new Response(body, { status: 400 }), {
+    publisherCid: 'x',
+    token: 't',
+  });
+  assert.match(detail, /first complaint/);
+  assert.match(detail, /second complaint/);
+});
+
+test('a body that is not GraphQL is kept as a bounded prefix, not discarded', async () => {
+  const detail = await refusalDetail(
+    new Response('<html>Gateway blocked the request</html>', { status: 403 }),
+    { publisherCid: 'publisher-x', token: 'pat-fixture-token-value' },
+  );
+  assert.match(detail, /no GraphQL errors array/);
+  assert.match(detail, /bytes/, 'the shape and size are reported');
+  assert.ok(
+    !detail.includes('Gateway blocked'),
+    'AN ARBITRARY BODY IS NEVER QUOTED. A provider that echoes the request ' +
+      'echoes the Authorization header with it — which is what the fixture ' +
+      'in this file has always done, and what caught the second version of ' +
+      'this helper.',
+  );
+});
+
+test('a long refusal is truncated rather than stored whole', async () => {
+  const body = JSON.stringify({ errors: [{ message: 'x'.repeat(5000) }] });
+  const detail = await refusalDetail(new Response(body, { status: 400 }), {
+    publisherCid: 'x',
+    token: 't',
+  });
+  assert.equal(detail.length, 300);
+});
+
+test('an empty body says so instead of storing nothing', async () => {
+  assert.equal(
+    await refusalDetail(new Response('', { status: 502 }), {
+      publisherCid: 'publisher-x',
+      token: 'pat-fixture-token-value',
+    }),
+    'no body',
+  );
+});
+
+test('DESCRIBING A FAILURE NEVER THROWS A SECOND ONE', async () => {
+  const broken = {
+    text: () => Promise.reject(new Error('stream already consumed')),
+  };
+  const detail = await refusalDetail(broken, {
+    publisherCid: 'publisher-x',
+    token: 'pat-fixture-token-value',
+  });
+  assert.match(detail, /could not be read/);
+  assert.match(detail, /stream already consumed/);
+});
+
+test('THE TOKEN IS REMOVED even when the provider echoes the header back', () => {
+  const echoed = 'bad request: {"authorization":"Bearer pat-secret-value"} for publisher 7654321';
+  const safe = redactSecrets(echoed, {
+    publisherCid: '7654321',
+    token: 'pat-secret-value',
+  });
+  assert.ok(!safe.includes('pat-secret-value'), 'the bearer value survived redaction');
+  assert.ok(!safe.includes('7654321'), 'the publisher id survived redaction');
+  assert.match(safe, /<token>/);
+  assert.match(safe, /<publisher-cid>/);
+});
+
+test('a secret too short to be distinctive is left alone rather than mangling the message', () => {
+  const message = "Validation error of type FieldUndefined: Field 'x' is undefined";
+  assert.equal(
+    redactSecrets(message, { publisherCid: '1', token: 't' }),
+    message,
+    'a one-character token matches everywhere and protects nothing; redacting ' +
+      "it turns the provider's explanation into mush, which is how this " +
+      'guard was found',
+  );
 });
