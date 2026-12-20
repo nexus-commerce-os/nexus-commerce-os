@@ -329,22 +329,47 @@ export async function handleCatalogPage(
      *
      * The same category the merchant stated, nothing cleverer. No "customers
      * also viewed" — there are no customers to have viewed anything — and no
-     * similarity score invented from a title. A product with no category, or
-     * the only one in its category, simply gets none: an empty block is
-     * better than a dishonest one.
+     * similarity score invented from a title.
+     *
+     * THE SECOND BASIS IS THE BRAND, AND IT IS THE SAME KIND OF FACT.
+     *
+     * Measured on the live catalogue, 20 December 2026: of 215 published
+     * products, 147 have peers in their category and 68 do not — 60 carry no
+     * category at all and 8 are the only product in theirs. Those 68 pages
+     * offered no way onward, and in Search Console every product page sat at
+     * "Discovered - currently not indexed, Last crawled: N/A".
+     *
+     * A brand is not a guess. It is a field the merchant stated, exactly as
+     * the category is, so "more from Anker" is as true a sentence as "more
+     * open-ear earbuds" — and all 68 of those products have a brand that
+     * other published products share. The two bases are kept VISIBLY
+     * DIFFERENT in the rendering: a reader is told which one they are looking
+     * at, because a brand sibling and a category sibling are not the same
+     * claim.
+     *
+     * A product with neither — no category peers and no brand peers — still
+     * gets nothing. An empty block is better than a dishonest one, and that
+     * was the original rule, not a limitation of it.
      */
+    const siblings = async (by: 'category' | 'brand'): Promise<readonly PublishedProduct[]> => {
+      const key = by === 'category' ? detail.categorySlug : detail.brand;
+      if (key === null || key === '') return [];
+      return (
+        await catalogue.list({
+          ...(by === 'category' ? { category: key } : { brand: key }),
+          limit: RELATED_PRODUCTS + 1,
+          sort: 'title',
+        })
+      ).items
+        .filter((item) => item.slug !== detail.slug)
+        .slice(0, RELATED_PRODUCTS);
+    };
+
+    const byCategory = await siblings('category');
     const related =
-      detail.categorySlug === null
-        ? []
-        : (
-            await catalogue.list({
-              category: detail.categorySlug,
-              limit: RELATED_PRODUCTS + 1,
-              sort: 'title',
-            })
-          ).items
-            .filter((item) => item.slug !== detail.slug)
-            .slice(0, RELATED_PRODUCTS);
+      byCategory.length > 0
+        ? { basis: 'category' as const, items: byCategory }
+        : { basis: 'brand' as const, items: await siblings('brand') };
 
     return page(renderDetail(detail, related), nonce, 200, detailMeta(detail));
   } catch (error) {
@@ -1276,7 +1301,24 @@ function merchantLink(offer: {
 /** How many related products a page shows. One row, never a wall. */
 const RELATED_PRODUCTS = 6;
 
-function renderDetail(detail: ProductDetail, related: readonly PublishedProduct[] = []): string {
+/**
+ * What a related-products block is based on.
+ *
+ * The basis travels WITH the items rather than being guessed from them,
+ * because the heading is a claim: "More in this category" and "More from
+ * <brand>" are different statements, and a reader is entitled to know which
+ * one they are reading. A caller that passes brand siblings under a category
+ * heading would be stating something the data does not support.
+ */
+interface RelatedProducts {
+  readonly basis: 'category' | 'brand';
+  readonly items: readonly PublishedProduct[];
+}
+
+function renderDetail(
+  detail: ProductDetail,
+  related: RelatedProducts = { basis: 'category', items: [] },
+): string {
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
@@ -1332,7 +1374,13 @@ function renderDetail(detail: ProductDetail, related: readonly PublishedProduct[
         )}">${escapeHtml(detail.categorySlug)}</a>`;
 
   const alsoHere =
-    related.length === 0 ? '' : `<h2>More in this category</h2>${renderCards(related)}`;
+    related.items.length === 0
+      ? ''
+      : `<h2>${
+          related.basis === 'category'
+            ? 'More in this category'
+            : `More from ${escapeHtml(detail.brand ?? '')}`
+        }</h2>${renderCards(related.items)}`;
 
   return `<nav class="ht-meta" aria-label="Breadcrumb"><a href="/products">Products</a>${
     detail.categorySlug === null ? '' : ` › ${escapeHtml(detail.categorySlug)}`
