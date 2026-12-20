@@ -28,6 +28,7 @@ import {
   type ValidationLimits,
 } from '../publication/generation';
 import { catalogueFingerprint } from '../publication/fingerprint';
+import { applyClassifications, type ApplyReport } from '../classification/apply';
 import { GenerationPublisher } from '../publication/publisher';
 import type { D1Like } from '../store/d1/d1-client';
 import { CatalogD1, productIdOf } from './catalog-store';
@@ -80,6 +81,15 @@ export interface PublishCatalogueResult {
   readonly products: readonly ProductDraft[];
   /** The digest of the eligible catalogue this run computed. */
   readonly fingerprint: string | null;
+  /*
+   * What the classifier did this cycle, or why it did not run.
+   *
+   * Reported rather than swallowed: a correction layer whose runs leave no
+   * trace is indistinguishable from one that never ran, and "it is probably
+   * fine" is the state this whole layer exists to replace.
+   */
+  readonly classification: readonly ApplyReport[] | null;
+  readonly classificationError: string | null;
 }
 
 export async function publishCatalogue(
@@ -113,6 +123,8 @@ export async function publishCatalogue(
       rejected: null,
       products: [],
       fingerprint: null,
+      classification: null,
+      classificationError: null,
     };
   }
 
@@ -137,6 +149,8 @@ export async function publishCatalogue(
       rejected: null,
       products: [],
       fingerprint: null,
+      classification: null,
+      classificationError: null,
     };
   }
 
@@ -160,6 +174,39 @@ export async function publishCatalogue(
     at,
     PUBLICATION_RULES_VERSION,
   );
+
+  /*
+   * CLASSIFICATION, RIGHT AFTER THE PRODUCTS AND BEFORE ANYTHING IS PUBLISHED.
+   *
+   * The feed's `brand` column holds the AFFILIATE ADVERTISER, not the
+   * manufacturer, and the pipeline copied it faithfully into a field the
+   * public site published as schema.org/Product.brand — a manufacturer
+   * claim. Faithful copying was never the bug; treating a sourced value as
+   * a true one was.
+   *
+   * This runs here rather than in a repair script because the founder's
+   * standing rule is that there are no routine manual SQL operations: a
+   * correction that only exists when somebody remembers to run it is not a
+   * correction, it is a chore. New products arriving in tomorrow's cycle are
+   * classified by tomorrow's cycle.
+   *
+   * It writes ONLY to catalog_classification_override. catalog_product and
+   * catalog_merchant_offer keep saying exactly what arrived, which is what
+   * makes any of this reviewable or reversible.
+   *
+   * A FAILURE HERE MUST NOT STOP PUBLICATION. The public reader falls back
+   * to applying the same rule live wherever no decision is recorded, so a
+   * classification that did not run costs auditability for the new rows, not
+   * correctness for the visitor. Blocking a catalogue on it would trade a
+   * working shop for a tidier table.
+   */
+  let classification: ApplyReport[] | null = null;
+  let classificationError: string | null = null;
+  try {
+    classification = [...(await applyClassifications(db, { now: options.now }))];
+  } catch (error) {
+    classificationError = error instanceof Error ? error.message : String(error);
+  }
 
   const counts = { ...built.counts, decisionsRecorded };
 
@@ -198,6 +245,8 @@ export async function publishCatalogue(
       rejected: null,
       products: built.products,
       fingerprint,
+      classification,
+      classificationError,
     };
   }
 
@@ -226,6 +275,8 @@ export async function publishCatalogue(
       rejected: null,
       products: built.products,
       fingerprint,
+      classification,
+      classificationError,
     };
   }
 
@@ -244,6 +295,8 @@ export async function publishCatalogue(
         rejected: null,
         products: built.products,
         fingerprint,
+        classification,
+        classificationError,
       };
     }
     throw error;
@@ -271,6 +324,8 @@ export async function publishCatalogue(
       rejected: null,
       products: built.products,
       fingerprint,
+      classification,
+      classificationError,
     };
   } catch (error) {
     if (error instanceof GenerationRejectedError) {
@@ -293,6 +348,8 @@ export async function publishCatalogue(
         rejected: { code: error.code, detail: error.message },
         products: built.products,
         fingerprint,
+        classification,
+        classificationError,
       };
     }
     throw error;
