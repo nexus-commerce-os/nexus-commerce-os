@@ -25,6 +25,8 @@ const source = readFileSync(
 /* Bans must never run against the prose explaining them. */
 const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
+import { between } from './_slice.mjs';
+
 /*
  * The rule, re-implemented from the source so the test fails when the
  * SOURCE changes shape, not merely when behaviour changes. Kept in step by
@@ -141,14 +143,52 @@ test('THE ADVERTISER FIELD IS NEVER PUBLISHED AS A BRAND', () => {
   );
   assert.match(
     jsonLd,
-    /brandFromTitle\(detail\.title\)/,
-    'it must carry the brand derived from the product name',
+    /publishedBrand\(detail, brandDecisions\)/,
+    'it must carry the resolved brand — a recorded decision, else the rule',
   );
   assert.match(
     jsonLd,
     /statedBrand !== null\) product\.brand/,
     'and must omit brand entirely when none was derived, rather than ' +
       'falling back to the stored value',
+  );
+});
+
+test('THE RESOLVER NEVER FALLS BACK TO THE STORED ADVERTISER', () => {
+  /*
+   * The resolver is now the only road from a product to a published brand,
+   * so it is the only place the old bug could return. There are exactly two
+   * answers it may give: the recorded decision (including a recorded null,
+   * which is how a eufy doorbell avoids being republished as a Soundcore
+   * one), or the title rule. `item.brand` is not an input.
+   */
+  const resolver = between('function publishedBrand(', 'function publishedCategory(', code);
+  assert.match(resolver, /overrides\.has\(item\.productId\)/, 'a recorded decision wins');
+  assert.match(
+    resolver,
+    /return brandFromTitle\(item\.title\)/,
+    'and an undecided product falls back to the rule, not to the feed',
+  );
+  assert.ok(
+    !/\.brand\b/.test(resolver),
+    'the stored advertiser field must not appear in the resolver at all',
+  );
+});
+
+test('A RECORDED NULL IS NOT THE SAME AS NO RECORD', () => {
+  /*
+   * Collapsing these is the whole defect returning by the back door: a
+   * decision to publish nothing would silently become "ask the rule again".
+   */
+  const resolver = between('function publishedBrand(', 'function publishedCategory(', code);
+  assert.match(
+    resolver,
+    /overrides\.has\([^)]*\)\) return overrides\.get\([^)]*\) \?\? null/,
+    'presence is tested with has(), never by truthiness of the value',
+  );
+  assert.ok(
+    !/overrides\.get\([^)]*\)\s*\|\|/.test(resolver),
+    '`get(...) || fallback` would turn a deliberate null back into a guess',
   );
 });
 
