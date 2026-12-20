@@ -22,6 +22,19 @@ const sitemap = readFileSync(
   'utf8',
 );
 
+/*
+ * THE SOURCE WITH ITS COMMENTS REMOVED.
+ *
+ * A test that bans a pattern over raw source will match THE COMMENT THAT
+ * EXPLAINS WHY THE PATTERN IS BANNED. This has now happened twice in this
+ * directory: once on "recommended retail", which matched the page's own
+ * disclaimer, and once here on `canonical.startsWith(ORIGIN)`, which matched
+ * the paragraph documenting why it was replaced. Both times the honest fix is
+ * scoping, not deleting the explanation — a codebase that cannot describe its
+ * own history to pass its own tests is worse off than one with a looser test.
+ */
+const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
 /** Every href the two navigation functions name. */
 function navHrefs(fn) {
   const start = source.indexOf(`function ${fn}(`);
@@ -74,7 +87,7 @@ test('the current section is derived from the canonical URL, not re-parsed', () 
     const block = source.slice(start, source.indexOf('\n}', start));
     assert.match(
       block,
-      /canonical\.startsWith\(ORIGIN\)/,
+      /pathOfCanonical\(canonical\)/,
       `${fn} must mark the current page from the canonical the page already ` +
         `carries — deriving it from anything else is how a nav ends up ` +
         `disagreeing with the page it sits on`,
@@ -140,5 +153,27 @@ test('price drops are priced ONLY from what this pipeline recorded', () => {
     'and must deny the comparison a reader would otherwise assume — a "−59%" ' +
       'next to a price looks like a discount unless the page says what the ' +
       'percentage is actually measured against',
+  );
+});
+
+test('A PREFIX TEST ON AN ORIGIN IS NOT AN ORIGIN TEST', () => {
+  const fn = source.slice(
+    source.indexOf('function pathOfCanonical('),
+    source.indexOf('\n}', source.indexOf('function pathOfCanonical(')),
+  );
+  assert.match(
+    fn,
+    /url\.origin === ORIGIN/,
+    'origins are compared whole. `canonical.startsWith(ORIGIN)` matches any ' +
+      'host that merely BEGINS with ours — https://honesttotal.com.example.net ' +
+      'passes, and so does the real domain honesttotal.community, whose path ' +
+      'the navigation would then have highlighted as if it were ours.',
+  );
+  assert.match(fn, /catch \{/, 'and the parse is wrapped: a nav highlight is never worth a throw');
+  assert.ok(
+    !code.includes('canonical.startsWith(ORIGIN)'),
+    'the prefix test must not come back — checked against the source with ' +
+      'comments stripped, because the paragraph above explains the very ' +
+      'pattern it forbids',
   );
 });

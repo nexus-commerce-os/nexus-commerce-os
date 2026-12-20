@@ -1187,8 +1187,31 @@ const THEME_TOGGLE =
  * address this page agrees it has, and deriving the highlight from anything
  * else is how a nav ends up disagreeing with the page it sits on.
  */
+/**
+ * The path of a canonical URL of OURS, or '/' for anything else.
+ *
+ * This was `canonical.startsWith(ORIGIN)` with a slice, and CodeQL was right
+ * to refuse it: a prefix test on an origin matches any host that merely
+ * BEGINS with it. `https://honesttotal.com.example.net/anything` passes, and
+ * so does `https://honesttotal.community/x` — the second is not an attack,
+ * just a real domain that a prefix test would have claimed as ours and whose
+ * path the navigation would then have highlighted.
+ *
+ * Comparing parsed origins has no such ambiguity: an origin either is this
+ * site's or it is not. The parse is wrapped because this runs while rendering
+ * a page, and a navigation highlight is never worth throwing a request away.
+ */
+function pathOfCanonical(canonical: string): string {
+  try {
+    const url = new URL(canonical);
+    return url.origin === ORIGIN ? url.pathname : '/';
+  } catch {
+    return '/';
+  }
+}
+
 function navLinks(canonical: string): string {
-  const path = canonical.startsWith(ORIGIN) ? canonical.slice(ORIGIN.length) || '/' : '/';
+  const path = pathOfCanonical(canonical);
   const items: readonly { href: string; label: string }[] = [
     { href: '/', label: 'Home' },
     { href: '/products', label: 'Products' },
@@ -1211,7 +1234,7 @@ function navLinks(canonical: string): string {
  * disagree about where the visitor is.
  */
 function bottomNav(canonical: string): string {
-  const path = canonical.startsWith(ORIGIN) ? canonical.slice(ORIGIN.length) || '/' : '/';
+  const path = pathOfCanonical(canonical);
   const items: readonly { href: string; label: string; mark: string }[] = [
     { href: '/', label: 'Home', mark: '⌂' },
     { href: '/products', label: 'Browse', mark: '▦' },
