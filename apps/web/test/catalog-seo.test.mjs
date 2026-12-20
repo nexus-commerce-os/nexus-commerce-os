@@ -134,3 +134,32 @@ test('AN ABSENT BRAND IS ABSENT, NOT A DASH', () => {
     'an unknown brand contributes nothing, not a glyph standing in for it',
   );
 });
+
+test('NO SURFACE LABELS THE MERCHANT COUNT "BRANDS"', () => {
+  /*
+   * summary.brands is COUNT(DISTINCT brand) over
+   * catalog_published_product, and that column carries the SOURCE feed's
+   * brand — which holds the affiliate ADVERTISER, "Soundcore" on all 251
+   * offers. So the figure is the merchant count wearing the wrong name.
+   *
+   * The hero panel was corrected when it was built. The catalogue's own
+   * stats strip was not, and printed "brands 1" directly above a grid of
+   * Anker, soundcore, eufy and Nebula cards: a contradiction a visitor
+   * can see without scrolling, on the one page whose argument is that we
+   * do not state what we cannot defend.
+   *
+   * The field keeps its column's name. Every surface that shows it to a
+   * person must not.
+   */
+  /* The label sits outside the <b>, so the span is not tag-free. */
+  const shown =
+    source.match(/<span>(?:(?!<\/span>).)*\$\{summary\.brands\}(?:(?!<\/span>).)*<\/span>/g) ?? [];
+  assert.notEqual(shown.length, 0, 'the stats strip must still show the figure');
+  for (const span of shown) {
+    assert.ok(
+      !/brands?\s*</i.test(span.replace('${summary.brands}', '')),
+      `a surface labelled the merchant count as brands: ${span}`,
+    );
+    assert.match(span, /merchants?/, 'it must be labelled as merchants');
+  }
+});

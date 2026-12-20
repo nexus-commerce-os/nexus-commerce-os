@@ -1900,7 +1900,7 @@ function renderList(input: {
   const stats = `<div class="ht-stats">
     <span>products <b>${summary.products}</b></span>
     <span>categories <b>${summary.categories}</b></span>
-    <span>brands <b>${summary.brands}</b></span>
+    <span>${summary.brands === 1 ? 'merchant' : 'merchants'} <b>${summary.brands}</b></span>
     ${summary.newestVerifiedAt === null ? '' : `<span>data verified <b>${when(summary.newestVerifiedAt)}</b></span>`}
   </div>`;
 
