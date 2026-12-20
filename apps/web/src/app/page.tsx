@@ -265,6 +265,13 @@ export default function NexusLanding() {
         <div className="wrap nav-in">
           <Brand href="#main-content" />
           <nav className="nav-links" id="navlinks">
+            {/*
+             * FIRST, because it is the only link here that leads to the thing
+             * itself. Everything else on this page explains a catalogue that,
+             * until this link existed, no visitor could reach: 215 products
+             * were live at /products and the front door did not mention them.
+             */}
+            <a href="/products">Products</a>
             <a href="#how">How it works</a>
             <a href="#ranking">Commission-blind</a>
             <a href="#savings">Verified savings</a>
@@ -322,10 +329,21 @@ export default function NexusLanding() {
                   Disclosed, always
                 </li>
               </ul>
+              {/*
+               * "Browse products" leads; the waitlist follows. A waitlist is
+               * what you offer when there is nothing to show, and that stopped
+               * being true the day the catalogue went live. Asking a visitor
+               * to wait for something they could be looking at is the kind of
+               * small dishonesty that costs every visitor who arrives.
+               *
+               * The label says "products" and not "compare prices", because
+               * the catalogue carries ONE authorised merchant today. The verb
+               * has to match what the next page can actually do.
+               */}
               <div className="hero-cta">
-                <Button href="#cta">Join the waitlist →</Button>
-                <Button variant="ghost" href="#how">
-                  See how it works
+                <Button href="/products">Browse products →</Button>
+                <Button variant="ghost" href="#cta">
+                  Join the waitlist
                 </Button>
               </div>
               {/*
