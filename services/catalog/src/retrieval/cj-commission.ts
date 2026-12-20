@@ -85,6 +85,103 @@ export interface CommissionQuery {
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** The most a provider's refusal may occupy in a stored reason. */
+const REFUSAL_DETAIL_LIMIT = 300;
+
+/**
+ * What CJ said, with every secret the answer could be carrying taken out.
+ *
+ * The first version of this stored only `CJ answered HTTP 400`, and the cost
+ * of that vagueness was four months: a 400 is not a permission problem — 401
+ * and 403 are — so the row was reporting OUR malformed request, on every
+ * cycle, without ever naming the field CJ disliked.
+ *
+ * The second version read the body and removed the publisher id, on the
+ * argument that the token lives in a header and not in a body. A TEST
+ * WRITTEN BEFORE EITHER VERSION CAUGHT THAT: a provider that echoes the
+ * request back can echo the Authorization header with it, and the fixture
+ * does exactly that. The caution in the original comment was right; only its
+ * reason was wrong.
+ *
+ * So this quotes ONE thing: the `message` strings of a GraphQL `errors`
+ * array. Those are the provider's description of what is wrong with the
+ * query — "Validation error of type FieldUndefined: Field 'x' is undefined"
+ * — which is what an operator needs. Anything else is described by its shape
+ * and size and is never quoted, because an arbitrary body may contain
+ * arbitrary things. The known secrets are removed from the messages as well:
+ * a GraphQL error can echo the query it refused.
+ *
+ * Never throws. This runs on a path that is already reporting a failure, and
+ * a failure to describe a failure must not replace it.
+ */
+export async function refusalDetail(
+  response: Pick<Response, 'text'>,
+  secrets: { readonly publisherCid: string; readonly token: string },
+): Promise<string> {
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    return `the body could not be read (${(error as Error).message})`;
+  }
+  if (text.trim() === '') return 'no body';
+
+  let messages: readonly string[] = [];
+  try {
+    const parsed = JSON.parse(text) as { errors?: readonly { message?: unknown }[] };
+    messages = (parsed.errors ?? [])
+      .map((entry) => entry?.message)
+      .filter((message): message is string => typeof message === 'string' && message !== '');
+  } catch {
+    /* Not JSON. Described below rather than quoted. */
+  }
+
+  if (messages.length === 0) {
+    return `a body with no GraphQL errors array (${text.length} bytes), not quoted`;
+  }
+  return redactSecrets(messages.join(' | '), secrets).slice(0, REFUSAL_DETAIL_LIMIT);
+}
+
+/**
+ * Remove from a provider's message anything that identifies or authenticates
+ * this account.
+ *
+ * Replaced rather than deleted, so a reader can see that something was taken
+ * out and where it sat. The token is removed FIRST: a bearer value can
+ * contain any substring, including the publisher id.
+ */
+export function redactSecrets(
+  text: string,
+  secrets: { readonly publisherCid: string; readonly token: string },
+): string {
+  let out = text;
+  if (long(secrets.token)) out = out.split(secrets.token).join('<token>');
+  if (long(secrets.publisherCid)) {
+    out = out.split(secrets.publisherCid).join('<publisher-cid>');
+  }
+  return out;
+}
+
+/**
+ * Whether a secret is distinctive enough to search for.
+ *
+ * A short value matches everywhere. A fixture using the token `'t'` turned
+ * "Validation error of type FieldUndefined" into "Valida<token>ion error of
+ * <token>ype FieldUndefined" — unreadable, and protecting nothing, because a
+ * one-character secret is not a secret.
+ *
+ * FOUR, NOT EIGHT. The first guard used eight and a test immediately failed:
+ * CJ publisher CIDs are SEVEN DIGITS, so an eight-character floor would have
+ * left every real publisher id in place while looking careful. The threshold
+ * has to clear the shortest value it must still redact, and that value is a
+ * 7-digit CID — not a round number chosen for looking safe.
+ */
+const MIN_DISTINCTIVE_SECRET = 4;
+
+function long(secret: string): boolean {
+  return secret.length >= MIN_DISTINCTIVE_SECRET;
+}
+
 /**
  * CJ's publisher commission query, built as a string because that is what the
  * endpoint takes. The date bounds are validated before they reach it.
@@ -180,13 +277,32 @@ export async function fetchCommissionReport(query: CommissionQuery): Promise<Com
   }
 
   if (!response.ok) {
+    /*
+     * THE STATUS ALONE WAS NOT ENOUGH, AND SAYING SO COST FOUR MONTHS.
+     *
+     * The first version stored `CJ answered HTTP 400` and nothing else,
+     * reasoning that "a CJ error body can echo the request, and the request
+     * carries the token". The risk is real but that sentence named the wrong
+     * secret: THE TOKEN IS IN THE AUTHORIZATION HEADER, NOT IN THE BODY. What
+     * a GraphQL error can echo is the QUERY, and the only sensitive thing in
+     * the query is the publisher CID — which is removable.
+     *
+     * The cost of being vague: on 20 December the first persisted answer read
+     * `state=unknown, reason=CJ answered HTTP 400`. A 400 is not a permission
+     * problem — 401 and 403 are — so this was our own malformed request,
+     * failing silently on every cycle since the call was added, and the row
+     * could not say which field CJ disliked.
+     *
+     * So the body is read, the CID is removed, and the result is truncated.
+     * An operator needs to know WHICH field was rejected; nobody needs to see
+     * their own publisher id echoed back.
+     */
     return {
       state: 'unknown',
-      /*
-       * The status is enough to act on and the body is not quoted: a CJ error
-       * body can echo the request, and the request carries the token.
-       */
-      reason: `CJ answered HTTP ${response.status}`,
+      reason: `CJ answered HTTP ${response.status}: ${await refusalDetail(response, {
+        publisherCid: query.publisherCid,
+        token: query.token,
+      })}`,
       ...bounds,
     };
   }

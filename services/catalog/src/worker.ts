@@ -1,4 +1,8 @@
-export { recordCommissionReportSql } from './retrieval/cj-commission.js';
+export {
+  recordCommissionReportSql,
+  redactSecrets,
+  refusalDetail,
+} from './retrieval/cj-commission.js';
 export {
   alertDestinationRef,
   buildPayload as buildAlertPayload,
