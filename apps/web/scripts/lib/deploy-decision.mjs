@@ -64,3 +64,57 @@ export function headIsTipProblems({ fetchOk, head, tip, branch, behind = null })
 
   return problems;
 }
+
+/**
+ * The two preconditions that need NO network, so nothing network-shaped can
+ * hide them.
+ *
+ * `headIsTipProblems` compares HEAD against ORIGIN, so it cannot answer
+ * without a fetch, and on a failed fetch it fails closed — correctly. The
+ * trouble is ordering. On 20-Dec-2026 a deploy retry loop kept running while
+ * branches were switched in the same worktree, so every later attempt offered
+ * production an unmerged feature commit; the fetch was failing that evening
+ * too, so forty attempts reported a network problem. True, and not the
+ * problem: the operator was on the wrong branch, which no network is needed
+ * to know.
+ *
+ * @param {object} input
+ * @param {string} input.head               HEAD's sha.
+ * @param {string} input.pinned             DEPLOY_SHA, or '' when unset.
+ * @param {ReadonlyArray<{branch: string, sha: string}>} input.localTips
+ *        Tips of the shippable branches this worktree actually holds. A
+ *        worktree need not hold them all; an empty list disables the check
+ *        rather than failing it, because "this worktree has no shippable
+ *        branch" is a different complaint and belongs to a different check.
+ * @returns {string[]} problems, empty when both preconditions hold.
+ */
+export function localDeployProblems({ head, pinned = '', localTips = [] }) {
+  const problems = [];
+
+  if (head === null || head === undefined || !SHA.test(head)) {
+    problems.push('HEAD is not a commit sha');
+    return problems;
+  }
+
+  const pin = (pinned ?? '').trim();
+  if (pin !== '') {
+    if (!/^[0-9a-f]{7,40}$/.test(pin)) {
+      problems.push(`DEPLOY_SHA is not a commit sha: ${pin}`);
+    } else if (!head.startsWith(pin)) {
+      problems.push(
+        `pinned to ${pin}, but HEAD is now ${head.slice(0, 8)} — the working tree moved ` +
+          'after this deploy was asked for',
+      );
+    }
+  }
+
+  if (localTips.length > 0 && !localTips.some((entry) => entry.sha === head)) {
+    problems.push(
+      `HEAD ${head.slice(0, 8)} is not the tip of any local shippable branch ` +
+        `(${localTips.map((e) => `${e.branch}@${e.sha.slice(0, 8)}`).join(', ')}). ` +
+        'This needs no network to know: check out the branch you mean to ship.',
+    );
+  }
+
+  return problems;
+}

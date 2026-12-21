@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
-import { headIsTipProblems } from '../scripts/lib/deploy-decision.mjs';
+import { headIsTipProblems, localDeployProblems } from '../scripts/lib/deploy-decision.mjs';
 import {
   acquireLockSql,
   checked,
@@ -292,4 +292,82 @@ test('and the ledger accepts NOTHING MORE than that — a typo is still refused'
       `"${bad}" must not pass: widening the vocabulary is not the same as ` + `removing the guard`,
     );
   }
+});
+
+/*
+ * INC-0004's local half: the checks that need no network.
+ *
+ * These exist because the network-dependent tip check ran FIRST and
+ * swallowed them. Every case below is reachable with the machine offline,
+ * which is the whole point.
+ */
+const OTHER = 'b'.repeat(40);
+
+test('a HEAD that is the tip of a shippable branch passes both preconditions', () => {
+  assert.deepEqual(
+    localDeployProblems({ head: TIP, localTips: [{ branch: BRANCH, sha: TIP }] }),
+    [],
+  );
+});
+
+test('20-DEC: A WORKING BRANCH IS REFUSED WITHOUT ASKING THE NETWORK', () => {
+  /*
+   * The exact shape of the 20-Dec-2026 incident: a retry loop kept running
+   * while branches were switched under it, so HEAD was a feature commit
+   * that is on no shippable branch. The fetch was failing that evening too,
+   * so the operator was told about DNS forty times instead.
+   */
+  const problems = localDeployProblems({
+    head: OTHER,
+    localTips: [{ branch: BRANCH, sha: TIP }],
+  });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /not the tip of any local shippable branch/);
+  assert.match(problems[0], /needs no network to know/, 'and it must say so');
+});
+
+test('A PIN REFUSES A TREE THAT MOVED, EVEN TO ANOTHER VALID TIP', () => {
+  /*
+   * The dangerous case is not "HEAD is junk" — it is HEAD being a perfectly
+   * shippable commit that is NOT the one this run was asked to ship. The
+   * branch check alone would wave that through.
+   */
+  const problems = localDeployProblems({
+    head: TIP,
+    pinned: OTHER.slice(0, 8),
+    localTips: [{ branch: BRANCH, sha: TIP }],
+  });
+  assert.equal(problems.length, 1, 'the branch check is satisfied; only the pin objects');
+  assert.match(problems[0], /the working tree moved after this deploy was asked for/);
+});
+
+test('a pin that matches HEAD is silent, and an unset pin checks nothing', () => {
+  assert.deepEqual(
+    localDeployProblems({
+      head: TIP,
+      pinned: TIP.slice(0, 10),
+      localTips: [{ branch: BRANCH, sha: TIP }],
+    }),
+    [],
+  );
+  assert.deepEqual(
+    localDeployProblems({ head: TIP, localTips: [{ branch: BRANCH, sha: TIP }] }),
+    [],
+  );
+});
+
+test('a malformed pin is refused rather than ignored', () => {
+  const problems = localDeployProblems({ head: TIP, pinned: 'HEAD~1', localTips: [] });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /DEPLOY_SHA is not a commit sha/);
+});
+
+test('A WORKTREE THAT HOLDS NO SHIPPABLE BRANCH IS NOT FAULTED FOR IT', () => {
+  /*
+   * Deploys are run from several worktrees here, and not all of them hold
+   * both branches. An empty list means "this check cannot speak", which is
+   * not the same as "this is wrong" — and the remote tip check, which CAN
+   * speak to it, still runs afterwards.
+   */
+  assert.deepEqual(localDeployProblems({ head: OTHER, localTips: [] }), []);
 });

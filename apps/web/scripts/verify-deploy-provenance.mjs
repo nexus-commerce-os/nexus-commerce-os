@@ -23,7 +23,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
-import { headIsTipProblems } from './lib/deploy-decision.mjs';
+import { headIsTipProblems, localDeployProblems } from './lib/deploy-decision.mjs';
 
 const DEPLOY_COMMANDS = ['deploy', 'versions upload', 'versions deploy'];
 const SHIPPABLE_BRANCHES = ['release/product-catalog', 'main'];
@@ -81,34 +81,20 @@ try {
  *    pull, a rebase, another session. Unset, deploys behave as before.
  */
 if (head) {
-  const pinned = (process.env.DEPLOY_SHA ?? '').trim();
-  if (pinned !== '') {
-    if (!/^[0-9a-f]{7,40}$/.test(pinned)) {
-      problems.push(`DEPLOY_SHA is not a commit sha: ${pinned}`);
-    } else if (!head.startsWith(pinned)) {
-      problems.push(
-        `pinned to ${pinned}, but HEAD is now ${head.slice(0, 8)} — the working tree moved ` +
-          `after this deploy was asked for`,
-      );
-    }
-  }
-
-  const localTips = SHIPPABLE_BRANCHES.map((branch) => {
-    try {
-      return { branch, sha: git('rev-parse', '--verify', `${branch}^{commit}`) };
-    } catch {
-      // A worktree need not hold every shippable branch; absence is not a fault.
-      return null;
-    }
-  }).filter((entry) => entry !== null);
-
-  if (localTips.length > 0 && !localTips.some((entry) => entry.sha === head)) {
-    problems.push(
-      `HEAD ${head.slice(0, 8)} is not the tip of any local shippable branch ` +
-        `(${localTips.map((e) => `${e.branch}@${e.sha.slice(0, 8)}`).join(', ')}). ` +
-        `This needs no network to know: check out the branch you mean to ship.`,
-    );
-  }
+  problems.push(
+    ...localDeployProblems({
+      head,
+      pinned: process.env.DEPLOY_SHA ?? '',
+      localTips: SHIPPABLE_BRANCHES.map((branch) => {
+        try {
+          return { branch, sha: git('rev-parse', '--verify', `${branch}^{commit}`) };
+        } catch {
+          // A worktree need not hold every shippable branch.
+          return null;
+        }
+      }).filter((entry) => entry !== null),
+    }),
+  );
 }
 
 if (head) {
