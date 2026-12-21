@@ -562,3 +562,76 @@ test('A COMPOUND TYPED AS ONE WORD FINDS THE SPACED TITLE', async () => {
   // match, so a word that is merely similar still finds nothing.
   assert.equal((await catalogue.list({ q: 'northwinditemz' })).total, 0);
 });
+
+test('OBSERVED HIGHS COME FROM WHAT WAS PAYABLE, NEVER FROM THE LIST PRICE', async () => {
+  /*
+   * This is the hinge of the whole price-basis distinction. If the
+   * merchant's own list price could satisfy it, every claimed reduction
+   * would validate itself and the 110/45 split would be decoration.
+   *
+   * So the fixture states a list price well above anything ever charged,
+   * and the reader must ignore it completely.
+   */
+  const { db, catalogue } = await world({ products: 2 });
+  const first = (await catalogue.list()).items[0];
+
+  await db.prepare(`UPDATE catalog_merchant_offer SET list_price_minor = 99999`).run();
+
+  const only = await catalogue.observedHighs([first.productId]);
+  const seen = only.get(first.productId);
+  assert.ok(seen, 'the opening import is history, so there is something to read');
+  assert.equal(seen.minor, 1999, 'the payable price, not the 99999 the merchant asserts');
+  assert.ok(seen.at, 'and the date it was payable');
+});
+
+test('the highest payable price wins, with the date that price was seen', async () => {
+  const { db, catalogue } = await world({ products: 2 });
+  const first = (await catalogue.list()).items[0];
+  const offer = await db
+    .prepare(
+      `SELECT o.id AS id FROM catalog_merchant_offer o
+         JOIN catalog_product_offer po ON po.offer_id = o.id
+        WHERE po.product_id = ?`,
+    )
+    .bind(first.productId)
+    .first();
+
+  /*
+   * History is UNIQUE (offer_id, import_run_id) — one snapshot per offer
+   * per import, which is the right constraint and means a test cannot fake
+   * two observations under one run. So each price gets its own run, as it
+   * would in life.
+   */
+  for (const [price, at, runId] of [
+    [2999, '2026-11-01T00:00:00.000Z', 'run-nov-01'],
+    [2499, '2026-11-15T00:00:00.000Z', 'run-nov-15'],
+  ]) {
+    await db
+      .prepare(
+        `INSERT INTO catalog_import_run
+           (id, merchant_id, source_feed, content_sha256, started_at, status)
+         VALUES (?, ?, 'test:feed', ?, ?, 'applied')`,
+      )
+      .bind(runId, MERCHANT, runId.padEnd(64, '0'), at)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO catalog_offer_price_history
+           (offer_id, import_run_id, observed_at, list_price_minor, sale_price_minor, currency, availability)
+         VALUES (?, ?, ?, 3499, ?, 'USD', 'in_stock')`,
+      )
+      .bind(offer.id, runId, at, price)
+      .run();
+  }
+
+  const seen = (await catalogue.observedHighs([first.productId])).get(first.productId);
+  assert.equal(seen.minor, 2999, 'the highest payable price we recorded');
+  assert.equal(seen.at, '2026-11-01T00:00:00.000Z', 'and when we recorded it');
+});
+
+test('a product with no history yields no observation, rather than a zero', async () => {
+  const { catalogue } = await world({ products: 2 });
+  const none = await catalogue.observedHighs(['gtin:does-not-exist']);
+  assert.equal(none.size, 0, 'absent, not an entry claiming 0');
+  assert.equal((await catalogue.observedHighs([])).size, 0);
+});
