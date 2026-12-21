@@ -55,6 +55,62 @@ try {
   problems.push('not a git checkout — refusing to deploy something with no provenance at all');
 }
 
+/*
+ * TWO PURELY LOCAL PRECONDITIONS, CHECKED BEFORE ANYTHING TOUCHES THE NETWORK.
+ *
+ * `headIsTipProblems` below already refuses a HEAD that is not the tip of the
+ * deploy branch — but it compares against ORIGIN, so it needs a fetch, and on
+ * a failed fetch it fails closed with "could not fetch origin/<branch>".
+ *
+ * That is the right outcome and the wrong sentence. On 20-Dec-2026 a deploy
+ * retry loop was left running while branches were switched in the same
+ * worktree for unrelated work. Every later attempt offered production an
+ * UNMERGED feature commit. The fetch was ALSO failing that evening, so forty
+ * attempts reported a network problem — true, and not the problem. The
+ * operator was simply on the wrong branch, which is knowable with no network
+ * at all.
+ *
+ * A local precondition must not hide behind a network-dependent one. These
+ * two run first:
+ *
+ * 1. HEAD MUST BE THE TIP OF A LOCAL SHIPPABLE BRANCH. Not "merged into" —
+ *    the tip. Anything else is somebody's working tree, mid-task.
+ *
+ * 2. DEPLOY_SHA, WHEN SET, PINS THE RUN. A retry loop that sets it is immune
+ *    to the tree moving underneath it for any reason — a branch switch, a
+ *    pull, a rebase, another session. Unset, deploys behave as before.
+ */
+if (head) {
+  const pinned = (process.env.DEPLOY_SHA ?? '').trim();
+  if (pinned !== '') {
+    if (!/^[0-9a-f]{7,40}$/.test(pinned)) {
+      problems.push(`DEPLOY_SHA is not a commit sha: ${pinned}`);
+    } else if (!head.startsWith(pinned)) {
+      problems.push(
+        `pinned to ${pinned}, but HEAD is now ${head.slice(0, 8)} — the working tree moved ` +
+          `after this deploy was asked for`,
+      );
+    }
+  }
+
+  const localTips = SHIPPABLE_BRANCHES.map((branch) => {
+    try {
+      return { branch, sha: git('rev-parse', '--verify', `${branch}^{commit}`) };
+    } catch {
+      // A worktree need not hold every shippable branch; absence is not a fault.
+      return null;
+    }
+  }).filter((entry) => entry !== null);
+
+  if (localTips.length > 0 && !localTips.some((entry) => entry.sha === head)) {
+    problems.push(
+      `HEAD ${head.slice(0, 8)} is not the tip of any local shippable branch ` +
+        `(${localTips.map((e) => `${e.branch}@${e.sha.slice(0, 8)}`).join(', ')}). ` +
+        `This needs no network to know: check out the branch you mean to ship.`,
+    );
+  }
+}
+
 if (head) {
   const dirty = git('status', '--porcelain');
   if (dirty) {
