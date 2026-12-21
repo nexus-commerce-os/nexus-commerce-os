@@ -196,6 +196,27 @@ if (!/^[0-9a-f]{40}$/.test(sha)) {
   process.exit(1);
 }
 
+/*
+ * THE PIN IS RE-CHECKED HERE, AFTER THE BUILD.
+ *
+ * verify-deploy-provenance already refused a HEAD that is not the tip of a
+ * local shippable branch, and already honoured DEPLOY_SHA — both before it
+ * asked the network anything. So why again?
+ *
+ * Because `pnpm run build` and the artifact manifest run BETWEEN that check
+ * and this one, and they take minutes. A tree that moves during the build
+ * would otherwise be noticed by nothing: the gate passed on one commit and
+ * the upload would ship another. This costs one `git rev-parse`.
+ */
+const pinned = (process.env.DEPLOY_SHA ?? '').trim();
+if (pinned !== '' && !sha.startsWith(pinned)) {
+  console.error(
+    `deploy-cf: refusing — pinned to ${pinned}, but HEAD is now ${sha.slice(0, 8)}. ` +
+      'The working tree moved during the build; nothing was shipped.',
+  );
+  process.exit(1);
+}
+
 const holder = newDeployerId();
 const stamp = () => new Date().toISOString().replace(/\.\d{3}Z$/, '.000Z');
 let lockHeld = false;

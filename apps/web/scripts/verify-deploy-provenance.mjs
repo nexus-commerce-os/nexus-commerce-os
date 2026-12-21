@@ -23,7 +23,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
-import { headIsTipProblems } from './lib/deploy-decision.mjs';
+import { headIsTipProblems, localDeployProblems } from './lib/deploy-decision.mjs';
 
 const DEPLOY_COMMANDS = ['deploy', 'versions upload', 'versions deploy'];
 const SHIPPABLE_BRANCHES = ['release/product-catalog', 'main'];
@@ -53,6 +53,48 @@ try {
   head = git('rev-parse', 'HEAD');
 } catch {
   problems.push('not a git checkout — refusing to deploy something with no provenance at all');
+}
+
+/*
+ * TWO PURELY LOCAL PRECONDITIONS, CHECKED BEFORE ANYTHING TOUCHES THE NETWORK.
+ *
+ * `headIsTipProblems` below already refuses a HEAD that is not the tip of the
+ * deploy branch — but it compares against ORIGIN, so it needs a fetch, and on
+ * a failed fetch it fails closed with "could not fetch origin/<branch>".
+ *
+ * That is the right outcome and the wrong sentence. On 20-Dec-2026 a deploy
+ * retry loop was left running while branches were switched in the same
+ * worktree for unrelated work. Every later attempt offered production an
+ * UNMERGED feature commit. The fetch was ALSO failing that evening, so forty
+ * attempts reported a network problem — true, and not the problem. The
+ * operator was simply on the wrong branch, which is knowable with no network
+ * at all.
+ *
+ * A local precondition must not hide behind a network-dependent one. These
+ * two run first:
+ *
+ * 1. HEAD MUST BE THE TIP OF A LOCAL SHIPPABLE BRANCH. Not "merged into" —
+ *    the tip. Anything else is somebody's working tree, mid-task.
+ *
+ * 2. DEPLOY_SHA, WHEN SET, PINS THE RUN. A retry loop that sets it is immune
+ *    to the tree moving underneath it for any reason — a branch switch, a
+ *    pull, a rebase, another session. Unset, deploys behave as before.
+ */
+if (head) {
+  problems.push(
+    ...localDeployProblems({
+      head,
+      pinned: process.env.DEPLOY_SHA ?? '',
+      localTips: SHIPPABLE_BRANCHES.map((branch) => {
+        try {
+          return { branch, sha: git('rev-parse', '--verify', `${branch}^{commit}`) };
+        } catch {
+          // A worktree need not hold every shippable branch.
+          return null;
+        }
+      }).filter((entry) => entry !== null),
+    }),
+  );
 }
 
 if (head) {
