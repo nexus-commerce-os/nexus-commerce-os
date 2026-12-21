@@ -163,3 +163,39 @@ test('NO SURFACE LABELS THE MERCHANT COUNT "BRANDS"', () => {
     assert.match(span, /merchants?/, 'it must be labelled as merchants');
   }
 });
+
+test('A MERCHANT PRICE CLAIM IS NEVER STRUCK THROUGH OR SHOWN AS A SAVING', () => {
+  /*
+   * 155 of 212 live offers state a list price above what you pay. We
+   * recorded the higher price ourselves on 110 and never saw it on 45.
+   *
+   * A strikethrough IS the claim, made in our voice and without a source.
+   * So the merchant's figure appears only in a sentence that names whose
+   * figure it is — and only the reduction WE recorded gets the accent
+   * colour, because colour is emphasis and emphasis on someone else's
+   * claim reads as agreement.
+   */
+  const basis = between('function basisLine(', 'How many related products', source);
+  assert.match(basis, /we recorded/, 'our own observation is stated as ours');
+  assert.match(basis, /the merchant states/, "and the merchant's as theirs");
+  assert.match(basis, /we have not recorded that price being charged/);
+  assert.ok(!/<s>|<del>|line-through/.test(basis), 'no strikethrough anywhere in the basis line');
+  assert.ok(
+    !/\bsave\b|\bsaving\b|\boff\b|%/i.test(basis),
+    'and no saving, discount or percentage computed from a claim we did not verify',
+  );
+  assert.ok(
+    !/ht-basis-ours/.test(basis.slice(basis.indexOf('the merchant states'))),
+    'the accent class may not reach the merchant-claim branch',
+  );
+});
+
+test('COUPON AND MEMBERSHIP CONDITIONS ARE STATED AS UNKNOWN ON THE PAGE', () => {
+  /*
+   * The feed carries price, salePrice, shippingPrice and availability —
+   * no coupon field, no membership field, no promotion window. Printing
+   * nothing lets a reader assume the price is unconditional, which is a
+   * commercial claim we have no basis for.
+   */
+  assert.match(source, /escapeHtml\(CONDITIONS_UNKNOWN\)/, 'the sentence must reach the page');
+});

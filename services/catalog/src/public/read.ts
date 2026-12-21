@@ -109,6 +109,19 @@ export interface PublicOffer {
   readonly merchantName: string | null;
   readonly merchantOfferId: string;
   readonly itemPrice: Money;
+  /*
+   * THE MERCHANT'S OWN LIST PRICE, AS A CLAIM — never as a saving.
+   *
+   * `itemPrice` is what you pay. This is what the merchant says the price
+   * would otherwise be, and 155 of 212 live offers state one above what
+   * you pay. It is surfaced so a reader can SAY whose claim it is, which
+   * is the only reason it may appear at all: struck through beside the
+   * price it would be our claim, made silently.
+   *
+   * Null when the feed states none, or states one at or below the payable
+   * price — neither is a reduction, and a negative one is a feed fault.
+   */
+  readonly listPriceMinor: number | null;
   readonly availability: string;
   readonly condition: string;
   /**
@@ -1113,6 +1126,12 @@ function toPublicOffer(row: Record<string, unknown>): PublicOffer {
         : String(row.merchant_name),
     merchantOfferId: String(row.merchant_offer_id),
     itemPrice: item,
+    listPriceMinor:
+      typeof row.list_price_minor === 'number' &&
+      Number.isInteger(row.list_price_minor) &&
+      row.list_price_minor > item.amountMinor
+        ? row.list_price_minor
+        : null,
     availability: String(row.availability),
     condition: String(row.condition),
     /*
