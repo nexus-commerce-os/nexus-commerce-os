@@ -48,6 +48,10 @@ import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
  */
 import { PRODUCT_SORTS, normaliseSort } from '../../../services/catalog/dist/public/sort.js';
 import {
+  CONDITIONS_UNKNOWN,
+  priceBasis,
+} from '../../../services/catalog/dist/public/price-basis.js';
+import {
   CLASSIFY_RULES_VERSION,
   classifyBrand,
   classifyCategory,
@@ -466,13 +470,25 @@ export async function handleCatalogPage(
      * per card would turn one page into a dozen reads.
      */
     const ids = [detail.productId, ...related.items.map((item) => item.productId)];
-    const [brandDecisions, categoryDecisions] = await Promise.all([
+    const [brandDecisions, categoryDecisions, observedHighs] = await Promise.all([
       catalogue.classifications('brand', ids),
       catalogue.classifications('category', [detail.productId]),
+      /*
+       * Only THIS product's observation. The related cards show no price
+       * basis, so reading theirs would be work nobody looks at.
+       */
+      catalogue.observedHighs([detail.productId]),
     ]);
 
     return page(
-      renderDetail(detail, related, detailCategories, brandDecisions, categoryDecisions),
+      renderDetail(
+        detail,
+        related,
+        detailCategories,
+        brandDecisions,
+        categoryDecisions,
+        observedHighs.get(detail.productId) ?? null,
+      ),
       nonce,
       200,
       detailMeta(detail, brandDecisions),
@@ -1742,6 +1758,10 @@ th{color:var(--muted);font-weight:650;font-size:var(--fs-sm);letter-spacing:.02e
 .ht-offer-cta:active{transform:translateY(1px)}
 .ht-badge{display:inline-block;padding:3px 9px;border-radius:7px;font-size:var(--fs-xs);font-weight:650;background:var(--accent-wash);color:var(--accent-ink)}
 .ht-badge-out{background:var(--amber-wash);color:var(--amber-ink)}
+/* A reduction WE recorded is the only one that gets the accent. A
+   merchant's claim stays in muted body text, because colour is emphasis
+   and emphasis on someone else's claim reads as agreement. */
+.ht-basis-ours{color:var(--accent-ink)}
 .ht-bottom{display:none}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}.ht-card:hover{transform:none}.ht-hub a:hover{transform:none}}
 @media (max-width:760px){
@@ -2063,15 +2083,19 @@ const AFFILIATE_DISCLOSURE = `<p class="ht-meta" style="margin-top:10px">
  * production today has shipping_verified = 0, so what this card mostly renders
  * is the absence — which is the honest thing for it to render.
  */
-function renderOffer(offer: {
-  readonly merchantName: string | null;
-  readonly merchantId: string;
-  readonly itemPrice: Money | null;
-  readonly deliveredTotal: Money | null;
-  readonly availability: string;
-  readonly lastSeenAt: string;
-  readonly destinationUrl: string;
-}): string {
+function renderOffer(
+  offer: {
+    readonly merchantName: string | null;
+    readonly merchantId: string;
+    readonly itemPrice: Money | null;
+    readonly deliveredTotal: Money | null;
+    readonly availability: string;
+    readonly lastSeenAt: string;
+    readonly destinationUrl: string;
+    readonly listPriceMinor: number | null;
+  },
+  observed: { minor: number; at: string } | null,
+): string {
   const inStock = offer.availability.toLowerCase().includes('in_stock');
   const url = offer.destinationUrl.trim();
   const cta = url.toLowerCase().startsWith('https://')
@@ -2088,9 +2112,51 @@ function renderOffer(offer: {
     ` · checked ${when(offer.lastSeenAt)}</div>` +
     `</div>` +
     `<div><div class="ht-offer-price">${money(offer.itemPrice)}</div>` +
+    basisLine(offer.itemPrice, offer.listPriceMinor, observed) +
     `<div class="ht-meta">delivered total: ${money(offer.deliveredTotal)}</div></div>` +
     `<div>${cta}</div>` +
     `</div>`
+  );
+}
+
+/*
+ * WHAT KIND OF PRICE, AND WHOSE CLAIM IT IS.
+ *
+ * 155 of 212 live offers carry a sale price under their list price. We
+ * recorded the higher price being payable on 110 of them and never saw it
+ * on the other 45, and those two facts may not look alike on the page.
+ *
+ * A reduction WE recorded names the price and the date, because that is a
+ * finding. A reduction the merchant asserts is attributed to the merchant
+ * in words — not struck through, not coloured, not shown as a saving —
+ * because a strikethrough IS the claim, made in our voice.
+ */
+function basisLine(
+  itemPrice: Money | null,
+  listMinor: number | null,
+  observed: { minor: number; at: string } | null,
+): string {
+  if (itemPrice === null) return '';
+  const basis = priceBasis(listMinor, itemPrice.amountMinor, observed);
+  if (basis.kind === 'unknown' || basis.kind === 'unconditional') return '';
+  /*
+   * A price we cannot format is a price we cannot talk about. Saying
+   * nothing is correct here: the figure beside it is already shown, and an
+   * unlabelled one is better than a mislabelled one.
+   */
+  if (basis.kind === 'recorded_reduction') {
+    const from = priceText(basis.fromMinor, itemPrice.currency);
+    if (from === null) return '';
+    return (
+      `<div class="ht-meta ht-basis-ours">we recorded ${escapeHtml(from)} on ` +
+      `${when(basis.observedAt)}</div>`
+    );
+  }
+  const claimed = priceText(basis.claimedMinor, itemPrice.currency);
+  if (claimed === null) return '';
+  return (
+    `<div class="ht-meta">the merchant states ${escapeHtml(claimed)}; ` +
+    `we have not recorded that price being charged</div>`
   );
 }
 
@@ -2249,6 +2315,13 @@ function renderDetail(
   categories: readonly { slug: string; name: string; count: number }[] = [],
   brandDecisions: ReadonlyMap<string, string | null> = NO_OVERRIDES,
   categoryDecisions: ReadonlyMap<string, string | null> = NO_OVERRIDES,
+  /*
+   * The highest price THIS PIPELINE recorded as payable for this product,
+   * or null when it recorded none above the current price. Null is the
+   * safe default: with no observation every reduction falls back to the
+   * merchant's claim, attributed to the merchant.
+   */
+  observed: { minor: number; at: string } | null = null,
 ): string {
   const ledeBrand = publishedBrand(detail, brandDecisions);
   const relatedBrands = brandDecisions;
@@ -2264,10 +2337,11 @@ function renderDetail(
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
-      : `${detail.offers.map(renderOffer).join('')}
+      : `${detail.offers.map((offer) => renderOffer(offer, observed)).join('')}
       <p class="ht-meta" style="margin-top:10px">A delivered total appears only where the merchant
       stated shipping <em>and</em> fees. Where it does not, no total is shown — an item price is not
       a checkout total.</p>
+      <p class="ht-meta">${escapeHtml(CONDITIONS_UNKNOWN)}</p>
       ${AFFILIATE_DISCLOSURE}`;
 
   const specs =

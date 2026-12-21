@@ -109,6 +109,19 @@ export interface PublicOffer {
   readonly merchantName: string | null;
   readonly merchantOfferId: string;
   readonly itemPrice: Money;
+  /*
+   * THE MERCHANT'S OWN LIST PRICE, AS A CLAIM — never as a saving.
+   *
+   * `itemPrice` is what you pay. This is what the merchant says the price
+   * would otherwise be, and 155 of 212 live offers state one above what
+   * you pay. It is surfaced so a reader can SAY whose claim it is, which
+   * is the only reason it may appear at all: struck through beside the
+   * price it would be our claim, made silently.
+   *
+   * Null when the feed states none, or states one at or below the payable
+   * price — neither is a reduction, and a negative one is a feed fault.
+   */
+  readonly listPriceMinor: number | null;
   readonly availability: string;
   readonly condition: string;
   /**
@@ -406,6 +419,73 @@ export class PublicCatalogue {
           String(row.product_id),
           value === null || value === undefined ? null : String(value),
         );
+      }
+    }
+    return found;
+  }
+
+  /**
+   * THE HIGHEST PRICE WE EVER RECORDED AS PAYABLE, per product.
+   *
+   * This is what separates a reduction we can vouch for from one a merchant
+   * merely asserts. The merchant's own list price is deliberately NOT a
+   * source here: if it were, every claimed reduction would validate itself
+   * and the distinction would be decorative.
+   *
+   * THE PAYABLE PRICE IS COALESCE(sale, list), NOT sale.
+   *
+   * When a feed states no sale price the ingester writes sale_price_minor
+   * NULL and puts the payable price in list_price_minor — the same shape
+   * the offer itself takes, where an empty salePrice means you pay `price`.
+   * Reading sale_price_minor alone therefore DISCARDS exactly the snapshots
+   * that prove the full price was being charged, which is the evidence this
+   * reader exists to find.
+   *
+   * Production has no NULL sale prices today, so this changes nothing there
+   * and the bug would have sat unnoticed. The synthetic feed produces the
+   * shape, which is how it was caught.
+   *
+   * MAX() needs the date that goes with it, which a bare aggregate loses, so
+   * the window picks the top row per product rather than grouping. Measured
+   * on production: 110 of the 155 offers claiming a reduction have one.
+   */
+  async observedHighs(
+    productIds: readonly string[],
+  ): Promise<ReadonlyMap<string, { minor: number; at: string }>> {
+    const found = new Map<string, { minor: number; at: string }>();
+    if (productIds.length === 0) return found;
+    const CHUNK = 99;
+    for (let i = 0; i < productIds.length; i += CHUNK) {
+      const slice = productIds.slice(i, i + CHUNK);
+      const holes = slice.map(() => '?').join(',');
+      const rows = await this.db
+        .prepare(
+          `SELECT product_id, price_minor, observed_at FROM (
+             SELECT po.product_id AS product_id,
+                    COALESCE(h.sale_price_minor, h.list_price_minor) AS price_minor,
+                    h.observed_at AS observed_at,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY po.product_id
+                      ORDER BY COALESCE(h.sale_price_minor, h.list_price_minor) DESC,
+                               h.observed_at ASC
+                    ) AS rank
+               FROM catalog_offer_price_history AS h
+               JOIN catalog_product_offer AS po ON po.offer_id = h.offer_id
+              WHERE po.product_id IN (${holes})
+                AND COALESCE(h.sale_price_minor, h.list_price_minor) IS NOT NULL
+           ) WHERE rank = 1`,
+        )
+        .bind(...slice)
+        .all<Record<string, unknown>>();
+      for (const row of rows.results) {
+        const minor = row.price_minor;
+        const at = row.observed_at;
+        if (typeof minor !== 'number' || !Number.isInteger(minor) || typeof at !== 'string') {
+          // A malformed history row is not evidence. Dropping it downgrades
+          // the product to 'claimed', which is the safe direction.
+          continue;
+        }
+        found.set(String(row.product_id), { minor, at });
       }
     }
     return found;
@@ -1046,6 +1126,12 @@ function toPublicOffer(row: Record<string, unknown>): PublicOffer {
         : String(row.merchant_name),
     merchantOfferId: String(row.merchant_offer_id),
     itemPrice: item,
+    listPriceMinor:
+      typeof row.list_price_minor === 'number' &&
+      Number.isInteger(row.list_price_minor) &&
+      row.list_price_minor > item.amountMinor
+        ? row.list_price_minor
+        : null,
     availability: String(row.availability),
     condition: String(row.condition),
     /*
