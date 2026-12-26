@@ -390,8 +390,84 @@ export class PublicCatalogue {
    * and the decision is to publish nothing. Collapsing those two is how a
    * eufy doorbell gets published as a Soundcore one again.
    */
+  /*
+   * THE SAME PRODUCT IN ANOTHER COLOUR.
+   *
+   * Measured on the live catalogue: 13 families hold 33 of the 212
+   * products between them, and the first screen of /products is four
+   * near-identical "AeroFit 2 Pro" cards. A visitor on one of them has
+   * no way to reach the other three today.
+   *
+   * Only published products are returned — an unpublished sibling is not
+   * a link we may offer — and only siblings whose family decision was not
+   * rejected by a reviewer. A product is never its own sibling.
+   *
+   * It returns nothing rather than guessing when the family is unresolved,
+   * which is 128 of the 212: wrongly joining two different products is
+   * worse than leaving a variant unlinked, because a visitor sent to "the
+   * other colour" of a thing that is not the same thing has been
+   * misinformed by us.
+   */
+  async variantSiblings(
+    productId: string,
+  ): Promise<
+    readonly { readonly productId: string; readonly slug: string; readonly variant: string }[]
+  > {
+    const family = await this.db
+      .prepare(
+        `SELECT normalised_value FROM catalog_classification_override
+          WHERE subject = 'family' AND product_id = ? AND review_state <> 'rejected'`,
+      )
+      .bind(productId)
+      .first<Record<string, unknown>>();
+    const value = family?.normalised_value;
+    if (value === null || value === undefined || String(value) === '') return [];
+
+    /*
+     * The live-generation window is spelled ONCE, in LIVE_WINDOW. A second
+     * copy of that filter is how a reader starts serving a generation the
+     * pointer has already moved off.
+     */
+    const live = await this.liveGeneration();
+    if (live === null) return [];
+    const rows = await this.db
+      .prepare(
+        `SELECT pub.product_id AS product_id, pub.slug AS slug,
+                v.normalised_value AS variant
+           FROM catalog_published_product AS pub
+           JOIN catalog_classification_override AS f
+             ON f.product_id = pub.product_id AND f.subject = 'family'
+            AND f.review_state <> 'rejected'
+           LEFT JOIN catalog_classification_override AS v
+             ON v.product_id = pub.product_id AND v.subject = 'variant'
+            AND v.review_state <> 'rejected'
+          WHERE ${LIVE_WINDOW}
+            AND f.normalised_value = ?
+            AND pub.product_id <> ?
+          ORDER BY v.normalised_value`,
+      )
+      .bind(live, live, String(value), productId)
+      .all<Record<string, unknown>>();
+
+    const siblings: { productId: string; slug: string; variant: string }[] = [];
+    for (const row of rows.results) {
+      /*
+       * A sibling with no variant name is dropped. "Also available in —"
+       * is not a link anybody can act on, and the name is the whole point
+       * of the link.
+       */
+      if (row.variant === null || row.variant === undefined) continue;
+      siblings.push({
+        productId: String(row.product_id),
+        slug: String(row.slug),
+        variant: String(row.variant),
+      });
+    }
+    return siblings;
+  }
+
   async classifications(
-    subject: 'brand' | 'category',
+    subject: 'brand' | 'category' | 'family' | 'variant',
     productIds: readonly string[],
   ): Promise<ReadonlyMap<string, string | null>> {
     const found = new Map<string, string | null>();

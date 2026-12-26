@@ -470,7 +470,7 @@ export async function handleCatalogPage(
      * per card would turn one page into a dozen reads.
      */
     const ids = [detail.productId, ...related.items.map((item) => item.productId)];
-    const [brandDecisions, categoryDecisions, observedHighs] = await Promise.all([
+    const [brandDecisions, categoryDecisions, observedHighs, siblings] = await Promise.all([
       catalogue.classifications('brand', ids),
       catalogue.classifications('category', [detail.productId]),
       /*
@@ -478,6 +478,7 @@ export async function handleCatalogPage(
        * basis, so reading theirs would be work nobody looks at.
        */
       catalogue.observedHighs([detail.productId]),
+      catalogue.variantSiblings(detail.productId),
     ]);
 
     return page(
@@ -488,6 +489,7 @@ export async function handleCatalogPage(
         brandDecisions,
         categoryDecisions,
         observedHighs.get(detail.productId) ?? null,
+        siblings,
       ),
       nonce,
       200,
@@ -1762,6 +1764,11 @@ th{color:var(--muted);font-weight:650;font-size:var(--fs-sm);letter-spacing:.02e
    merchant's claim stays in muted body text, because colour is emphasis
    and emphasis on someone else's claim reads as agreement. */
 .ht-basis-ours{color:var(--accent-ink)}
+.ht-also{margin-top:22px}
+.ht-also-list{display:flex;flex-wrap:wrap;gap:8px;list-style:none;padding:0;margin:12px 0 0}
+.ht-also-list a{display:inline-block;padding:7px 13px;border:1px solid var(--line);
+border-radius:999px;text-decoration:none;color:var(--ink);background:var(--card);font-size:14px}
+.ht-also-list a:hover{border-color:var(--accent);color:var(--accent-ink)}
 .ht-bottom{display:none}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}.ht-card:hover{transform:none}.ht-hub a:hover{transform:none}}
 @media (max-width:760px){
@@ -2322,6 +2329,12 @@ function renderDetail(
    * merchant's claim, attributed to the merchant.
    */
   observed: { minor: number; at: string } | null = null,
+  /*
+   * The same product in another colour. Empty is the NORMAL case: 128 of
+   * the 212 live products state no colour at the end of their title, and
+   * the rule declines to guess a family for any of them.
+   */
+  siblings: readonly { productId: string; slug: string; variant: string }[] = [],
 ): string {
   const ledeBrand = publishedBrand(detail, brandDecisions);
   const relatedBrands = brandDecisions;
@@ -2334,6 +2347,32 @@ function renderDetail(
     categoryDecisions,
     categories.map((entry) => entry.slug),
   );
+  /*
+   * THE SAME PRODUCT IN ANOTHER COLOUR.
+   *
+   * 13 families hold 33 of the 212 products, and until now a visitor on
+   * one colourway had no way to reach the others — the catalogue's first
+   * screen is four near-identical "AeroFit 2 Pro" cards that each led
+   * nowhere near the other three.
+   *
+   * These are links, not cards. A price beside a colour name would be
+   * read as the price FOR that colour, and a sibling's price is a
+   * separate offer with its own availability.
+   */
+  const alsoIn =
+    siblings.length === 0
+      ? ''
+      : `<section class="ht-also"><h2>The same product in another colour</h2>` +
+        `<p class="ht-meta">Each colour is sold as its own item, with its own price and ` +
+        `availability. These are the ones this merchant lists.</p>` +
+        `<ul class="ht-also-list">${siblings
+          .map(
+            (sibling) =>
+              `<li><a href="/products/${encodeURIComponent(sibling.slug)}">` +
+              `${escapeHtml(sibling.variant)}</a></li>`,
+          )
+          .join('')}</ul></section>`;
+
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
@@ -2429,6 +2468,7 @@ function renderDetail(
     <p class="ht-lede">${lede}</p>
     <h2>Offers</h2>
     ${offers}
+    ${alsoIn}
     ${specs}
     ${history}
     ${alsoHere}`;

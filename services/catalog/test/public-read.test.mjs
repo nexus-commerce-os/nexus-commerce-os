@@ -635,3 +635,154 @@ test('a product with no history yields no observation, rather than a zero', asyn
   assert.equal(none.size, 0, 'absent, not an entry claiming 0');
   assert.equal((await catalogue.observedHighs([])).size, 0);
 });
+
+/*
+ * Siblings are offered from the family DECISION, never from a title match
+ * at read time, so a reviewer's correction decides what a visitor is shown.
+ */
+async function withFamily(db, rows) {
+  for (const [productId, subject, value] of rows) {
+    await db
+      .prepare(
+        `INSERT INTO catalog_classification_override
+           (id, subject, product_id, source_value, normalised_value, basis, evidence,
+            rules_version, reason_code, review_state, decided_by, decided_at)
+         VALUES (?,?,?,?,?,?, 'fixture', 'variant-v1', 'variant_colour_suffix',
+                 'automatic', 'rule:variant-v1', '2026-12-21T00:00:00.000Z')`,
+      )
+      .bind(
+        `${subject}:${productId}`,
+        subject,
+        productId,
+        'fixture title',
+        value,
+        value === null ? 'unresolved' : 'rule',
+      )
+      .run();
+  }
+}
+
+async function publishedIds(db) {
+  const rows = await db
+    .prepare(`SELECT product_id FROM catalog_published_product ORDER BY slug`)
+    .all();
+  return rows.results.map((row) => row.product_id);
+}
+
+test('the same product in another colour is offered, with the colour named', async () => {
+  const { db, catalogue } = await world({ products: 3 });
+  const [first, second, third] = await publishedIds(db);
+  await withFamily(db, [
+    [first, 'family', 'Shared Family'],
+    [first, 'variant', 'Gloss Blue'],
+    [second, 'family', 'Shared Family'],
+    [second, 'variant', 'Matte Black'],
+    [third, 'family', 'A Different Family'],
+    [third, 'variant', 'Gloss White'],
+  ]);
+
+  const siblings = await catalogue.variantSiblings(first);
+  assert.deepEqual(
+    siblings.map((entry) => entry.variant),
+    ['Matte Black'],
+    'the other colour of the SAME family, and nothing from another family',
+  );
+  assert.equal(siblings[0].productId, second);
+  assert.ok(siblings[0].slug.length > 0, 'a link needs somewhere to go');
+});
+
+test('A PRODUCT IS NEVER ITS OWN SIBLING', async () => {
+  const { db, catalogue } = await world({ products: 2 });
+  const [first] = await publishedIds(db);
+  await withFamily(db, [
+    [first, 'family', 'Lonely Family'],
+    [first, 'variant', 'Gloss Blue'],
+  ]);
+  assert.deepEqual(await catalogue.variantSiblings(first), []);
+});
+
+test('AN UNRESOLVED FAMILY OFFERS NOTHING, RATHER THAN GUESSING', async () => {
+  /*
+   * 128 of the 212 live products state no colour at the end of their
+   * title. Falling back to a title match for those is how "5K" and "10K"
+   * power banks become the same product in two finishes — a lie about
+   * what the visitor would receive.
+   */
+  const { db, catalogue } = await world({ products: 3 });
+  const ids = await publishedIds(db);
+  await withFamily(db, [
+    [ids[0], 'family', null],
+    [ids[1], 'family', null],
+  ]);
+  assert.deepEqual(await catalogue.variantSiblings(ids[0]), []);
+});
+
+test('THE SCHEMA FORBIDS A REJECTED DECISION FROM CARRYING A VALUE', async () => {
+  /*
+   * THIS IS THE GUARANTEE THE SIBLING READER ACTUALLY RESTS ON, and a
+   * mutation control is what found that out: deleting the reader's own
+   * `review_state <> 'rejected'` filter broke no test, because a rejected
+   * row can hold no value to match against in the first place.
+   *
+   * So the filter is a second line of defence, not the first, and the
+   * first one belongs here where it can be seen. If this CHECK is ever
+   * relaxed, the reader's filter becomes load-bearing and this test is
+   * the thing that says so.
+   */
+  const { db } = await world({ products: 2 });
+  const [first] = await publishedIds(db);
+  await assert.rejects(
+    db
+      .prepare(
+        `INSERT INTO catalog_classification_override
+           (id, subject, product_id, source_value, normalised_value, basis, evidence,
+            rules_version, reason_code, review_state, decided_by, decided_at)
+         VALUES ('family:x', 'family', ?, 't', 'Smuggled Family', 'review', 'e',
+                 'variant-v1', 'r', 'rejected', 'reviewer', '2026-12-21T00:00:00.000Z')`,
+      )
+      .bind(first)
+      .run(),
+    'a rejected decision with a value must be refused by the database itself',
+  );
+});
+
+test("A REVIEWER'S REJECTION REMOVES A SIBLING FROM THE PAGE", async () => {
+  const { db, catalogue } = await world({ products: 3 });
+  const [first, second] = await publishedIds(db);
+  await withFamily(db, [
+    [first, 'family', 'Shared Family'],
+    [first, 'variant', 'Gloss Blue'],
+    [second, 'family', 'Shared Family'],
+    [second, 'variant', 'Matte Black'],
+  ]);
+  assert.equal((await catalogue.variantSiblings(first)).length, 1, 'offered before the rejection');
+
+  await db
+    .prepare(
+      `UPDATE catalog_classification_override SET review_state='rejected', normalised_value=NULL
+        WHERE subject='family' AND product_id=?`,
+    )
+    .bind(second)
+    .run();
+  assert.deepEqual(
+    await catalogue.variantSiblings(first),
+    [],
+    'a rejected family decision may not put a link on the page',
+  );
+});
+
+test('A SIBLING WITH NO COLOUR NAME IS DROPPED, because the name is the link', async () => {
+  const { db, catalogue } = await world({ products: 3 });
+  const [first, second] = await publishedIds(db);
+  await withFamily(db, [
+    [first, 'family', 'Shared Family'],
+    [first, 'variant', 'Gloss Blue'],
+    [second, 'family', 'Shared Family'],
+    [second, 'variant', null],
+  ]);
+  assert.deepEqual(
+    await catalogue.variantSiblings(first),
+    [],
+    '"also available in —" is not a link anybody can act on',
+  );
+});

@@ -15,6 +15,25 @@
  *     would make review pointless. Reviewed rows are counted and skipped.
  */
 import { CLASSIFY_RULES_VERSION, classifyBrand, classifyCategory } from '../public/classify.js';
+import { VARIANT_RULES_VERSION, splitVariant } from '../public/variant.js';
+
+/** Every identity the rules can decide. */
+export type ClassificationSubject = 'brand' | 'category' | 'family' | 'variant';
+
+/*
+ * THE VERSION RECORDED MUST BE THE VERSION THAT DECIDED.
+ *
+ * rules_version exists so a stored decision can be re-judged when the rule
+ * behind it changes. Writing 'classify-v1' against a variant decision would
+ * make a variant row claim lineage from a rule set that never saw it, and
+ * bumping the brand rules would then silently invalidate — or silently fail
+ * to invalidate — every variant row.
+ */
+function versionFor(subject: ClassificationSubject): string {
+  return subject === 'family' || subject === 'variant'
+    ? VARIANT_RULES_VERSION
+    : CLASSIFY_RULES_VERSION;
+}
 
 /** The one shape this module needs from D1, so tests can supply their own. */
 export interface ClassifyDb {
@@ -38,6 +57,54 @@ export interface ApplyReport {
   readonly unresolved: number;
 }
 
+/*
+ * FAMILY AND VARIANT COME FROM THE SAME SPLIT, so they cannot contradict
+ * each other: a product with a family always has the variant that was
+ * taken off it, and a title the rule declined to split yields neither.
+ *
+ * They are stored as two rows because they are two identities a reviewer
+ * may rule on separately — "this IS a colour but the family is wrong" is
+ * a real correction — and because the override table is keyed
+ * (subject, product_id).
+ */
+function decide(
+  subject: ClassificationSubject,
+  product: ProductRow,
+  categories: readonly string[],
+): {
+  readonly value: string | null;
+  readonly basis: 'rule' | 'unresolved';
+  readonly evidence: string;
+  readonly reasonCode: string;
+} {
+  if (subject === 'brand') return classifyBrand(product.title, product.brand);
+  if (subject === 'category')
+    return classifyCategory(product.title, product.category_slug, categories);
+  const split = splitVariant(product.title ?? '');
+  const value = subject === 'family' ? split.family : split.variant;
+  return {
+    value,
+    basis: value === null ? 'unresolved' : 'rule',
+    evidence: split.evidence,
+    reasonCode: split.reasonCode,
+  };
+}
+
+/*
+ * The ORIGINAL value this decision replaces, kept so a correction can
+ * always be read back against what arrived.
+ *
+ * Family and variant have no source field at all — the merchant sends no
+ * family key and not one of the 212 offers carries an MPN — so the source
+ * is the title the split was read from. Recording null instead would lose
+ * the only thing the decision was derived from.
+ */
+function sourceValueFor(subject: ClassificationSubject, product: ProductRow): string | null {
+  if (subject === 'brand') return product.brand;
+  if (subject === 'category') return product.category_slug;
+  return product.title;
+}
+
 interface ProductRow {
   readonly id: string;
   readonly title: string | null;
@@ -54,7 +121,7 @@ interface ProductRow {
  */
 export async function applyClassifications(
   db: ClassifyDb,
-  options: { now: Date; subject?: 'brand' | 'category' },
+  options: { now: Date; subject?: ClassificationSubject },
 ): Promise<readonly ApplyReport[]> {
   const products = (
     await db
@@ -71,8 +138,8 @@ export async function applyClassifications(
       .all<{ slug: string }>()
   ).results.map((row) => row.slug);
 
-  const subjects: readonly ('brand' | 'category')[] =
-    options.subject === undefined ? ['brand', 'category'] : [options.subject];
+  const subjects: readonly ClassificationSubject[] =
+    options.subject === undefined ? ['brand', 'category', 'family', 'variant'] : [options.subject];
 
   const reports: ApplyReport[] = [];
   for (const subject of subjects) {
@@ -107,16 +174,14 @@ export async function applyClassifications(
     }
 
     let written = 0;
+    const version = versionFor(subject);
     let unchanged = 0;
     let skippedReviewed = 0;
     let resolved = 0;
     let unresolved = 0;
 
     for (const product of products) {
-      const decision =
-        subject === 'brand'
-          ? classifyBrand(product.title, product.brand)
-          : classifyCategory(product.title, product.category_slug, categories);
+      const decision = decide(subject, product, categories);
 
       if (decision.basis === 'unresolved') unresolved += 1;
       else resolved += 1;
@@ -138,7 +203,7 @@ export async function applyClassifications(
       if (
         prior !== undefined &&
         prior.value === decision.value &&
-        prior.version === CLASSIFY_RULES_VERSION &&
+        prior.version === version &&
         prior.basis === decision.basis
       ) {
         unchanged += 1;
@@ -150,7 +215,7 @@ export async function applyClassifications(
           `INSERT INTO catalog_classification_override
              (id, subject, product_id, source_value, normalised_value, basis,
               evidence, rules_version, reason_code, review_state, decided_by, decided_at)
-           VALUES (?,?,?,?,?,?,?,?,?,'automatic','rule:${CLASSIFY_RULES_VERSION}',?)
+           VALUES (?,?,?,?,?,?,?,?,?,'automatic',?,?)
            ON CONFLICT (subject, product_id) DO UPDATE SET
              source_value = excluded.source_value,
              normalised_value = excluded.normalised_value,
@@ -165,12 +230,13 @@ export async function applyClassifications(
           `${subject}:${product.id}`,
           subject,
           product.id,
-          subject === 'brand' ? product.brand : product.category_slug,
+          sourceValueFor(subject, product),
           decision.value,
           decision.basis,
           decision.evidence,
-          CLASSIFY_RULES_VERSION,
+          version,
           decision.reasonCode,
+          `rule:${version}`,
           options.now.toISOString(),
         )
         .run();
@@ -178,7 +244,7 @@ export async function applyClassifications(
     }
 
     reports.push({
-      rulesVersion: CLASSIFY_RULES_VERSION,
+      rulesVersion: version,
       considered: products.length,
       written,
       unchanged,
