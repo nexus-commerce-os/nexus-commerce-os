@@ -199,3 +199,44 @@ test('COUPON AND MEMBERSHIP CONDITIONS ARE STATED AS UNKNOWN ON THE PAGE', () =>
    */
   assert.match(source, /escapeHtml\(CONDITIONS_UNKNOWN\)/, 'the sentence must reach the page');
 });
+
+test('THE OTHER-COLOUR LINKS CARRY NO PRICE AND NO AVAILABILITY', () => {
+  /*
+   * A price beside a colour name reads as the price FOR that colour. Each
+   * colourway is a separate offer with its own price and its own stock, so
+   * a figure borrowed from this page would be wrong on the next one.
+   *
+   * They are links for that reason, not cards.
+   */
+  const also = between('const alsoIn =', 'const offers =', source);
+  assert.match(also, /The same product in another colour/);
+  /*
+   * The English words "price" and "availability" DO appear here, in the
+   * sentence explaining why the links carry neither. What may not appear
+   * is a rendered value: an expression that puts this page's figures next
+   * to another colour's name.
+   */
+  assert.ok(
+    !/money\(|ht-offer-price|deliveredTotal|sibling\.(price|availability|stock)/.test(also),
+    'no price or stock VALUE is rendered beside a colour',
+  );
+  assert.match(also, /sold as its own item/, 'and the page says why');
+  assert.match(
+    also,
+    /encodeURIComponent\(sibling\.slug\)/,
+    'a slug reaches the page through encodeURIComponent, not raw',
+  );
+  assert.match(also, /escapeHtml\(sibling\.variant\)/, 'and the colour name is escaped');
+});
+
+test('NO SIBLINGS MEANS NO SECTION, NOT AN EMPTY ONE', () => {
+  /*
+   * 128 of the 212 live products state no colour at the end of their
+   * title, so the rule declines to guess a family for them. An empty
+   * "also available in" heading on two thirds of the catalogue would
+   * read as "we could not find any", which is a different claim from
+   * "this product has no other colour".
+   */
+  const also = between('const alsoIn =', 'const offers =', source);
+  assert.match(also, /siblings\.length === 0\s*\n?\s*\?\s*''/, 'empty renders nothing at all');
+});
