@@ -217,3 +217,102 @@ test('THE BRAND LIST IS CLOSED — the first word of a title is not a brand', ()
   assert.equal(classifyBrand('Ankerman Travel Case', null).value, null, 'a boundary is required');
   assert.equal(classifyBrand('Anker-Branded Cable', null).value, 'Anker', 'a hyphen is one');
 });
+
+test('FAMILY AND VARIANT ARE PERSISTED TOO, each with its OWN rules version', async () => {
+  /*
+   * rules_version exists so a stored decision can be re-judged when the
+   * rule behind it changes. A variant row stamped 'classify-v1' would
+   * claim lineage from a rule set that never saw it, and bumping the brand
+   * rules would then silently invalidate every variant row along with it.
+   */
+  const db = await seeded();
+  const reports = await applyClassifications(db, { now: NOW });
+  assert.deepEqual(
+    reports.map((report) => report.rulesVersion),
+    [CLASSIFY_RULES_VERSION, CLASSIFY_RULES_VERSION, 'variant-v1', 'variant-v1'],
+    'brand and category from the classify rules, family and variant from the variant rules',
+  );
+
+  const rows = await db
+    .prepare(
+      `SELECT subject, rules_version, decided_by, COUNT(*) AS n
+         FROM catalog_classification_override
+        GROUP BY subject, rules_version, decided_by ORDER BY subject`,
+    )
+    .all();
+  assert.deepEqual(
+    rows.results.map((row) => [row.subject, row.rules_version, row.decided_by]),
+    [
+      ['brand', CLASSIFY_RULES_VERSION, `rule:${CLASSIFY_RULES_VERSION}`],
+      ['category', CLASSIFY_RULES_VERSION, `rule:${CLASSIFY_RULES_VERSION}`],
+      ['family', 'variant-v1', 'rule:variant-v1'],
+      ['variant', 'variant-v1', 'rule:variant-v1'],
+    ],
+  );
+});
+
+test('a family decision keeps the TITLE it was read from as its source value', async () => {
+  /*
+   * The merchant sends no family key and not one of the 212 live offers
+   * carries an MPN, so the title is the only thing the split was derived
+   * from. Recording null would leave a correction with nothing to be read
+   * back against.
+   */
+  const db = await seeded();
+  await applyClassifications(db, { now: NOW, subject: 'family' });
+  const row = await db
+    .prepare(
+      `SELECT source_value, normalised_value, basis, evidence
+         FROM catalog_classification_override WHERE subject='family' AND product_id='p5'`,
+    )
+    .first();
+  assert.equal(row.source_value, 'Video Doorbell E340 (Battery Powered) Black');
+  assert.equal(row.normalised_value, 'Video Doorbell E340 (Battery Powered)');
+  assert.equal(row.basis, 'rule');
+  assert.match(row.evidence, /ends in "Black"/);
+});
+
+test('A TITLE THE RULE WOULD NOT SPLIT IS RECORDED AS UNRESOLVED, NOT GUESSED', async () => {
+  /*
+   * p1 is "Anker SOLIX C1000 Portable Power Station" — no colour at the
+   * end, so there is no variant to state. An unresolved row still carries
+   * its evidence, so the next reader knows the rule looked and declined
+   * rather than never having run.
+   */
+  const db = await seeded();
+  await applyClassifications(db, { now: NOW, subject: 'variant' });
+  const row = await db
+    .prepare(
+      `SELECT basis, normalised_value, evidence, reason_code
+         FROM catalog_classification_override WHERE subject='variant' AND product_id='p1'`,
+    )
+    .first();
+  assert.equal(row.basis, 'unresolved');
+  assert.equal(row.normalised_value, null, 'an unresolved decision may not carry a value');
+  assert.equal(row.reason_code, 'variant_none_stated');
+  assert.ok(row.evidence.length > 0);
+});
+
+test("A REVIEWER'S FAMILY DECISION SURVIVES A RULE RE-RUN", async () => {
+  const db = await seeded();
+  await applyClassifications(db, { now: NOW, subject: 'family' });
+  await db
+    .prepare(
+      `UPDATE catalog_classification_override
+          SET normalised_value='Video Doorbell E340', review_state='accepted', decided_by='founder'
+        WHERE subject='family' AND product_id='p5'`,
+    )
+    .bind()
+    .run();
+
+  const report = (await applyClassifications(db, { now: NOW, subject: 'family' }))[0];
+  assert.equal(report.skippedReviewed, 1);
+  const row = await db
+    .prepare(
+      `SELECT normalised_value, decided_by FROM catalog_classification_override
+        WHERE subject='family' AND product_id='p5'`,
+    )
+    .first();
+  assert.equal(row.normalised_value, 'Video Doorbell E340', 'the human ruling stands');
+  assert.equal(row.decided_by, 'founder');
+});
