@@ -179,3 +179,25 @@ test('a labelled total is checked on EVERY page, not only the listing', async ()
   const found = await audit({ '/faq': '<p>We have published 300 so far.</p>' });
   assert.equal(found.length, 1, 'the label says what the figure counts, wherever it appears');
 });
+
+test('A SCRIPT CLOSED AS "</script >" STILL HIDES ITS CONTENTS', async () => {
+  /*
+   * HTML allows whitespace before the `>` of a closing tag, and a pattern
+   * that insists on `</script>` leaves the whole script body in the
+   * "visible" text — JSON-LD and inline page data arriving as prose, and a
+   * false contradiction raised from a string no reader ever sees.
+   *
+   * CodeQL (js/bad-tag-filter) caught this on the first version of this
+   * module. Noise is the failure mode it exists to avoid, so it is the one
+   * bug it can least afford.
+   */
+  const found = await audit({
+    '/faq': '<script>const copy = "215 products";</script ><p>212 products</p>',
+  });
+  assert.deepEqual(found, [], 'the script body is not prose, however its tag is spelled');
+
+  const styled = await audit({
+    '/faq': '<style>.x::after{content:"999 products"}</style ><p>212 products</p>',
+  });
+  assert.deepEqual(styled, [], 'and neither is a stylesheet');
+});

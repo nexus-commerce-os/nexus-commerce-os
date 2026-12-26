@@ -108,9 +108,20 @@ export async function catalogueTruth(db: AuditDb): Promise<CatalogueTruth> {
 
 /** Visible words only: a claim inside a script tag is not one a reader sees. */
 function visibleText(html: string): string {
+  /*
+   * `</script >` IS A VALID CLOSING TAG. HTML allows whitespace between the
+   * tag name and the `>`, and a pattern that insists on `</script>` leaves
+   * the whole script body in the "visible" text — which here means JSON-LD
+   * and inline page data arriving as prose, and a false contradiction
+   * raised from a string no reader ever sees.
+   *
+   * CodeQL (js/bad-tag-filter) caught this on the first version. Noise is
+   * the failure mode this module exists to avoid, so it is the one bug it
+   * can least afford.
+   */
   return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
     .replace(/\s+/g, ' ');
