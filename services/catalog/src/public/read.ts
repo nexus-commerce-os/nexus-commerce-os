@@ -430,7 +430,23 @@ export class PublicCatalogue {
     if (live === null) return [];
     const rows = await this.db
       .prepare(
-        `SELECT ${EFFECTIVE_CATEGORY('p')} AS category_slug,
+        /*
+         * GROUPED BY THE EXPRESSIONS, NOT BY THE OUTPUT NAMES, and the name
+         * is `effective_category` rather than `category_slug` — because
+         * `category_slug` is ALSO a real column on catalog_published_product,
+         * holding exactly the feed value a correction exists to replace.
+         *
+         * SQLite resolved `GROUP BY category_slug` to that column, so for
+         * four hours on 27 Dec 2026 the hub rendered "Accessories (14)",
+         * "Accessories (3)" and "Accessories (1)" as three chips pointing at
+         * one URL: the single category, split by where its products came
+         * from. Nothing was invented — they add to 18, the true count — but
+         * the hub grouped by the thing it was supposed to be correcting.
+         *
+         * Repeating the expressions is the point. An alias that shadows a
+         * column binds silently and reads as if it were right.
+         */
+        `SELECT ${EFFECTIVE_CATEGORY('p')} AS effective_category,
                 COALESCE(c.name, ${EFFECTIVE_CATEGORY('p')}) AS name,
                 COUNT(*) AS n
            FROM catalog_published_product AS p
@@ -438,13 +454,13 @@ export class PublicCatalogue {
            LEFT JOIN catalog_category AS c ON c.slug = ${EFFECTIVE_CATEGORY('p')}
           WHERE ${LIVE_WINDOW} AND ${EFFECTIVE_CATEGORY('p')} IS NOT NULL
             AND ${EFFECTIVE_CATEGORY('p')} <> ''
-          GROUP BY category_slug, name
+          GROUP BY ${EFFECTIVE_CATEGORY('p')}, COALESCE(c.name, ${EFFECTIVE_CATEGORY('p')})
           ORDER BY name`,
       )
       .bind(live, live)
       .all<Record<string, unknown>>();
     return rows.results.map((row) => ({
-      slug: String(row.category_slug),
+      slug: String(row.effective_category),
       name: String(row.name),
       count: exactInteger(row.n, 'count'),
     }));

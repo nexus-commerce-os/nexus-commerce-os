@@ -947,3 +947,68 @@ test('THE HUB COUNTS AND THE LISTING AGREE AFTER A CORRECTION', async () => {
   const accessories = hub.find((entry) => entry.slug === 'accessories');
   assert.ok(accessories, 'the corrected category appears on the hub');
 });
+
+/*
+ * ONE CATEGORY, ONE CHIP — and the day the hub printed three.
+ *
+ * Measured on production on 27 December 2026, hours after the correction
+ * shipped: `/products` rendered "Accessories (3)", "Accessories (14)" and
+ * "Accessories (1)" as three consecutive chips, all linking to the same URL.
+ * They add to 18, which is the true count, so nothing was invented — the one
+ * category had been split into three by the FEED value its products came
+ * from: 14 already filed as accessories, 3 with no feed category at all, and
+ * one bracelet corrected out of home-theater-projectors.
+ *
+ * The cause was a name collision in this file's own SQL. The grouped query
+ * aliased the corrected expression `AS category_slug` — and `category_slug`
+ * is also a real column on catalog_published_product, holding the feed's
+ * value. SQLite bound GROUP BY to the column, not to the alias, so the hub
+ * grouped by exactly the value the correction exists to replace.
+ *
+ * The test above this one did not catch it because it corrects a single
+ * product: one product cannot be split into two groups. It takes two
+ * products arriving at one category from DIFFERENT feed values, which is the
+ * ordinary case in production and was absent from the fixtures.
+ */
+test('A CATEGORY APPEARS ONCE, however many feed values its products came from', async () => {
+  const { db, catalogue } = await world({ products: 4 });
+  const ids = await publishedIds(db);
+
+  /*
+   * Two products reaching one category from two DIFFERENT starting points.
+   * The fixture gives every row the same productType, so one is moved first
+   * — otherwise this test passes without exercising anything, which is how
+   * the bug reached production in the first place.
+   */
+  await db
+    .prepare(`UPDATE catalog_published_product SET category_slug = ? WHERE product_id = ?`)
+    .bind('home-theater-projectors', ids[1])
+    .run();
+
+  const fromA = await feedCategory(db, ids[0]);
+  const fromB = await feedCategory(db, ids[1]);
+  assert.notEqual(fromA, fromB, 'the two products must start under different feed values');
+
+  await setCategory(db, ids[0], 'accessories');
+  await setCategory(db, ids[1], 'accessories');
+
+  const hub = await catalogue.categories();
+  const accessories = hub.filter((entry) => entry.slug === 'accessories');
+  assert.equal(
+    accessories.length,
+    1,
+    `accessories appears ${accessories.length} times: ${JSON.stringify(hub)}` +
+      ` (the two products came from ${fromA} and ${fromB})`,
+  );
+  assert.equal(accessories[0].count, 2, 'and it counts both of them');
+
+  /* No category may appear twice, whatever the feed called its members. */
+  const slugs = hub.map((entry) => entry.slug);
+  assert.equal(new Set(slugs).size, slugs.length, `duplicate chips: ${slugs.join(', ')}`);
+
+  /* And every chip must still agree with the listing it links to. */
+  for (const entry of hub) {
+    const listed = await catalogue.list({ category: entry.slug, limit: 100 });
+    assert.equal(listed.total, entry.count, `the hub and the listing disagree for ${entry.slug}`);
+  }
+});

@@ -793,3 +793,123 @@ still cannot.
 **10. Honest limits.** This was found by looking at a screenshot, not by any
 check this project runs. The audit that exists would have reported a clean run
 on the day the bracelet sat among the projectors.
+
+---
+
+## INC-0011 — the fix for INC-0010 split one category into three chips
+
+**Date:** shipped 26 December 2026 ~21:40 UTC, found 27 December ~01:30 UTC
+**Severity:** cosmetic but misleading; no wrong product shown, no count invented
+**Status:** fixed, with the test that should have caught it
+
+### 1. What happened
+
+Hours after the INC-0010 correction went live, `/products` rendered three
+consecutive chips:
+
+```
+Accessories (3)   Accessories (14)   Accessories (1)
+```
+
+All three linked to `/products/category/accessories`. They add to **18**,
+which is the true number of products in that category, so nothing was
+invented and no product was hidden. The single category had been split into
+three groups by **the feed value its products came from**: 14 already filed
+as accessories, 3 with no feed category at all, and one bracelet corrected
+out of home-theater-projectors.
+
+Measured directly against production, the split reproduces exactly:
+
+```
+accessories             14
+(feed: none)             3
+home-theater-projectors  1
+```
+
+### 2. The defect
+
+A name collision in the hub query, introduced by the INC-0010 fix:
+
+```sql
+SELECT <corrected expression> AS category_slug, …
+ GROUP BY category_slug, name
+```
+
+`category_slug` is **also a real column** on `catalog_published_product`,
+holding the feed's value. SQLite bound `GROUP BY` to that column rather than
+to the output alias — so the hub grouped by precisely the value the
+correction exists to replace.
+
+The irony is exact: the change that made listings obey a correction made the
+hub group by the thing being corrected.
+
+### 3. Why the test did not catch it
+
+The test written alongside INC-0010 corrects **one** product:
+
+```js
+await setCategory(db, ids[0], 'accessories');
+```
+
+One product cannot be split into two groups, so the assertion held. It takes
+two products arriving at one category from *different* feed values — the
+ordinary case in production, and absent from the fixtures, where every row
+carries the same `productType: 'Home > Drinkware'`.
+
+The first attempt at the new test passed for exactly that reason. It now
+asserts the precondition (`assert.notEqual(fromA, fromB)`) so it can never
+again pass without exercising anything.
+
+### 4. The fix
+
+Group by the **expressions**, and alias to `effective_category` — a name no
+column shadows:
+
+```sql
+SELECT <corrected expression> AS effective_category, …
+ GROUP BY <corrected expression>, COALESCE(c.name, <corrected expression>)
+```
+
+Repeating the expression is the point. An alias that shadows a column binds
+silently and reads as though it were right.
+
+### 5. What now catches it
+
+`A CATEGORY APPEARS ONCE, however many feed values its products came from` —
+two products corrected into one category from two different feed values,
+asserting the category appears exactly once, that its count is both of them,
+that no category appears twice, and that every chip still agrees with the
+listing it links to.
+
+Before the fix it reports `accessories appears 2 times`.
+
+### 6. The honest limitation
+
+The same shadowing pattern survives at one other place: `LIST_COLUMNS` still
+aliases the corrected expression `AS category_slug` for the row mapper. That
+one is safe today because no `GROUP BY` or `ORDER BY` refers to it — which
+is a fact about the current queries, not a property of the name. Every
+`GROUP BY` and `ORDER BY` in `read.ts` was read during this fix; `brands()`
+groups by a plain column and is unaffected.
+
+### 7. The brand subject, checked rather than assumed
+
+`brands()` reads `catalog_published_product.brand` directly and consults no
+override, which looked at first like INC-0010 on the other classification
+subject. It is not. Checked on production:
+
+- The feed's `brand` column says `Soundcore` for **all 217** live products.
+  It names the affiliate programme, not the manufacturer.
+- The classifier resolves the real one: soundcore 121, **Anker 63**, eufy 9,
+  AnkerWork 1, Nebula 1, and 22 it refuses to guess.
+- The public API does not call that column a brand. `/api/catalog/brands`
+  returns it as `advertisers`, beside `brandRulesVersion` and a note saying
+  what it is.
+- No brand facet is rendered on any page, and the product pages use the
+  **corrected** value: the bracelet's JSON-LD carries
+  `brand: "soundcore"` with `seller: "Soundcore"` as a separate field, and
+  its related cards read "Anker", "AnkerWork".
+
+So the two values are deliberately distinct and correctly labelled. Nothing
+is open here. It is written down because the shape invites the wrong
+conclusion, and the next person to notice it should not have to re-measure.
