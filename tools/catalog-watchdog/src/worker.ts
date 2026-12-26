@@ -38,9 +38,10 @@
  * no sender existed, which made it false — setting the secret would have done
  * nothing. It is true now.
  */
-import type { D1Like } from '../../../services/catalog/dist/worker.js';
+import type { AuditEvidence, D1Like } from '../../../services/catalog/dist/worker.js';
 import {
   alertDestinationRef,
+  AUDITED_PATHS,
   auditPublicClaims,
   catalogueTruth,
   boundEnvironment,
@@ -154,12 +155,18 @@ export default {
      * claim in this list.
      */
     let claims: Awaited<ReturnType<typeof auditPublicClaims>> = [];
+    let evidence: AuditEvidence = { outcome: 'failed', pages: 0, contradictions: 0 };
     try {
       claims = await auditPublicClaims({
         origin: PUBLIC_ORIGIN,
         fetcher: (url) => fetch(url, { headers: { 'user-agent': AUDIT_AGENT } }),
         truth: await catalogueTruth(db),
       });
+      evidence = {
+        outcome: 'audited',
+        pages: AUDITED_PATHS.length,
+        contradictions: claims.length,
+      };
       log({ at, cron: event.cron, outcome: 'audited', contradictions: claims.length });
     } catch (error) {
       claims = [
@@ -174,7 +181,7 @@ export default {
     }
 
     try {
-      const result = await runWatchdog(db, new Date(event.scheduledTime), claims);
+      const result = await runWatchdog(db, new Date(event.scheduledTime), claims, evidence);
       log({
         at,
         cron: event.cron,

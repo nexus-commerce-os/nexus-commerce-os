@@ -1,3 +1,4 @@
+export type { AuditEvidence } from './automation/watchdog.js';
 export {
   AUDITED_PATHS,
   auditPublicClaims,
