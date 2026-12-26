@@ -53,6 +53,16 @@ export interface PipelineObservation {
    * under rights we have not confirmed, or rights we know are gone that the
    * catalogue has not caught up with yet.
    */
+  /*
+   * PRODUCTS THAT CHANGED IDENTITY between the two newest generations: one
+   * product_id left the candidate set and another arrived carrying exactly
+   * the same title. Empty when nothing swapped, which is the normal case.
+   */
+  readonly identitySwaps: readonly {
+    readonly gone: string;
+    readonly arrived: string;
+    readonly title: string;
+  }[];
   readonly merchants: readonly {
     readonly id: string;
     readonly relationship: string;
@@ -77,7 +87,19 @@ export interface AlertCondition {
      * wrong at once on 2026-12-20, and every one had been true when it
      * shipped.
      */
-    | 'claim_contradicted';
+    | 'claim_contradicted'
+    /*
+     * THE SAME PRODUCT UNDER A NEW IDENTITY. Product identity keys on GTIN,
+     * and a merchant can change a GTIN on a listing it otherwise leaves
+     * alone. When that happens the old product_id stops being a candidate
+     * and a new one appears carrying the same title: one URL starts
+     * answering 404 while the identical product sells at another.
+     *
+     * Measured in production on 26 Dec 2026 — a soundcore P20i moved from
+     * gtin:00194644035815 to gtin:00194644296049 for one cycle and back
+     * twelve hours later. Nothing noticed, because nothing was looking.
+     */
+    | 'identity_swapped';
   readonly severity: 'warning' | 'critical';
   readonly detail: string;
 }
@@ -193,6 +215,32 @@ export function assess(observation: PipelineObservation, now: Date): readonly Al
       detail:
         `the most recent scheduled cycle (${observation.lastScheduledCycleAt ?? 'unknown time'}) ` +
         'finished with outcome "failed"',
+    });
+  }
+
+  /* ── the same product, wearing a different identity ── */
+  /*
+   * A WARNING, NOT CRITICAL, and the line is where the fix lives rather than
+   * how much it matters. Nothing here is broken: the publisher did exactly
+   * what it was told with the GTIN it was given. The merchant changed an
+   * identifier, and our identity model follows it. What is wrong is that a
+   * URL customers and search engines hold started answering 404 while the
+   * identical product sold at another address, and until now that happened
+   * in silence.
+   *
+   * Keyed on the pair, so the swap BACK raises its own alert rather than
+   * resolving the first one as if nothing had happened.
+   */
+  for (const swap of observation.identitySwaps ?? []) {
+    conditions.push({
+      key: `identity-swapped:${swap.gone}->${swap.arrived}`,
+      kind: 'identity_swapped',
+      severity: 'warning',
+      detail:
+        `"${swap.title}" left the catalogue as ${swap.gone} and returned as ` +
+        `${swap.arrived} in the newest generation. The product did not change; ` +
+        'its identifier did. The old URL now answers 404 while the same item ' +
+        'is published at the new one.',
     });
   }
 
@@ -450,6 +498,49 @@ export async function observe(db: Db): Promise<PipelineObservation> {
       active_offers: number;
     }>();
 
+  /*
+   * IDENTITY SWAPS BETWEEN THE TWO NEWEST GENERATIONS.
+   *
+   * Joined on TITLE, not on a slug stem, because the slug is truncated and
+   * two genuinely different products can share a truncated stem. An exact
+   * title match between a product_id that left and one that arrived in the
+   * same transition is the signature of a GTIN change on an otherwise
+   * unchanged listing.
+   *
+   * Measured against production on 26 Dec 2026: this query returns the one
+   * real P20i swap and NOTHING on the stable 43→44 transition, across 249
+   * candidates. A query that cannot tell a quiet day from a loud one is
+   * worse than none, so both directions were checked before it shipped.
+   *
+   * Only the two newest generations are compared. The candidate table keeps
+   * a handful of generations, so this answers "did identity move in the last
+   * cycle", not "has it ever moved".
+   */
+  const swaps = await db
+    .prepare(
+      `WITH gens AS (
+         SELECT DISTINCT generation FROM catalog_publication_candidate
+          ORDER BY generation DESC LIMIT 2
+       ),
+       newest AS (SELECT MAX(generation) AS g FROM gens),
+       prev   AS (SELECT MIN(generation) AS g FROM gens)
+       SELECT v.product_id AS gone, a.product_id AS arrived, v.title AS title
+         FROM catalog_publication_candidate AS v
+         JOIN catalog_publication_candidate AS a
+           ON a.title = v.title AND a.product_id <> v.product_id
+        WHERE v.generation = (SELECT g FROM prev)
+          AND a.generation = (SELECT g FROM newest)
+          AND (SELECT g FROM prev) <> (SELECT g FROM newest)
+          AND v.product_id NOT IN
+              (SELECT product_id FROM catalog_publication_candidate
+                WHERE generation = (SELECT g FROM newest))
+          AND a.product_id NOT IN
+              (SELECT product_id FROM catalog_publication_candidate
+                WHERE generation = (SELECT g FROM prev))
+        ORDER BY v.product_id`,
+    )
+    .all<{ gone: string; arrived: string; title: string }>();
+
   const removed = Number(imported?.offers_removed ?? 0);
   const before =
     removed + Number(imported?.offers_updated ?? 0) + Number(imported?.offers_unchanged ?? 0);
@@ -465,6 +556,11 @@ export async function observe(db: Db): Promise<PipelineObservation> {
       id: row.id,
       consecutiveFailures: Number(row.consecutive_failures ?? 0),
       lastFailureReason: row.last_failure_reason,
+    })),
+    identitySwaps: swaps.results.map((row) => ({
+      gone: String(row.gone),
+      arrived: String(row.arrived),
+      title: String(row.title),
     })),
     merchants: merchants.results.map((row) => ({
       id: row.id,
