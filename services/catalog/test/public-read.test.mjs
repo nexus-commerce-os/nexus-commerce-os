@@ -786,3 +786,164 @@ test('A SIBLING WITH NO COLOUR NAME IS DROPPED, because the name is the link', a
     '"also available in —" is not a link anybody can act on',
   );
 });
+
+/* ───────────── the correction layer reaches the listings ───────────── */
+
+/*
+ * A LISTING THAT IGNORES THE CORRECTION CONTRADICTS THE PRODUCT'S OWN PAGE.
+ *
+ * Measured on production, 2026-12-27: the bracelet
+ * gtin:00194644364342 carried an override moving it from the feed's
+ * "home-theater-projectors" to "accessories" with reason
+ * category_accessory_misfiled. Its detail page said
+ * "Products > Accessories" and linked /products/category/accessories —
+ * and that listing did not contain it, while the projector listing did.
+ */
+async function setCategory(db, productId, value, reviewState = 'automatic') {
+  await db
+    .prepare(
+      `INSERT INTO catalog_classification_override
+         (id, subject, product_id, source_value, normalised_value, basis, evidence,
+          rules_version, reason_code, review_state, decided_by, decided_at)
+       VALUES (?, 'category', ?, 'from-the-feed', ?, ?, 'fixture', 'classify-v1',
+               'category_accessory_misfiled', ?, 'rule:classify-v1',
+               '2026-12-27T00:00:00.000Z')
+       ON CONFLICT (subject, product_id) DO UPDATE SET
+         normalised_value = excluded.normalised_value,
+         basis = excluded.basis,
+         review_state = excluded.review_state`,
+    )
+    .bind(
+      `category:${productId}`,
+      productId,
+      value,
+      value === null ? 'unresolved' : 'rule',
+      reviewState,
+    )
+    .run();
+}
+
+async function clearCategory(db, productId) {
+  await db
+    .prepare(
+      `DELETE FROM catalog_classification_override
+        WHERE subject = 'category' AND product_id = ?`,
+    )
+    .bind(productId)
+    .run();
+}
+
+/** The feed's own slug for every fixture row, before any correction. */
+async function feedCategory(db, productId) {
+  const row = await db
+    .prepare(`SELECT category_slug FROM catalog_published_product WHERE product_id = ?`)
+    .bind(productId)
+    .first();
+  return row?.category_slug ?? null;
+}
+
+test('A CORRECTED PRODUCT IS LISTED UNDER THE CORRECTION, NOT THE FEED', async () => {
+  const { db, catalogue } = await world({ products: 4 });
+  const ids = await publishedIds(db);
+  const moved = ids[0];
+  const from = await feedCategory(db, moved);
+  assert.notEqual(from, null, 'the fixture must start in a category for this to mean anything');
+
+  await setCategory(db, moved, 'accessories');
+
+  const corrected = await catalogue.list({ category: 'accessories' });
+  assert.deepEqual(
+    corrected.items.map((item) => item.productId),
+    [moved],
+    'the corrected listing holds it',
+  );
+
+  const original = await catalogue.list({ category: from });
+  assert.ok(
+    !original.items.some((item) => item.productId === moved),
+    'and the feed\u2019s listing no longer does',
+  );
+
+  const detail = await catalogue.bySlug(corrected.items[0].slug);
+  assert.equal(
+    detail.categorySlug,
+    'accessories',
+    'the page and the listing must name the same category \u2014 that is the whole bug',
+  );
+});
+
+test('AN UNRESOLVED DECISION PUBLISHES NOTHING, it does not fall back to the feed', async () => {
+  /*
+   * The override table's own rule. A NULL normalised_value means the rules
+   * reached no conclusion; answering with the value the rules declined to
+   * endorse is exactly what the table exists to prevent.
+   */
+  const { db, catalogue } = await world({ products: 4 });
+  const ids = await publishedIds(db);
+  const unresolved = ids[0];
+  const from = await feedCategory(db, unresolved);
+
+  await setCategory(db, unresolved, null);
+
+  const original = await catalogue.list({ category: from });
+  assert.ok(
+    !original.items.some((item) => item.productId === unresolved),
+    'it is not in the feed\u2019s category',
+  );
+  const uncategorised = await catalogue.uncategorised();
+  assert.ok(uncategorised >= 1, 'it is counted as having no category at all');
+});
+
+test('WITH NO DECISION THE FEED STANDS, because nobody has ruled yet', async () => {
+  /*
+   * A product published in the hours between its import and the next
+   * classifier run has no override row. Treating that as "no category"
+   * would empty the hubs twice a day.
+   */
+  const { db, catalogue } = await world({ products: 4 });
+  const ids = await publishedIds(db);
+  const untouched = ids[0];
+  const from = await feedCategory(db, untouched);
+  await clearCategory(db, untouched);
+
+  const listed = await catalogue.list({ category: from });
+  assert.ok(
+    listed.items.some((item) => item.productId === untouched),
+    'the feed\u2019s value is still the answer',
+  );
+});
+
+test('A REJECTED DECISION RESTORES THE FEED, because the reviewer said so', async () => {
+  const { db, catalogue } = await world({ products: 4 });
+  const ids = await publishedIds(db);
+  const product = ids[0];
+  const from = await feedCategory(db, product);
+
+  await setCategory(db, product, null, 'rejected');
+
+  const listed = await catalogue.list({ category: from });
+  assert.ok(
+    listed.items.some((item) => item.productId === product),
+    'a rejected correction is not a correction',
+  );
+});
+
+test('THE HUB COUNTS AND THE LISTING AGREE AFTER A CORRECTION', async () => {
+  /*
+   * The hub prints a number beside each category. If it counted the feed's
+   * value while the listing filtered on the corrected one, the hub would
+   * promise products a visitor cannot find.
+   */
+  const { db, catalogue } = await world({ products: 4 });
+  const ids = await publishedIds(db);
+  await setCategory(db, ids[0], 'accessories');
+
+  const hub = await catalogue.categories();
+  for (const entry of hub) {
+    const listed = await catalogue.list({ category: entry.slug, limit: 100 });
+    assert.equal(typeof entry.count, 'number', 'the hub entry states a count');
+    assert.equal(listed.total, entry.count, `the hub and the listing disagree for ${entry.slug}`);
+  }
+  const accessories = hub.find((entry) => entry.slug === 'accessories');
+  assert.ok(accessories, 'the corrected category appears on the hub');
+});

@@ -700,3 +700,96 @@ surface, and only a test stands between it and a repeat.
 sentences. It is that this codebase has repeatedly shipped prose that outlived
 its facts, and the only detector that has ever worked is a person reading the
 live site. That step is still not automated and still not scheduled.
+
+---
+
+## INC-0010 — a product's own page sent visitors to a listing that denied it existed
+
+| Field | Value |
+| --- | --- |
+| **Date found** | 2026-12-27 |
+| **Severity** | Medium — no outage; the site contradicted itself in public, and the correction layer it was built around was half-applied |
+| **Status** | Fixed on this branch, tests and mutation controls green. **NOT yet deployed**: live production still contradicts itself as this is written |
+| **Fix** | this commit |
+
+**1. Summary.** `catalog_classification_override` exists because the merchant's
+own category field is wrong often enough to matter. The classifier writes a
+decision per product per cycle — 254 category decisions on production — and the
+PRODUCT DETAIL page has always applied them. Every LISTING read `category_slug`
+straight off the published row. The two surfaces disagreed where a visitor
+could see it:
+
+- `/products/soundcore-work-adjustable-wearable-bracelet-…-194644364342`
+  showed the breadcrumb `Products › Accessories` and offered exactly one
+  category link, `/products/category/accessories`.
+- `/products/category/accessories` did not contain the bracelet.
+- `/products/category/home-theater-projectors` did — a wearable bracelet
+  listed among five projectors costing up to USD 4999.
+
+**2. Impact.** Clicking the breadcrumb on a product's own page led to a listing
+that did not hold it. Four products were affected out of 217; three of them
+were listed nowhere at all, because their feed category was empty while the
+correction said `accessories`. The hub's own counts were computed from the feed
+value too, so the numbers were self-consistent and still wrong.
+
+**3. Root cause.** The correction was applied **per renderer** rather than
+where rows are read. `read.ts` returned the raw `category_slug`; the detail
+route separately called `classifications('category', …)` and substituted. Any
+surface that did not know to make that second call silently published the
+uncorrected value — and five of them did not: the listing filter, the listing
+cards, the category hub, the uncategorised count and the stats strip.
+
+**4. Why no test caught it.** Every test fixture published products whose feed
+category was already right, so the corrected and uncorrected answers were the
+same string and no assertion could tell them apart. The one test that did
+exercise an override — `category_accessory_misfiled` in
+`classification.test.mjs` — asserted that the DECISION was stored, which it
+was. Nothing asserted that a listing obeyed it.
+
+**5. Detection.** A tablet-width screenshot of
+`/products/category/home-theater-projectors` taken for an unrelated responsive
+audit. The bracelet was visible among the projectors. The database was then
+queried to confirm the override existed and said `accessories`, and both
+category listings were fetched to confirm which one held the product.
+
+**6. Fix.** One expression, used by every query that reads a category:
+
+- `CATEGORY_OVERRIDE_JOIN` / `EFFECTIVE_CATEGORY` in `read.ts`, applied to the
+  listing filter, the listing rows, `bySlug`, `categories()`, `uncategorised()`
+  and `stats()`.
+- `LIST_COLUMNS` now returns the corrected value **under the name
+  `category_slug`**, so a caller that already read that column gets the
+  corrected one without knowing this exists. Asking each renderer to remember
+  is what failed.
+- Three states, kept distinct: no override row → the feed's value stands
+  (a product imported before the classifier has run is not uncategorised);
+  an override with a value → that value; an override with NULL → publish
+  nothing, never fall back. A REJECTED decision is skipped, so the feed's
+  value stands again — a reviewer rejecting a correction is saying the
+  original was right.
+
+**7. Mutation controls.** Replacing `EFFECTIVE_CATEGORY` with the bare column —
+the exact defect — fails three of the five new tests: the corrected listing,
+the unresolved-is-not-a-fallback rule, and the hub/listing agreement. The hub
+test was first written with `entry.count ?? entry.n ?? listed.total`, which
+would have passed on a wrong property name; it was tightened to assert the
+count is a number before comparing it.
+
+**8. Verified.** 460 service tests and 252 web tests pass, prettier clean from
+the repo root, worker typecheck clean. Measured against production before the
+change: 217 live products, every one carrying a category override row, 4 whose
+effective category differs from the feed, and uncategorised falling 61 → 58.
+The four are a webcam tripod, replacement earpads, a travel case and the
+bracelet — every one an accessory, each with reason code
+`category_accessory_misfiled`.
+
+**9. What this did not fix.** The brand override is still applied per renderer
+in `catalog.ts`, the same shape as this defect; it is not known to be wrong
+anywhere, which is exactly what was true of the category one yesterday. The
+content audit added for INC-0009 compares numeric claims between pages and the
+catalogue; it does not compare MEMBERSHIP, so it could not have caught this and
+still cannot.
+
+**10. Honest limits.** This was found by looking at a screenshot, not by any
+check this project runs. The audit that exists would have reported a clean run
+on the day the bracelet sat among the projectors.
