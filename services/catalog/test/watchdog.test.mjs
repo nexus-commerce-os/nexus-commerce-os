@@ -780,3 +780,103 @@ test('TWO DIFFERENT PRODUCTS ARE NOT PAIRED, however alike their generations', a
   const seen = await observe(db);
   assert.deepEqual(seen.identitySwaps, [], 'different titles are different products');
 });
+
+/* ───────────────── a deploy that never said how it ended ───────────────── */
+
+/*
+ * The ledger writes `started` before activation and a terminal row after it.
+ * A `started` with no terminal partner means the script died between the two,
+ * or the database was unreachable when it tried to say so — and from the row
+ * alone, an aborted deploy and an activated one that failed to record itself
+ * are indistinguishable.
+ *
+ * Three such rows have been closed by hand (INC-0008, INC-0009, INC-0010),
+ * and INC-0010 named a watchdog condition as the obvious next step while
+ * deliberately not taking it in the same change. This is that step.
+ *
+ * Measured against production on 27 Dec 2026: exactly one row, id 49, `web`
+ * at 2026-12-20T02:51, unreconciled for a week.
+ */
+
+const openDeploy = { id: 49, worker: 'web', sha: '83aa6e4fbb57c0de', at: '2026-12-20T02:51:00Z' };
+
+test('AN UNFINISHED DEPLOY IS CRITICAL, and says not to assume either way', () => {
+  const conditions = assess({ ...healthy, unfinishedDeploys: [openDeploy] }, NOW);
+  assert.equal(conditions.length, 1, JSON.stringify(conditions));
+  const [only] = conditions;
+  assert.equal(only.kind, 'deploy_unfinished');
+  assert.equal(only.severity, 'critical', 'not knowing what is live is critical');
+  assert.ok(only.detail.includes('49'), 'the row to look at');
+  assert.ok(only.detail.includes('web'), 'the worker');
+  assert.ok(
+    /aborted .* activated|activated .* aborted/s.test(only.detail),
+    'and that the row cannot tell the two apart',
+  );
+});
+
+test('A CLOSED LEDGER RAISES NOTHING, and an omitted field is not a fault', () => {
+  assert.deepEqual(assess({ ...healthy, unfinishedDeploys: [] }, NOW), []);
+  assert.deepEqual(assess(healthy, NOW), []);
+});
+
+test('A DEPLOY IN PROGRESS IS NOT ABANDONED, through the database', async () => {
+  /*
+   * The grace period, which is the whole difficulty: every deploy is
+   * `started` for a while. Thirty minutes is longer than the deploy lock's
+   * own twenty, so a running deploy can never be reported as abandoned.
+   */
+  const db = createSqliteD1(await d1Schema());
+  const write = async (id, worker, sha, outcome, at) => {
+    await db
+      .prepare(
+        `INSERT INTO catalog_deployment
+           (id, worker, git_sha, shipping_branch, artifact_digest, holder, recorded_at, outcome)
+         VALUES (?,?,?, 'main', 'digest', 'deploy-test', ?, ?)`,
+      )
+      .bind(id, worker, sha, at, outcome)
+      .run();
+  };
+
+  /* Started four minutes ago: a deploy that is simply still running. */
+  await write(1, 'web', 'aaaaaaaaaaaa', 'started', hoursAgo(0.07));
+  const running = await observe(db, NOW);
+  assert.deepEqual(running.unfinishedDeploys, [], 'a deploy in progress is not a fault');
+
+  /* Started two hours ago and never closed. */
+  await write(2, 'web', 'bbbbbbbbbbbb', 'started', hoursAgo(2));
+  const stale = await observe(db, NOW);
+  assert.equal(stale.unfinishedDeploys.length, 1, JSON.stringify(stale.unfinishedDeploys));
+  assert.equal(stale.unfinishedDeploys[0].id, 2);
+
+  /* Closed by its own terminal row, and it stops being reported. */
+  await write(3, 'web', 'bbbbbbbbbbbb', 'activated', hoursAgo(1.9));
+  const closed = await observe(db, NOW);
+  assert.deepEqual(closed.unfinishedDeploys, [], 'a terminal row closes it');
+});
+
+test('A LATER DEPLOY OF A DIFFERENT COMMIT DOES NOT CLOSE AN EARLIER ONE', async () => {
+  /*
+   * The negative control for the matching rule. Matched on worker alone,
+   * tonight's four deploys would have closed the week-old orphan and the
+   * fault would have vanished without anyone looking at it.
+   */
+  const db = createSqliteD1(await d1Schema());
+  const write = async (id, worker, sha, outcome, at) => {
+    await db
+      .prepare(
+        `INSERT INTO catalog_deployment
+           (id, worker, git_sha, shipping_branch, artifact_digest, holder, recorded_at, outcome)
+         VALUES (?,?,?, 'main', 'digest', 'deploy-test', ?, ?)`,
+      )
+      .bind(id, worker, sha, at, outcome)
+      .run();
+  };
+
+  await write(1, 'web', 'oldoldoldold', 'started', hoursAgo(5));
+  await write(2, 'web', 'newnewnewnew', 'started', hoursAgo(3));
+  await write(3, 'web', 'newnewnewnew', 'activated', hoursAgo(2.9));
+
+  const seen = await observe(db, NOW);
+  assert.equal(seen.unfinishedDeploys.length, 1, JSON.stringify(seen.unfinishedDeploys));
+  assert.equal(seen.unfinishedDeploys[0].sha, 'oldoldoldold', 'the orphan, not the closed one');
+});

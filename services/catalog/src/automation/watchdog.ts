@@ -63,6 +63,16 @@ export interface PipelineObservation {
     readonly arrived: string;
     readonly title: string;
   }[];
+  /*
+   * DEPLOY LEDGER ROWS THAT OPENED AND NEVER CLOSED. Empty when every
+   * deploy said how it ended, which is the normal case.
+   */
+  readonly unfinishedDeploys: readonly {
+    readonly id: number;
+    readonly worker: string;
+    readonly sha: string;
+    readonly at: string;
+  }[];
   readonly merchants: readonly {
     readonly id: string;
     readonly relationship: string;
@@ -99,7 +109,19 @@ export interface AlertCondition {
      * gtin:00194644035815 to gtin:00194644296049 for one cycle and back
      * twelve hours later. Nothing noticed, because nothing was looking.
      */
-    | 'identity_swapped';
+    | 'identity_swapped'
+    /*
+     * A DEPLOY THAT NEVER SAID HOW IT ENDED. The ledger writes `started`
+     * before activation and a terminal row after it, so a `started` with no
+     * terminal partner means the script died between the two — or the
+     * database was unreachable when it tried to say so (INC-0010).
+     *
+     * Three such rows have been corrected BY HAND, which is precisely what
+     * a ledger meant to be trustworthy without hand-correction cannot rely
+     * on. One row has sat unreconciled since 20 Dec 2026 and nothing
+     * noticed.
+     */
+    | 'deploy_unfinished';
   readonly severity: 'warning' | 'critical';
   readonly detail: string;
 }
@@ -215,6 +237,31 @@ export function assess(observation: PipelineObservation, now: Date): readonly Al
       detail:
         `the most recent scheduled cycle (${observation.lastScheduledCycleAt ?? 'unknown time'}) ` +
         'finished with outcome "failed"',
+    });
+  }
+
+  /* ── a deploy that never said how it ended ── */
+  /*
+   * CRITICAL, unlike the identity swap, because this one is about not
+   * knowing. A `started` row with no terminal partner means either the
+   * deploy script died mid-flight or the database was unreachable when it
+   * tried to record the outcome — and from the row alone those are
+   * indistinguishable from a Worker that was activated and never recorded.
+   *
+   * Three such rows have been closed BY HAND (INC-0008, INC-0009,
+   * INC-0010). A ledger whose completeness depends on an operator noticing
+   * is not a ledger.
+   */
+  for (const deploy of observation.unfinishedDeploys ?? []) {
+    conditions.push({
+      key: `deploy-unfinished:${deploy.id}`,
+      kind: 'deploy_unfinished',
+      severity: 'critical',
+      detail:
+        `deployment ${deploy.id} (${deploy.worker}, ${deploy.sha.slice(0, 12)}) opened at ` +
+        `${deploy.at} and never recorded how it ended. Ask Cloudflare what is live ` +
+        'before assuming either way: the row cannot tell an aborted deploy from an ' +
+        'activated one that failed to write its outcome.',
     });
   }
 
@@ -419,7 +466,13 @@ interface Db {
   };
 }
 
-export async function observe(db: Db): Promise<PipelineObservation> {
+/*
+ * HOW LONG A DEPLOY MAY STAY OPEN. The deploy lock expires after 20 minutes,
+ * so anything still `started` after thirty is not a deploy in progress.
+ */
+export const UNFINISHED_DEPLOY_AFTER_MS = 30 * 60_000;
+
+export async function observe(db: Db, now: Date = new Date()): Promise<PipelineObservation> {
   const cycle = await db
     .prepare(
       `SELECT started_at, outcome FROM catalog_sync_cycle
@@ -541,6 +594,39 @@ export async function observe(db: Db): Promise<PipelineObservation> {
     )
     .all<{ gone: string; arrived: string; title: string }>();
 
+  /*
+   * DEPLOYS THAT OPENED A LEDGER ROW AND NEVER CLOSED IT.
+   *
+   * Matched on (worker, git_sha) with a LATER id carrying any outcome other
+   * than 'started'. Not on id alone: the same sha is deployed more than once
+   * (twice today), and not on worker alone: a later deploy of a DIFFERENT
+   * commit must not be read as closing an earlier one.
+   *
+   * A grace period, because a row is legitimately `started` while a deploy
+   * is running. Thirty minutes is longer than the deploy lock's own 20, so
+   * a deploy in progress is never reported as abandoned.
+   *
+   * Measured against production on 27 Dec 2026: exactly one row, id 49,
+   * `web` at 2026-12-20T02:51 — unreconciled for a week with nothing
+   * looking at it.
+   */
+  const unfinished = await db
+    .prepare(
+      `SELECT s.id AS id, s.worker AS worker, s.git_sha AS sha, s.recorded_at AS at
+         FROM catalog_deployment AS s
+        WHERE s.outcome = 'started'
+          AND s.recorded_at < ?
+          AND NOT EXISTS (
+                SELECT 1 FROM catalog_deployment AS t
+                 WHERE t.worker = s.worker
+                   AND t.git_sha = s.git_sha
+                   AND t.outcome <> 'started'
+                   AND t.id > s.id)
+        ORDER BY s.id`,
+    )
+    .bind(new Date(now.getTime() - UNFINISHED_DEPLOY_AFTER_MS).toISOString())
+    .all<{ id: number; worker: string; sha: string; at: string }>();
+
   const removed = Number(imported?.offers_removed ?? 0);
   const before =
     removed + Number(imported?.offers_updated ?? 0) + Number(imported?.offers_unchanged ?? 0);
@@ -556,6 +642,12 @@ export async function observe(db: Db): Promise<PipelineObservation> {
       id: row.id,
       consecutiveFailures: Number(row.consecutive_failures ?? 0),
       lastFailureReason: row.last_failure_reason,
+    })),
+    unfinishedDeploys: unfinished.results.map((row) => ({
+      id: Number(row.id),
+      worker: String(row.worker),
+      sha: String(row.sha),
+      at: String(row.at),
     })),
     identitySwaps: swaps.results.map((row) => ({
       gone: String(row.gone),
@@ -659,7 +751,11 @@ export async function runWatchdog(
   audit: AuditEvidence | null = null,
 ): Promise<WatchdogResult> {
   const stamp = now.toISOString();
-  const observation = await observe(db);
+  /*
+   * The watchdog's own clock, not the wall clock: the grace period for an
+   * unfinished deploy is measured from the moment this run claims to be.
+   */
+  const observation = await observe(db, now);
   const conditions = [...assess(observation, now), ...extra];
 
   const stored = await db
