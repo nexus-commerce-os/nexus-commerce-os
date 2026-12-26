@@ -91,8 +91,22 @@ test('AN ORDINARY CYCLE LEAVES CLASSIFICATION DECISIONS BEHIND', async () => {
   assert.equal(result.classificationError, null, 'the classifier must not have thrown');
   assert.notEqual(result.classification, null, 'and it must have reported what it did');
 
+  /*
+   * FOUR IDENTITIES, NAMED. Counting rows alone would let a subject vanish
+   * unnoticed as long as another one doubled, so the subjects themselves
+   * are asserted — and a NEW subject added later must come here and say so.
+   */
+  assert.deepEqual(
+    [...new Set(result.classification.map((report) => report.subject))].sort(),
+    ['brand', 'category', 'family', 'variant'],
+    'the cycle decides every identity the rules know',
+  );
   const written = result.classification.reduce((sum, report) => sum + report.written, 0);
-  assert.equal(written, TITLES.length * 2, 'one brand and one category decision per product');
+  assert.equal(
+    written,
+    TITLES.length * 4,
+    'one brand, category, family and variant decision per product',
+  );
 
   const brands = await decisions(db, 'brand');
   assert.equal(brands.get(TITLES[0]).normalised_value, 'Anker');
@@ -105,6 +119,25 @@ test('AN ORDINARY CYCLE LEAVES CLASSIFICATION DECISIONS BEHIND', async () => {
   for (const row of brands.values()) {
     assert.equal(row.source_value, 'Soundcore', 'and each records the value it replaced');
     assert.ok(row.evidence.length > 0);
+  }
+
+  /*
+   * FAMILY AND VARIANT, on the one title of the four that states a colour.
+   * The other three state none, and the rule must say so rather than invent
+   * one: a guessed family is a wrong sibling link on a live product page.
+   */
+  const families = await decisions(db, 'family');
+  const variants = await decisions(db, 'variant');
+  assert.equal(families.get(TITLES[2]).normalised_value, 'Video Doorbell E340 (Battery Powered)');
+  assert.equal(variants.get(TITLES[2]).normalised_value, 'Black');
+  for (const title of [TITLES[0], TITLES[1], TITLES[3]]) {
+    assert.equal(families.get(title).normalised_value, null, `${title} states no colourway`);
+    assert.equal(variants.get(title).normalised_value, null, `${title} states no colourway`);
+    assert.equal(families.get(title).basis, 'unresolved', 'and the row says so in the open');
+  }
+  for (const row of [...families.values(), ...variants.values()]) {
+    assert.equal(row.source_value, row.title, 'the title is the only source a split can have');
+    assert.equal(row.rules_version, 'variant-v1', 'recorded against the rules that decided it');
   }
 });
 
