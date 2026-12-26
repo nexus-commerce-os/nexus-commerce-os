@@ -749,6 +749,20 @@ shape is now at least *detectable* — it is a single query — and a watchdog
 condition for it is the obvious next step, deliberately not taken in the same
 change as the fix.
 
+**CLOSED 27 December 2026.** That condition now exists: `deploy_unfinished`,
+severity critical, raised for any `started` row with no terminal partner
+after a thirty-minute grace period — longer than the deploy lock's own
+twenty, so a deploy in progress is never reported as abandoned. Matched on
+(worker, git_sha) with a later id, not on worker alone: four deploys ran on
+26 December and matching by worker would have closed the orphan silently.
+
+Measured against production when it shipped: **exactly one row**, id 49,
+`web` at 2026-12-20T02:51, unreconciled for a week with nothing looking at
+it. It is still unreconciled — the condition reports it, it does not decide
+what was live, because the row genuinely cannot tell an aborted deploy from
+an activated one that failed to record its outcome. Ask Cloudflare, then
+close it.
+
 ---
 
 ## INC-0011 — a month of commission reports asked the wrong CJ host
