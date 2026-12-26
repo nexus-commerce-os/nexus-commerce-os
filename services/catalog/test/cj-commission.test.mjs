@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  CJ_COMMISSION_URL,
   commissionQuery,
   describeCommissionReport,
   fetchCommissionReport,
@@ -302,7 +303,17 @@ test('NOTHING HERE CREATES A CLICK OR AN ORDER: it only reads', async () => {
   await fetchCommissionReport({ ...BASE, fetchImpl });
 
   assert.equal(calls.length, 1, 'one request');
-  assert.equal(calls[0].url, 'https://ads.api.cj.com/query', 'to the reporting endpoint only');
+  /*
+   * This line read `ads.api.cj.com` and so guarded the bug instead of the
+   * behaviour: the product-feed host, which has no publisherCommissions
+   * field. The assertion the test is FOR is the one below it — that the
+   * request only ever reads. The host is corrected here, not relaxed.
+   */
+  assert.equal(
+    calls[0].url,
+    'https://commissions.api.cj.com/query',
+    'to the reporting endpoint only',
+  );
   assert.doesNotMatch(
     calls[0].options.body,
     /click|impression|createOrder|track/i,
@@ -543,4 +554,57 @@ test('a secret too short to be distinctive is left alone rather than mangling th
       "it turns the provider's explanation into mush, which is how this " +
       'guard was found',
   );
+});
+
+/* ─────────────── the address the question is sent to ─────────────── */
+
+/*
+ * CJ PUBLISHES SEVERAL GRAPHQL APIS ON SEPARATE HOSTS, and this module spent
+ * a month asking the wrong one.
+ *
+ * `ads.api.cj.com/query` is the Product Feed API. Commission Detail is a
+ * different API at `commissions.api.cj.com/query`, documented at
+ * developers.cj.com/graphql/reference/Commission Detail. This file imported
+ * the feed's URL constant and posted `publisherCommissions` to the
+ * product-feed schema, which has no such field.
+ *
+ * Production recorded the consequence twice a day, honestly, for a month:
+ * state `unknown`, reason "CJ answered HTTP 400". Nothing was fabricated —
+ * the pipeline was asking at an address that could not answer.
+ */
+test('A COMMISSION QUERY GOES TO THE COMMISSION API, not the product feed', async () => {
+  const { fetchImpl, calls } = answering(commissions([]));
+  await fetchCommissionReport({ ...BASE, fetchImpl });
+
+  assert.equal(calls.length, 1, 'exactly one request');
+  const url = new URL(calls[0].url);
+  assert.equal(url.host, 'commissions.api.cj.com', 'the Commission Detail API, as CJ documents it');
+  assert.equal(url.pathname, '/query');
+  assert.notEqual(
+    url.host,
+    'ads.api.cj.com',
+    'the product-feed host has no publisherCommissions field — that was the bug',
+  );
+});
+
+test('THE EXPORTED CONSTANT NAMES THE COMMISSION HOST', () => {
+  /*
+   * Asserted on the constant as well as on the call, so that re-importing
+   * the feed's URL cannot pass by accident if the call site is refactored.
+   */
+  assert.equal(CJ_COMMISSION_URL, 'https://commissions.api.cj.com/query');
+});
+
+test('THE WINDOW STAYS INSIDE CJ\u2019S DOCUMENTED 31-DAY LIMIT', () => {
+  /*
+   * CJ: "Date ranges of no more than 31 days are allowed in the arguments."
+   * A wider window is refused by the API, which would read as `unknown`
+   * forever — the same silence this fix removes.
+   */
+  const text = commissionQuery('8038031', '2026-11-26', '2026-12-26');
+  const since = new Date(/sincePostingDate: "([^"]+)"/.exec(text)[1]);
+  const before = new Date(/beforePostingDate: "([^"]+)"/.exec(text)[1]);
+  const days = (before - since) / 86_400_000;
+  assert.ok(days > 0, 'the window runs forwards');
+  assert.ok(days <= 31, `the window is ${days} days; CJ allows at most 31`);
 });

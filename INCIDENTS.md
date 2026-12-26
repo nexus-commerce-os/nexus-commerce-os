@@ -748,3 +748,117 @@ completeness depends on an operator noticing. The `started`-with-no-terminal
 shape is now at least *detectable* — it is a single query — and a watchdog
 condition for it is the obvious next step, deliberately not taken in the same
 change as the fix.
+
+---
+
+## INC-0011 — a month of commission reports asked the wrong CJ host
+
+**Date:** discovered 27 December 2026; in effect since commission reads began
+**Severity:** no outage, no wrong data published; earnings unmeasurable
+**Status:** fixed on `fix/cj-commission-endpoint`, not yet deployed
+
+### 1. What happened
+
+Every scheduled cycle, twice a day, `catalog_commission_report` recorded:
+
+```
+state='unknown'
+reason="CJ answered HTTP 400: a body with no GraphQL errors array (2…"
+credential_ref='CJ_PERSONAL_ACCESS_TOKEN'
+commission_count=NULL  commission_amount=NULL
+```
+
+Every row since the integration began says the same thing. One row, on
+24 December at 02:17, says HTTP 403 instead.
+
+So the site has been live and earning-capable for a month with **no
+measurement of whether it earns anything**.
+
+### 2. The defect
+
+CJ publishes several GraphQL APIs on **separate hosts**, each with its own
+schema. `cj-commission.ts` opened with:
+
+```ts
+import { CJ_QUERY_URL, USER_AGENT } from './cj-feed';
+```
+
+`CJ_QUERY_URL` is `https://ads.api.cj.com/query` — the **Product Feed** API,
+which `cj-feed.ts` uses correctly. Commission Detail is a different API at
+`https://commissions.api.cj.com/query`.
+
+The module posted a `publisherCommissions` query to the product-feed schema,
+which has no such field. CJ answered 400, correctly.
+
+The GraphQL document itself was right: `publisherCommissions(forPublishers:
+[…], sincePostingDate:…, beforePostingDate:…)`, matching CJ's published
+sample field for field. The publisher CID was right (`8038031`). The
+credential was right. Only the address was wrong.
+
+### 3. How it was noticed
+
+By reading the production table rather than the code — `SELECT state, reason
+FROM catalog_commission_report ORDER BY recorded_at DESC` — and then checking
+the endpoint against CJ's own documentation at
+`developers.cj.com/graphql/reference/Commission Detail`, which states the URL
+in its first line.
+
+It was not noticed by a test, an alert, or a dashboard.
+
+### 4. Why every gate let it through
+
+A test asserted the endpoint, and asserted the wrong one:
+
+```js
+assert.equal(calls[0].url, 'https://ads.api.cj.com/query', 'to the reporting endpoint only');
+```
+
+The test's purpose was to prove that asking for commissions creates no click
+or order. The URL was incidental to that purpose, written from the same
+mistaken premise as the code, and so it guarded the bug instead of the
+behaviour. A test written from the implementation cannot find a defect the
+implementation has.
+
+Nothing else could have caught it: every response was handled correctly. The
+module's design — `unknown` carries its reason, there is no fallback to zero
+— is why a month of failure produced a month of accurate records rather than
+a month of fabricated zeroes. That design worked. Nobody read the records.
+
+### 5. The fix
+
+`CJ_COMMISSION_URL` is now declared in `cj-commission.ts` and exported from
+both `index.ts` and `worker.ts` (INC-0001). It is a separate constant rather
+than a second import **because the two are different APIs**: sharing a name
+is what let one look like the other.
+
+### 6. What now catches it
+
+Three tests, and a mutation control for each. Pointing the constant back at
+`ads.api.cj.com` fails exactly three:
+
+- `A COMMISSION QUERY GOES TO THE COMMISSION API, not the product feed`
+- `THE EXPORTED CONSTANT NAMES THE COMMISSION HOST`
+- `NOTHING HERE CREATES A CLICK OR AN ORDER` (its URL line, corrected)
+
+A fourth asserts the reporting window stays inside CJ's documented 31-day
+limit, which is the next way this call could start answering `unknown`
+forever.
+
+### 7. The honest limitation
+
+**The shape of a successful response is still unverified against the live
+API.** No commission report has ever been parsed, because none has ever
+arrived. The parser follows CJ's published schema and reads every field
+defensively, so an unexpected answer becomes `unknown` with the reason
+attached rather than a zero. The first real call after deployment will
+either confirm the shape or name the field that disagrees.
+
+Fixing the address does not prove the account has reporting scope. A 403,
+such as the one on 24 December, would say it does not.
+
+### 8. Still open
+
+Until the corrected runner is deployed and one cycle has run, commission
+reporting remains **unknown**, and that is still the honest word for it.
+Zero sales and no visibility are indistinguishable from the outside, and
+nothing in this fix changes which of the two is true.
