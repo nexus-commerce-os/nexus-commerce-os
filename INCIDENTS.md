@@ -862,3 +862,91 @@ Until the corrected runner is deployed and one cycle has run, commission
 reporting remains **unknown**, and that is still the honest word for it.
 Zero sales and no visibility are indistinguishable from the outside, and
 nothing in this fix changes which of the two is true.
+
+---
+
+## INC-0012 — a live product 404'd for twelve hours because its GTIN changed
+
+**Date:** occurred 26 December 2026, 02:17–14:17 UTC; measured 27 December
+**Severity:** one product URL unreachable for one cycle; no wrong data served
+**Status:** detection shipped on `feat/watchdog-identity-swap`; the identity
+model itself is unchanged and the underlying issue stays open
+
+### 1. What happened
+
+`soundcore P20i True Wireless Earbuds … Light Blue` was published as
+`gtin:00194644035815` from generation 15 through 44. In generation 45 it was
+not a candidate at all; a product carrying the **identical title** appeared
+instead as `gtin:00194644296049`. Generation 46 reversed it.
+
+Measured on the live site on 27 December:
+
+```
+…-big-bass-light-bl-194644035815  →  200
+…-big-bass-light-bl-194644296049  →  404
+```
+
+For the twelve hours between those cycles, those two answers were swapped.
+A bookmark, a shared link or an indexed URL pointing at the first one found
+nothing, while the same earbuds sold at the second.
+
+### 2. The defect, and what is not one
+
+Product identity keys on GTIN. The merchant changed the GTIN on a listing it
+otherwise left alone, so the pipeline saw one product leave and another
+arrive — and did exactly what it is built to do.
+
+Nothing published was wrong. No price, no availability and no claim was ever
+incorrect. **The defect is that nobody could have known.** The candidate
+count was 249 in generations 43, 44, 45 and 46 alike; only the membership
+moved. No `catalog_publication_decision` row was written, because the product
+never reached a decision: a product absent from the feed's candidate set is
+not withdrawn by a rule, it simply is not there.
+
+That is the difference from the 98 recorded withdrawals, every one of which
+carries `no_active_offer`. This one carried nothing at all.
+
+### 3. How it was noticed
+
+By diffing candidate membership between consecutive generations, after the
+publication-interval table showed two products with gaps:
+
+```
+gtin:00194644035815   15-44 , 46-now
+gtin:00194644197148   42-42 , 45-now
+```
+
+The second has a recorded reason (`no_active_offer`, 23 December) and is the
+feed flapping, which is honest behaviour. The first had none, which is what
+made it worth following.
+
+### 4. The fix, and the limit of it
+
+A watchdog condition, `identity_swapped`. It compares the two newest
+generations and reports a product_id that left paired with one that arrived
+carrying the **same exact title**, keyed on the direction so the swap back
+raises its own alert instead of resolving the first.
+
+Joined on exact title, not on a slug stem: the slug is truncated, and two
+genuinely different P20i colours share a stem. Checked against production
+both ways before shipping — one row for the real transition, **zero** for the
+stable 43→44 one, across 249 candidates.
+
+Mutation controls: loosening the join fails the "two different products are
+not paired" test; removing the condition fails the two that raise it.
+
+**This does not fix the swap.** It makes a silent one audible within twelve
+hours. The identity model is unchanged, deliberately: keying a product on
+something other than GTIN risks merging distinct variants, which is worse
+than a URL that is briefly wrong, and is not a change to make in the same
+session as four others.
+
+### 5. Still open
+
+- A GTIN change still withdraws a product and publishes a new one. The old
+  URL still 404s rather than redirecting.
+- The candidate table keeps only a handful of generations, so the watchdog
+  answers "did identity move last cycle", not "has it ever moved". How often
+  this happened before 23 December cannot be recovered.
+- `docs/engineering/catalogue-reconciliation.md` holds the design for the
+  real fix. It remains undone.

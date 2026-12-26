@@ -22,6 +22,7 @@ import {
   SHRINK_SHARE,
   SOURCE_FAILING_AFTER,
   assess,
+  observe,
   plan,
   recordHeartbeat,
   runWatchdog,
@@ -632,4 +633,150 @@ test('an unreadable verified_at is never silently treated as recent', () => {
   );
   assert.equal(conditions.length, 1);
   assert.match(conditions[0].detail, /unreadable/);
+});
+
+/* ───────────────── the same product under a new identity ───────────────── */
+
+/*
+ * MEASURED IN PRODUCTION on 26 December 2026. A soundcore P20i was published
+ * as gtin:00194644035815 through generation 44, appeared in generation 45 as
+ * gtin:00194644296049 with the identical title, and returned to the first id
+ * in generation 46. For twelve hours the first URL answered 404 while the
+ * same earbuds sold at the second.
+ *
+ * Product identity keys on GTIN; the merchant changed the GTIN on a listing
+ * it otherwise left alone. The publisher behaved correctly throughout. What
+ * was missing was anyone noticing, which is what these tests are for.
+ */
+
+const swap = {
+  gone: 'gtin:00194644035815',
+  arrived: 'gtin:00194644296049',
+  title: 'soundcore P20i True Wireless Earbuds, 10mm Drivers with Big Bass Light Blue',
+};
+
+test('AN IDENTITY SWAP IS RAISED, naming both identities', () => {
+  const conditions = assess({ ...healthy, identitySwaps: [swap] }, NOW);
+  assert.equal(conditions.length, 1, JSON.stringify(conditions));
+  const [only] = conditions;
+  assert.equal(only.kind, 'identity_swapped');
+  assert.equal(only.severity, 'warning');
+  assert.ok(only.detail.includes(swap.gone), 'the identity that left');
+  assert.ok(only.detail.includes(swap.arrived), 'the identity that arrived');
+  assert.ok(only.detail.includes('404'), 'and what it costs a customer');
+});
+
+test('NO SWAP RAISES NOTHING, and an omitted field is not a swap', () => {
+  /*
+   * Both spellings, because the healthy fixture omits the field entirely and
+   * a JavaScript caller may too. A watchdog that throws on a missing field
+   * reports nothing at all, which looks exactly like health.
+   */
+  assert.deepEqual(assess({ ...healthy, identitySwaps: [] }, NOW), []);
+  assert.deepEqual(assess(healthy, NOW), []);
+});
+
+test('THE SWAP BACK IS ITS OWN ALERT, not a resolution of the first', () => {
+  /*
+   * The key carries the direction. Keyed on the product alone, the return
+   * trip would match the open alert and be treated as "still the same
+   * fault" — so a merchant flipping an identifier twice a day would raise
+   * one alert in December and nothing ever again.
+   */
+  const out = assess({ ...healthy, identitySwaps: [swap] }, NOW);
+  const back = assess(
+    { ...healthy, identitySwaps: [{ ...swap, gone: swap.arrived, arrived: swap.gone }] },
+    NOW,
+  );
+  assert.notEqual(out[0].key, back[0].key, 'the two directions are different alerts');
+});
+
+/*
+ * The candidate table references a generation and a product, and the sqlite
+ * harness enforces those keys exactly as D1 does. Writing the parents is not
+ * ceremony: a fixture that could not exist in production would prove nothing
+ * about a query that runs there.
+ */
+async function candidateWriter(db) {
+  const seenGenerations = new Set();
+  const seenProducts = new Set();
+  return async function candidate(generation, productId, title) {
+    if (!seenGenerations.has(generation)) {
+      seenGenerations.add(generation);
+      await db
+        .prepare(
+          /*
+           * `completed_at` is not decoration: the table CHECKs that exactly
+           * the building generations lack one. A 'live' row without it is a
+           * row production could never hold.
+           */
+          `INSERT INTO catalog_publication_generation
+             (generation, status, started_at, completed_at)
+           VALUES (?, 'live', ?, ?)`,
+        )
+        .bind(generation, hoursAgo(4), hoursAgo(4))
+        .run();
+    }
+    if (!seenProducts.has(productId)) {
+      seenProducts.add(productId);
+      await db
+        .prepare(
+          `INSERT INTO catalog_product (id, slug, title, created_at, updated_at)
+           VALUES (?,?,?,?,?)`,
+        )
+        /* The slug index is unique, so each product needs its own. */
+        .bind(productId, `slug-${productId}`, title, hoursAgo(4), hoursAgo(4))
+        .run();
+    }
+    await db
+      .prepare(
+        `INSERT INTO catalog_publication_candidate
+           (generation, product_id, slug, title, data_verified_at, search_text,
+            offer_count, eligible, reason_code)
+         VALUES (?,?,?,?,?,?,1,1,'eligible')`,
+      )
+      .bind(generation, productId, `slug-${productId}`, title, hoursAgo(3), title.toLowerCase())
+      .run();
+  };
+}
+
+test('A SWAP IS FOUND THROUGH THE DATABASE, and a quiet generation is not', async () => {
+  /*
+   * The SQL, not the judgement. This is the half that cannot be unit-tested
+   * away: the query joins on exact title across the two newest generations,
+   * and it was checked against production both ways before it shipped — one
+   * row for the real P20i transition, zero for the stable 43→44 one.
+   */
+  const db = createSqliteD1(await d1Schema());
+  const candidate = await candidateWriter(db);
+
+  /* A quiet pair of generations: the same identity in both. */
+  await candidate(44, swap.gone, swap.title);
+  await candidate(45, swap.gone, swap.title);
+  const quiet = await observe(db);
+  assert.deepEqual(quiet.identitySwaps, [], 'nothing moved, so nothing is reported');
+
+  /* Generation 46 carries the same title under a different id. */
+  await candidate(46, swap.arrived, swap.title);
+  const moved = await observe(db);
+  assert.equal(moved.identitySwaps.length, 1, JSON.stringify(moved.identitySwaps));
+  assert.equal(moved.identitySwaps[0].gone, swap.gone);
+  assert.equal(moved.identitySwaps[0].arrived, swap.arrived);
+});
+
+test('TWO DIFFERENT PRODUCTS ARE NOT PAIRED, however alike their generations', async () => {
+  /*
+   * The negative control the production check could not give: a product that
+   * genuinely left and an unrelated one that genuinely arrived. Joined on a
+   * slug stem rather than the full title, this would pair them and report a
+   * swap that never happened — withdrawing attention from the real ones.
+   */
+  const db = createSqliteD1(await d1Schema());
+  const candidate = await candidateWriter(db);
+
+  await candidate(45, 'gtin:00000000000001', 'soundcore P20i True Wireless Earbuds, Pink');
+  await candidate(46, 'gtin:00000000000002', 'soundcore P20i True Wireless Earbuds, Navy Blue');
+
+  const seen = await observe(db);
+  assert.deepEqual(seen.identitySwaps, [], 'different titles are different products');
 });
