@@ -892,10 +892,24 @@ is a fact about the current queries, not a property of the name. Every
 `GROUP BY` and `ORDER BY` in `read.ts` was read during this fix; `brands()`
 groups by a plain column and is unaffected.
 
-### 7. Still open
+### 7. The brand subject, checked rather than assumed
 
-`brands()` reads `catalog_published_product.brand` directly and does not
-consult the brand overrides at all. That is not this bug and not a
-regression — it predates both — but it is the same shape as INC-0010 on the
-other classification subject, and it has not been checked against what the
-product pages display.
+`brands()` reads `catalog_published_product.brand` directly and consults no
+override, which looked at first like INC-0010 on the other classification
+subject. It is not. Checked on production:
+
+- The feed's `brand` column says `Soundcore` for **all 217** live products.
+  It names the affiliate programme, not the manufacturer.
+- The classifier resolves the real one: soundcore 121, **Anker 63**, eufy 9,
+  AnkerWork 1, Nebula 1, and 22 it refuses to guess.
+- The public API does not call that column a brand. `/api/catalog/brands`
+  returns it as `advertisers`, beside `brandRulesVersion` and a note saying
+  what it is.
+- No brand facet is rendered on any page, and the product pages use the
+  **corrected** value: the bracelet's JSON-LD carries
+  `brand: "soundcore"` with `seller: "Soundcore"` as a separate field, and
+  its related cards read "Anker", "AnkerWork".
+
+So the two values are deliberately distinct and correctly labelled. Nothing
+is open here. It is written down because the shape invites the wrong
+conclusion, and the next person to notice it should not have to re-measure.
