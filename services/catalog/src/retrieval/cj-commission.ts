@@ -30,7 +30,29 @@
  * click, no impression, no order is created by asking — which is both the
  * network's rule and the only honest way to find out whether a site earns.
  */
-import { CJ_QUERY_URL, USER_AGENT } from './cj-feed';
+import { USER_AGENT } from './cj-feed';
+
+/*
+ * COMMISSION DATA LIVES AT ITS OWN HOST, and this file spent a month asking
+ * the wrong one.
+ *
+ * CJ publishes several GraphQL APIs on separate hosts, each with its own
+ * schema. `ads.api.cj.com/query` serves the Product Feed API — the one
+ * `cj-feed.ts` uses, correctly. Commission Detail is a DIFFERENT API at
+ * `commissions.api.cj.com/query`, documented at
+ * https://developers.cj.com/graphql/reference/Commission%20Detail
+ *
+ * This module imported CJ_QUERY_URL from cj-feed and posted a
+ * `publisherCommissions` query to the product-feed schema, which has no such
+ * field. CJ answered HTTP 400 on every cycle from the day commission reads
+ * began — twice a day, recorded faithfully as `unknown` with the reason
+ * attached. Nothing was lost and nothing was fabricated; the pipeline was
+ * simply asking a question at an address that could not answer it.
+ *
+ * It is a separate constant rather than a second import BECAUSE the two are
+ * different APIs. Sharing the name is what made one look like the other.
+ */
+export const CJ_COMMISSION_URL = 'https://commissions.api.cj.com/query';
 
 /** A money amount as CJ states it: minor units are not assumed. */
 export interface CommissionAmount {
@@ -256,7 +278,7 @@ export async function fetchCommissionReport(query: CommissionQuery): Promise<Com
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), query.timeoutMs ?? 30_000);
   try {
-    response = await doFetch(CJ_QUERY_URL, {
+    response = await doFetch(CJ_COMMISSION_URL, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${query.token}`,
