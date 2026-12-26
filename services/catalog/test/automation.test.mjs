@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  recordHeartbeat,
   GenerationPublisher,
   importFeedArchive,
   D1OfferStore,
@@ -539,4 +540,65 @@ test('a rolled-back catalogue is what the public sees, and the next cycle still 
     `expected a clean publish, got ${JSON.stringify(next.rejected)}`,
   );
   assert.equal((await publicCatalogue(db)).length, 2);
+});
+
+test('A CLEAN AUDIT PROVES IT LOOKED, rather than looking like silence', async () => {
+  /*
+   * The audit logs one line per run, and that line exists only while
+   * somebody is tailing the Worker. An attempt to tail it timed out
+   * before it ever attached, which left no way to tell "ran and found
+   * nothing" apart from "is not running at all" — both are silence, and
+   * one of them is a broken audit.
+   *
+   * So the run records what it checked. Three states, because NULL means
+   * a build that predates the audit and that is a real third answer.
+   */
+  const db = createSqliteD1(await d1Schema());
+
+  await recordHeartbeat(db, new Date('2026-12-26T09:41:11.000Z'), 0, 'checked', {
+    outcome: 'audited',
+    pages: 5,
+    contradictions: 0,
+  });
+  const clean = await db
+    .prepare(
+      `SELECT outcome, audit_outcome, audit_pages, audit_contradictions
+         FROM catalog_watchdog_run WHERE id = 1`,
+    )
+    .first();
+  assert.equal(clean.outcome, 'checked');
+  assert.equal(clean.audit_outcome, 'audited', 'it ran');
+  assert.equal(clean.audit_pages, 5, 'and this many pages were actually fetched');
+  assert.equal(clean.audit_contradictions, 0, 'and found nothing wrong');
+
+  await recordHeartbeat(db, new Date('2026-12-26T10:41:11.000Z'), 1, 'checked', {
+    outcome: 'failed',
+    pages: 0,
+    contradictions: 0,
+  });
+  const broken = await db
+    .prepare(`SELECT audit_outcome, audit_pages FROM catalog_watchdog_run WHERE id = 1`)
+    .first();
+  assert.equal(broken.audit_outcome, 'failed', 'a failure is not a clean run');
+  assert.equal(broken.audit_pages, 0);
+
+  await recordHeartbeat(db, new Date('2026-12-26T11:41:11.000Z'), 0, 'checked');
+  const absent = await db
+    .prepare(`SELECT audit_outcome FROM catalog_watchdog_run WHERE id = 1`)
+    .first();
+  assert.equal(absent.audit_outcome, null, 'a build without the audit says so, rather than lying');
+});
+
+test('THE DATABASE REFUSES AN AUDIT OUTCOME IT DOES NOT UNDERSTAND', async () => {
+  const db = createSqliteD1(await d1Schema());
+  await assert.rejects(
+    db
+      .prepare(
+        `INSERT INTO catalog_watchdog_run (id, last_checked_at, conditions_open, outcome,
+           audit_outcome) VALUES (2, '2026-12-26T00:00:00.000Z', 0, 'checked', 'probably fine')`,
+      )
+      .bind()
+      .run(),
+    'only audited, failed or NULL may be stored',
+  );
 });

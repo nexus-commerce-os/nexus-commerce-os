@@ -489,22 +489,53 @@ export async function observe(db: Db): Promise<PipelineObservation> {
  * Recorded AFTER the alert writes, deliberately. A heartbeat stamped before
  * the work would report a living watchdog whose writes were failing.
  */
+/*
+ * WHAT THE CONTENT AUDIT DID, WHERE SOMEONE CAN SEE IT.
+ *
+ * The audit logs one line per run, and that line exists only while
+ * somebody is tailing the Worker. An attempt to tail it timed out before
+ * it ever attached, which left no way to tell "the audit ran and found
+ * nothing" apart from "the audit is not running at all" — both are
+ * silence.
+ *
+ * NULL means a build that predates the audit, which is a third state
+ * again, and the reason this is not a boolean.
+ */
+export interface AuditEvidence {
+  readonly outcome: 'audited' | 'failed';
+  readonly pages: number;
+  readonly contradictions: number;
+}
+
 export async function recordHeartbeat(
   db: Db,
   now: Date,
   open: number,
   outcome: 'checked' | 'refused',
+  audit: AuditEvidence | null = null,
 ): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO catalog_watchdog_run (id, last_checked_at, conditions_open, outcome)
-       VALUES (1, ?, ?, ?)
+      `INSERT INTO catalog_watchdog_run
+         (id, last_checked_at, conditions_open, outcome,
+          audit_outcome, audit_pages, audit_contradictions)
+       VALUES (1, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET
          last_checked_at = excluded.last_checked_at,
          conditions_open = excluded.conditions_open,
-         outcome = excluded.outcome`,
+         outcome = excluded.outcome,
+         audit_outcome = excluded.audit_outcome,
+         audit_pages = excluded.audit_pages,
+         audit_contradictions = excluded.audit_contradictions`,
     )
-    .bind(now.toISOString(), open, outcome)
+    .bind(
+      now.toISOString(),
+      open,
+      outcome,
+      audit === null ? null : audit.outcome,
+      audit === null ? null : audit.pages,
+      audit === null ? null : audit.contradictions,
+    )
     .run();
 }
 
@@ -528,6 +559,8 @@ export async function runWatchdog(
    * and resolved never.
    */
   extra: readonly AlertCondition[] = [],
+  /* Recorded alongside the heartbeat, so a clean run proves it looked. */
+  audit: AuditEvidence | null = null,
 ): Promise<WatchdogResult> {
   const stamp = now.toISOString();
   const observation = await observe(db);
@@ -626,7 +659,7 @@ export async function runWatchdog(
    * this line is never reached and the heartbeat goes stale — which is the
    * signal, not a loss.
    */
-  await recordHeartbeat(db, now, open, 'checked');
+  await recordHeartbeat(db, now, open, 'checked', audit);
 
   return {
     raised: decided.raise,
