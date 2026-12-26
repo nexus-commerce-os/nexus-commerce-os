@@ -29,15 +29,77 @@ import { type ProductSort, orderByFor } from './sort.js';
  */
 const LIVE_WINDOW = 'first_generation <= ? AND (last_generation IS NULL OR last_generation >= ?)';
 
+/*
+ * THE CATEGORY A LISTING MUST USE, which is not always the one the feed sent.
+ *
+ * `catalog_classification_override` exists because the merchant's own
+ * category field is wrong often enough to matter. The correction layer writes
+ * a decision per product per cycle, and the DETAIL page has always applied it
+ * — but every LISTING read `category_slug` straight off the published row, so
+ * the two surfaces disagreed in public:
+ *
+ *   /products/<the bracelet>            said "Products > Accessories"
+ *   /products/category/accessories      did not contain it
+ *   /products/category/home-theater-projectors  did
+ *
+ * A visitor who clicked the breadcrumb on a product's own page arrived at a
+ * listing that denied the product was there. Applying the correction in ONE
+ * place — here, where rows are read — is what stops a future surface from
+ * forgetting to, which is how this happened in the first place.
+ *
+ * THREE CASES, AND THEY ARE NOT THE SAME:
+ *   no override row          the feed's value stands. A product published
+ *                            before the classifier has seen it is not
+ *                            uncategorised; nobody has ruled yet.
+ *   override with a value    that value, and only it.
+ *   override with NULL       PUBLISH NOTHING. Not "fall back to the feed" —
+ *                            falling back is the behaviour the table exists
+ *                            to stop. The product is uncategorised.
+ *
+ * A REJECTED decision is skipped entirely, so the feed's value stands again:
+ * a reviewer who rejects a correction is saying the original was right. The
+ * schema already forbids a rejected row from carrying a value, so this is the
+ * second line of that defence, matching `variantSiblings`.
+ */
+const CATEGORY_OVERRIDE_JOIN = (alias: string) =>
+  `LEFT JOIN catalog_classification_override AS category_ov
+     ON category_ov.product_id = ${alias}.product_id
+    AND category_ov.subject = 'category'
+    AND category_ov.review_state <> 'rejected'`;
+
+const EFFECTIVE_CATEGORY = (alias: string) =>
+  `CASE WHEN category_ov.product_id IS NULL
+        THEN ${alias}.category_slug
+        ELSE category_ov.normalised_value END`;
+
 /** One line of a product sitemap: the page, and when it last really changed. */
 export interface SitemapEntry {
   readonly slug: string;
   readonly lastModified: string | null;
 }
 
-/** The columns the list page needs, denormalised so a listing needs no join. */
-const LIST_COLUMNS =
-  'product_id, slug, title, brand, category_slug, data_verified_at, from_price_minor, from_currency, offer_count';
+/**
+ * The columns the list page needs, denormalised so a listing needs no join
+ * for anything but the correction layer.
+ *
+ * `category_slug` is the CORRECTED value under its original name, so every
+ * caller that already read `category_slug` gets the corrected one without
+ * knowing this exists. That is deliberate: the previous arrangement asked
+ * each renderer to remember to apply the override, and one of them forgot
+ * in public.
+ */
+const LIST_COLUMNS = (alias: string) =>
+  [
+    `${alias}.product_id`,
+    `${alias}.slug`,
+    `${alias}.title`,
+    `${alias}.brand`,
+    `${EFFECTIVE_CATEGORY(alias)} AS category_slug`,
+    `${alias}.data_verified_at`,
+    `${alias}.from_price_minor`,
+    `${alias}.from_currency`,
+    `${alias}.offer_count`,
+  ].join(', ');
 
 export interface PublishedProduct {
   readonly productId: string;
@@ -239,7 +301,8 @@ export class PublicCatalogue {
     if (query.category) {
       // Prefix match, so `home` also returns `home/drinkware`. The trailing
       // separator stops `home` matching `homeware`.
-      where.push('(category_slug = ? OR category_slug LIKE ?)');
+      const effective = EFFECTIVE_CATEGORY('catalog_published_product');
+      where.push(`(${effective} = ? OR ${effective} LIKE ?)`);
       bind.push(query.category, `${escapeLike(query.category)}/%`);
     }
     if (query.brand) {
@@ -322,13 +385,19 @@ export class PublicCatalogue {
     const order = orderByFor(query.sort ?? 'title', { phrase });
 
     const counted = await this.db
-      .prepare(`SELECT COUNT(*) AS n FROM catalog_published_product WHERE ${clause}`)
+      .prepare(
+        `SELECT COUNT(*) AS n FROM catalog_published_product
+           ${CATEGORY_OVERRIDE_JOIN('catalog_published_product')}
+          WHERE ${clause}`,
+      )
       .bind(...bind)
       .first<{ n: number }>();
 
     const rows = await this.db
       .prepare(
-        `SELECT ${LIST_COLUMNS} FROM catalog_published_product
+        `SELECT ${LIST_COLUMNS('catalog_published_product')}
+           FROM catalog_published_product
+           ${CATEGORY_OVERRIDE_JOIN('catalog_published_product')}
           WHERE ${clause} ORDER BY ${order.sql} LIMIT ? OFFSET ?`,
       )
       .bind(...bind, ...order.bind, limit, offset)
@@ -361,18 +430,21 @@ export class PublicCatalogue {
     if (live === null) return [];
     const rows = await this.db
       .prepare(
-        `SELECT p.category_slug AS slug, COALESCE(c.name, p.category_slug) AS name,
+        `SELECT ${EFFECTIVE_CATEGORY('p')} AS category_slug,
+                COALESCE(c.name, ${EFFECTIVE_CATEGORY('p')}) AS name,
                 COUNT(*) AS n
            FROM catalog_published_product AS p
-           LEFT JOIN catalog_category AS c ON c.slug = p.category_slug
-          WHERE ${LIVE_WINDOW} AND p.category_slug IS NOT NULL
-          GROUP BY p.category_slug, name
+           ${CATEGORY_OVERRIDE_JOIN('p')}
+           LEFT JOIN catalog_category AS c ON c.slug = ${EFFECTIVE_CATEGORY('p')}
+          WHERE ${LIVE_WINDOW} AND ${EFFECTIVE_CATEGORY('p')} IS NOT NULL
+            AND ${EFFECTIVE_CATEGORY('p')} <> ''
+          GROUP BY category_slug, name
           ORDER BY name`,
       )
       .bind(live, live)
       .all<Record<string, unknown>>();
     return rows.results.map((row) => ({
-      slug: String(row.slug),
+      slug: String(row.category_slug),
       name: String(row.name),
       count: exactInteger(row.n, 'count'),
     }));
@@ -617,7 +689,9 @@ export class PublicCatalogue {
     const row = await this.db
       .prepare(
         `SELECT COUNT(*) AS n FROM catalog_published_product AS p
-          WHERE ${LIVE_WINDOW} AND (p.category_slug IS NULL OR p.category_slug = '')`,
+           ${CATEGORY_OVERRIDE_JOIN('p')}
+          WHERE ${LIVE_WINDOW}
+            AND (${EFFECTIVE_CATEGORY('p')} IS NULL OR ${EFFECTIVE_CATEGORY('p')} = '')`,
       )
       .bind(live, live)
       .first<Record<string, unknown>>();
@@ -884,8 +958,10 @@ export class PublicCatalogue {
 
     const row = await this.db
       .prepare(
-        `SELECT ${LIST_COLUMNS} FROM catalog_published_product
-          WHERE slug = ? AND ${LIVE_WINDOW} LIMIT 1`,
+        `SELECT ${LIST_COLUMNS('catalog_published_product')}
+           FROM catalog_published_product
+           ${CATEGORY_OVERRIDE_JOIN('catalog_published_product')}
+          WHERE catalog_published_product.slug = ? AND ${LIVE_WINDOW} LIMIT 1`,
       )
       .bind(slug, live, live)
       .first<Record<string, unknown>>();
@@ -1036,10 +1112,12 @@ export class PublicCatalogue {
     const row = await this.db
       .prepare(
         `SELECT COUNT(*) AS products,
-                COUNT(DISTINCT category_slug) AS categories,
-                COUNT(DISTINCT brand) AS brands,
-                MAX(data_verified_at) AS newest
-           FROM catalog_published_product WHERE ${LIVE_WINDOW}`,
+                COUNT(DISTINCT ${EFFECTIVE_CATEGORY('p')}) AS categories,
+                COUNT(DISTINCT p.brand) AS brands,
+                MAX(p.data_verified_at) AS newest
+           FROM catalog_published_product AS p
+           ${CATEGORY_OVERRIDE_JOIN('p')}
+          WHERE ${LIVE_WINDOW}`,
       )
       .bind(live, live)
       .first<Record<string, unknown>>();
