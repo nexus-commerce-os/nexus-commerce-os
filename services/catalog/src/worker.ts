@@ -1,4 +1,16 @@
 export {
+  AUDITED_PATHS,
+  auditPublicClaims,
+  catalogueTruth,
+  countClaims,
+} from './automation/content-audit.js';
+export type {
+  AuditDb,
+  AuditInput,
+  CatalogueTruth,
+  PageFetcher,
+} from './automation/content-audit.js';
+export {
   recordCommissionReportSql,
   redactSecrets,
   refusalDetail,

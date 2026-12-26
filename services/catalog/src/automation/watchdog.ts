@@ -65,7 +65,19 @@ export interface PipelineObservation {
 export interface AlertCondition {
   readonly key: string;
   readonly kind:
-    'missed_cron' | 'cycle_failed' | 'source_failing' | 'catalogue_shrank' | 'permission_stale';
+    | 'missed_cron'
+    | 'cycle_failed'
+    | 'source_failing'
+    | 'catalogue_shrank'
+    | 'permission_stale'
+    /*
+     * A PUBLIC CLAIM THAT THE CATALOGUE NO LONGER SUPPORTS. Raised by
+     * content-audit.ts, which compares the live pages against this
+     * database rather than against the repository. Four such claims were
+     * wrong at once on 2026-12-20, and every one had been true when it
+     * shipped.
+     */
+    | 'claim_contradicted';
   readonly severity: 'warning' | 'critical';
   readonly detail: string;
 }
@@ -504,10 +516,22 @@ export interface WatchdogResult {
 }
 
 /** Runs a check and records what it found. Returns what changed. */
-export async function runWatchdog(db: Db, now: Date): Promise<WatchdogResult> {
+export async function runWatchdog(
+  db: Db,
+  now: Date,
+  /*
+   * Findings from checks that need more than this database — today the
+   * content audit, which fetches the live pages. They are MERGED here
+   * rather than alerted on separately, so there is one place that decides
+   * what is new, what is still true and what has gone away. A second
+   * alerting path beside this one is how an alert ends up delivered twice
+   * and resolved never.
+   */
+  extra: readonly AlertCondition[] = [],
+): Promise<WatchdogResult> {
   const stamp = now.toISOString();
   const observation = await observe(db);
-  const conditions = assess(observation, now);
+  const conditions = [...assess(observation, now), ...extra];
 
   const stored = await db
     .prepare('SELECT key, resolved_at, seen_count FROM catalog_alert')
