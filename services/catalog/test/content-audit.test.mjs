@@ -180,6 +180,53 @@ test('a labelled total is checked on EVERY page, not only the listing', async ()
   assert.equal(found.length, 1, 'the label says what the figure counts, wherever it appears');
 });
 
+test('EVERY SPELLING OF A CLOSING TAG STILL HIDES THE SCRIPT BODY', async () => {
+  /*
+   * CodeQL rejected two regular-expression versions of the tag filter, and
+   * the second rejection is the one that mattered: `</script >` can be
+   * patched, but `</script\t\n bar>` says a regular expression cannot parse
+   * HTML at all. The scanner implements the spec rule instead — inside a
+   * raw-text element only `</` + the name + whitespace, `/` or `>` closes
+   * it — so these are not special cases to it, which is the point.
+   *
+   * Each body below hides a false product count. If any of them leaks, the
+   * audit raises a contradiction from a string no reader ever saw.
+   */
+  for (const closing of [
+    '</script>',
+    '</script >',
+    '</SCRIPT>',
+    '</script\t\n bar>',
+    '</script/>',
+  ]) {
+    const found = await audit({
+      '/faq': `<script>const copy = "999 products";${closing}<p>212 products</p>`,
+    });
+    assert.deepEqual(found, [], `a script closed with ${JSON.stringify(closing)} must stay hidden`);
+  }
+});
+
+test('MARKUP INSIDE A SCRIPT IS TEXT, NOT MARKUP', async () => {
+  /*
+   * The spec is explicit: nothing inside a raw-text element closes it
+   * except its own end tag. A `<p>` in a JavaScript string is a string.
+   */
+  const found = await audit({
+    '/faq': '<script>const t = "<p>999 products</p>";</script><p>212 products</p>',
+  });
+  assert.deepEqual(found, []);
+});
+
+test('an unterminated script hides everything after it', async () => {
+  /*
+   * There is no visible text after an unclosed script — a browser shows
+   * none either — and inventing some would mean auditing a page nobody can
+   * read.
+   */
+  const found = await audit({ '/faq': '<p>212 products</p><script>var x = "999 products";' });
+  assert.deepEqual(found, []);
+});
+
 test('A SCRIPT CLOSED AS "</script >" STILL HIDES ITS CONTENTS', async () => {
   /*
    * HTML allows whitespace before the `>` of a closing tag, and a pattern

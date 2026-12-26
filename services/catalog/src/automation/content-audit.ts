@@ -106,25 +106,79 @@ export async function catalogueTruth(db: AuditDb): Promise<CatalogueTruth> {
   };
 }
 
-/** Visible words only: a claim inside a script tag is not one a reader sees. */
+/*
+ * VISIBLE WORDS ONLY — WRITTEN AS A SCANNER, NOT A REGULAR EXPRESSION.
+ *
+ * Two versions of this were regular expressions, and CodeQL rejected both
+ * (js/bad-tag-filter, high). It was right twice, and the second rejection
+ * is the one that matters: `</script >` can be patched, but
+ * `</script\t\n bar>` says the real problem is that A REGULAR EXPRESSION
+ * CANNOT PARSE HTML. Patching the pattern again would be losing the
+ * argument more slowly.
+ *
+ * So this implements the actual rule instead of approximating it. Inside a
+ * raw-text element the HTML spec ends the element at `</` + the tag name +
+ * whitespace, `/` or `>` — nothing else closes it, and everything up to
+ * that point, including something that looks like markup, is text.
+ *
+ * Why it matters here and not merely in principle: anything left behind
+ * arrives as PROSE. JSON-LD carries product counts, and inline page data
+ * carries prices. A claim this module raises from a string no reader ever
+ * saw is a false finding, and false findings are the failure mode it was
+ * written to prevent.
+ */
+const RAW_TEXT = ['script', 'style'] as const;
+
+function closesRawText(html: string, at: number, tag: string): boolean {
+  if (!html.startsWith(`</`, at)) return false;
+  const name = html.slice(at + 2, at + 2 + tag.length).toLowerCase();
+  if (name !== tag) return false;
+  const next = html[at + 2 + tag.length];
+  /* End of input closes it too: an unterminated script has no visible text. */
+  return next === undefined || next === '>' || next === '/' || /\s/.test(next);
+}
+
 function visibleText(html: string): string {
-  /*
-   * `</script >` IS A VALID CLOSING TAG. HTML allows whitespace between the
-   * tag name and the `>`, and a pattern that insists on `</script>` leaves
-   * the whole script body in the "visible" text — which here means JSON-LD
-   * and inline page data arriving as prose, and a false contradiction
-   * raised from a string no reader ever sees.
-   *
-   * CodeQL (js/bad-tag-filter) caught this on the first version. Noise is
-   * the failure mode this module exists to avoid, so it is the one bug it
-   * can least afford.
-   */
-  return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+  const out: string[] = [];
+  let i = 0;
+  while (i < html.length) {
+    const char = html[i];
+
+    if (char !== '<') {
+      out.push(char);
+      i += 1;
+      continue;
+    }
+
+    /* A raw-text element: skip to its real end tag, keeping none of it. */
+    const opened = RAW_TEXT.find(
+      (tag) =>
+        html.slice(i + 1, i + 1 + tag.length).toLowerCase() === tag &&
+        /[\s/>]/.test(html[i + 1 + tag.length] ?? '>'),
+    );
+    if (opened !== undefined) {
+      /* Past the opening tag's own `>`, then to whatever closes the element. */
+      let j = html.indexOf('>', i);
+      if (j === -1) break;
+      j += 1;
+      while (j < html.length && !closesRawText(html, j, opened)) j += 1;
+      i = j;
+      out.push(' ');
+      continue;
+    }
+
+    /* Any other tag, comment or doctype: dropped, and it separates words. */
+    const close = html.indexOf('>', i);
+    if (close === -1) break;
+    out.push(' ');
+    i = close + 1;
+  }
+
+  return out
+    .join('')
     .replace(/&nbsp;/g, ' ')
-    .replace(/\s+/g, ' ');
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /*
