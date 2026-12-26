@@ -41,6 +41,8 @@
 import type { D1Like } from '../../../services/catalog/dist/worker.js';
 import {
   alertDestinationRef,
+  auditPublicClaims,
+  catalogueTruth,
   boundEnvironment,
   deliverAlerts,
   recordHeartbeat,
@@ -61,6 +63,20 @@ interface Env {
 }
 
 const REQUIRED_ENVIRONMENT = 'production';
+
+/*
+ * The site this audit reads. It is written here rather than read from the
+ * database because it is not a secret and not per-environment: the audit
+ * exists to check THE PUBLIC SITE, and pointing it somewhere else would
+ * make a clean result meaningless.
+ */
+const PUBLIC_ORIGIN = 'https://honesttotal.com';
+
+/*
+ * A plain client name. Our own crawler should be identifiable in our own
+ * logs, and it carries nothing about the founder or the project.
+ */
+const AUDIT_AGENT = 'HonestTotal-content-audit/1.0';
 
 /** One structured line per check: what it found, never anything secret. */
 function log(line: Record<string, unknown>): void {
@@ -119,8 +135,46 @@ export default {
       return;
     }
 
+    /*
+     * DOES THE SITE STILL SAY WHAT IS TRUE?
+     *
+     * Four public claims were wrong at once on 2026-12-20, and every one
+     * had been true when it shipped — the catalogue moved underneath prose
+     * that was accurate at the time. Nothing in the source was wrong, so
+     * no unit test could have caught it; only a check that runs BETWEEN
+     * deploys can.
+     *
+     * It fetches the live pages, not the repository, so a stale deploy is
+     * itself a finding instead of being invisible.
+     *
+     * ITS OWN FAILURE IS A FINDING, NOT A PASS. If the truth cannot be
+     * established — mid-publication, say — that is raised as a condition
+     * and the pipeline checks below still run. An audit that returned
+     * "nothing wrong" because it could not look would be the fifth false
+     * claim in this list.
+     */
+    let claims: Awaited<ReturnType<typeof auditPublicClaims>> = [];
     try {
-      const result = await runWatchdog(db, new Date(event.scheduledTime));
+      claims = await auditPublicClaims({
+        origin: PUBLIC_ORIGIN,
+        fetcher: (url) => fetch(url, { headers: { 'user-agent': AUDIT_AGENT } }),
+        truth: await catalogueTruth(db),
+      });
+      log({ at, cron: event.cron, outcome: 'audited', contradictions: claims.length });
+    } catch (error) {
+      claims = [
+        {
+          key: 'claim:audit-failed',
+          kind: 'claim_contradicted',
+          severity: 'warning',
+          detail: `the content audit could not run: ${(error as Error).message}`,
+        },
+      ];
+      log({ at, cron: event.cron, outcome: 'audit-failed', detail: (error as Error).message });
+    }
+
+    try {
+      const result = await runWatchdog(db, new Date(event.scheduledTime), claims);
       log({
         at,
         cron: event.cron,
