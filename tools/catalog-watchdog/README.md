@@ -144,7 +144,7 @@ second deployer cannot land on top of you. Every unknown refuses. Add
 `--dry-run` for the verdict and the artifact digest without uploading, and the
 deployed version is tagged with the commit sha.
 
-### The two checks it runs for you
+### The three checks it runs for you
 
 ```sh
 # 1. is the database the one the code expects?
@@ -155,6 +155,10 @@ node ../scripts/check-schema-drift.mjs tools/catalog-watchdog/wrangler.toml \
 #    export `undefined`, so a Worker can typecheck, deploy, and then throw)
 npx wrangler deploy --dry-run --outdir /tmp/watchdog-bundle
 node ../scripts/smoke-scheduled-worker.mjs /tmp/watchdog-bundle/worker.js
+
+# 3. does the committed migration ledger still match the database? (INC-0002)
+node ../scripts/d1-migration-ledger.mjs status --database honesttotal-catalog-prod \
+  --cwd apps/web --verify
 ```
 
 **Anything this Worker imports must be exported from

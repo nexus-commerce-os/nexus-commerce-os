@@ -121,6 +121,52 @@ re-running them is safe (`IF NOT EXISTS`, `INSERT OR IGNORE`).
 
 Applied to dev first, verified, then staging and production.
 
+### Which migrations have actually run
+
+`wrangler deploy` does not apply a migration and never will, so "what has run"
+is a fact about the database. It is recorded in **`catalog_schema_migration`**,
+one row per migration: the file name, a hash of its statements, a hash of its
+bytes, when it was applied and by what. `migrations-d1/applied.json` is a
+committed snapshot of that table, which is what lets the check run without
+credentials.
+
+```
+# offline — what CI runs; no wrangler, no session
+node tools/scripts/d1-migration-ledger.mjs check
+
+# apply what is pending AND record it, in one step
+node tools/scripts/d1-migration-ledger.mjs apply \
+  --database honesttotal-catalog-prod --cwd apps/web
+
+# read the live ledger; --verify fails if the snapshot disagrees with it
+node tools/scripts/d1-migration-ledger.mjs status \
+  --database honesttotal-catalog-prod --cwd apps/web --verify
+```
+
+Five states, and which of them stop a build:
+
+| state | meaning | build |
+|---|---|---|
+| `applied` | in the ledger, both hashes agree | passes |
+| `annotated` | statements agree, bytes do not — a comment changed | passes |
+| `drift` | the statements on disk are not the ones that ran | **fails** |
+| `pending` | on disk, never applied — the database is older than the code | **fails** |
+| `absent` | applied, but not in this tree | passes |
+
+`annotated` and `absent` are deliberately not failures. The two lineages each
+carry their own copy of `migrations-d1`: `release/product-catalog` genuinely
+lacks three migrations that are applied to the shared production database, and
+`0018` exists on both with identical SQL and re-dated prose. A checker that
+called either of those an error would be switched off.
+
+**Apply before you merge.** `pending` fails CI by design, and the order is the
+point: a migration here is additive, so applying it early is safe, while
+shipping the code first is INC-0002.
+
+`check-schema-drift.mjs` answers a different question — whether the live
+database actually has the tables and columns — and still runs in the deploy
+path. The ledger says what ran; the drift check says whether it worked.
+
 ### Constraints verified against the live database, not just written down
 
 | attempted | result |

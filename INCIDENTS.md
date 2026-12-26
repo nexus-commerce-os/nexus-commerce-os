@@ -198,6 +198,57 @@ there is no window, because Cloudflare does not edge-cache this Worker's
 responses.
 
 
+**What catches it now, part two — 26 December 2026.** The shape check above
+answers "does the database have these objects?". It cannot answer "which
+migrations have run?", and the difference is not academic: `0018` was applied
+to production by hand on 26 December and **nothing in the repository recorded
+that it ran**, so the only way to know was to read the production schema. Worse,
+`0018` changes a `CHECK` constraint and creates no new object, so the shape
+check is blind to it by construction — asking production for its tables and
+columns cannot distinguish `0018` applied from `0018` not applied.
+
+`catalog_schema_migration` now records, per migration, the file name, a hash of
+its statements, a hash of its bytes, when it was applied and by what.
+`tools/scripts/d1-migration-ledger.mjs check` compares the directory against a
+committed snapshot of that ledger and fails on an unapplied migration or on a
+migration whose SQL changed after it ran. It needs **no credentials**, which is
+what let it close the limit recorded directly above: it runs in CI, in the
+`lint` job, as a mandatory gate rather than as part of remembering to deploy
+carefully. The snapshot is confirmed against the live database by
+`status --verify` in the deploy path, which is the only place with both a
+checkout and a session.
+
+**Two hashes, because one is a lie.** A single hash over the file's bytes calls
+a comment edit "drift". That is not hypothetical here: on the day this was
+built, `0018` existed on two lineages with **identical SQL and different
+prose** — one copy had its measured figures re-dated. A checker that called
+that drift would have been ignored within a week. So the statement hash decides
+the build and the byte hash is reported beside it.
+
+**The back-fill was verified, not assumed.** 0001–0019 are recorded as applied
+because production's schema was read and compared against a replay of exactly
+those nineteen files: 80 objects on each side, none on one and not the other,
+every column list identical, and every `CREATE` statement's text identical
+after normalising whitespace — including the `CHECK` constraint that is `0018`'s
+only effect. `applied_by` says `backfill` and `applied_at` is the date of that
+verification rather than nineteen invented timestamps, because nobody recorded
+the real ones and that is the fact this table exists to stop repeating.
+
+**And this gate also had a fault on its first run.** The first attempt to
+bootstrap the ledger applied nothing and said
+`Unknown argument: WHICH MIGRATIONS HAVE ACTUALLY RUN`: every migration here
+opens with a `--` comment, and `--command <sql>` as two tokens makes wrangler
+read that value as a flag. Migrations now go through `--file`. Nothing was
+written, which was confirmed against production before retrying rather than
+assumed from the error.
+
+**Honest limits.** CI proves the tree against the snapshot; the deploy proves
+the snapshot against the database. Nothing proves the snapshot between a merge
+and the next deploy, so a hand-edited snapshot would be believed by CI until
+then. Closing that needs a credential in CI, which is a larger decision than
+this change. And the ledger records what was *applied*, not that it *worked* —
+`check-schema-drift.mjs` still answers that and still runs.
+
 ## INC-0003 — a Worker was deployed from a tree that was behind the branch, and the deploy reported success
 
 **When.** 11 Dec 2026, ~16:20 UTC. Noticed within about half an hour, by

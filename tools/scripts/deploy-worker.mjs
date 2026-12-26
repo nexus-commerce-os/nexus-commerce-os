@@ -458,6 +458,37 @@ async function main() {
     process.exit(1);
   }
 
+  /*
+   * THE OTHER HALF OF THE MIGRATION QUESTION.
+   *
+   * The drift gate above asks whether the database has the tables and columns
+   * the migrations create. This one asks whether the LEDGER — the record of
+   * which migrations have run — still matches the database, because CI checks
+   * the tree against a committed snapshot of that ledger and has no
+   * credentials to check the snapshot itself. If the snapshot were allowed to
+   * drift from the database, every CI run after that would be comparing the
+   * tree against a claim nobody had confirmed, which is INC-0002's shape
+   * exactly: a check that is green because it is looking at the wrong thing.
+   *
+   * This is the only place with both a Cloudflare session and a checkout, so
+   * this is where that comparison can happen.
+   */
+  const ledger = runGate('d1-migration-ledger.mjs', [
+    'status',
+    '--database',
+    DB,
+    '--verify',
+    '--cwd',
+    workerDir,
+    '--wrangler',
+    wranglerEntry,
+  ]);
+  console.log(`[gate] migration ledger: ${ledger.ok ? 'OK' : 'FAILED'}`);
+  if (!ledger.ok) {
+    console.error(ledger.log.slice(-1200));
+    process.exit(1);
+  }
+
   if (dryRun) {
     console.log(`\nDRY RUN COMPLETE — ${short(sha)} is deployable. Nothing was uploaded.`);
     return;

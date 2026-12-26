@@ -109,6 +109,27 @@ jobs:
         # why: tsc/go vet/mypy catch correctness defects before tests run (docs/10 §2 Typecheck gate).
         run: pnpm -s typecheck
 
+      - name: D1 migrations are applied (INC-0002)
+        # why: INC-0002. `migrations-d1` is applied BY HAND and `wrangler deploy` never
+        # applies a migration, so "the database is older than the code" is a state this
+        # repository could reach with every gate green. It did: `config_fingerprint`
+        # shipped without its migration and every feed read failed for 19 hours, recorded
+        # into a per-source field that nothing raises. The tests cannot catch it — they
+        # replay the whole migrations directory into SQLite, so the schema under test is
+        # always the newest one and production is whatever somebody remembered to apply.
+        #
+        # This compares the files on disk against the committed ledger snapshot and fails
+        # on two things: a migration that has not been applied, and a migration whose SQL
+        # changed after it ran. It is OFFLINE — no wrangler, no Cloudflare session, no
+        # secrets — which is the whole reason it can run here, where
+        # check-schema-drift.mjs cannot. The snapshot is confirmed against the live
+        # database by a deploy-time gate, since that is the only place with credentials.
+        #
+        # If this fails on a migration you just wrote: apply it first, then merge. That
+        # order is not a formality. A migration here is additive, so applying it early is
+        # safe, and shipping the code first is the incident.
+        run: node tools/scripts/d1-migration-ledger.mjs check
+
   # ---------------------------------------------------------------------------
   # 3. UNIT TESTS — correctness + coverage gate (core ≥80%, ledger/attr ≥90%).
   # ---------------------------------------------------------------------------

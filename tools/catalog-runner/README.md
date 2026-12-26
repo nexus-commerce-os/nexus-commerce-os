@@ -163,9 +163,9 @@ second deployer cannot land on top of you. Every unknown refuses. Add
 The deployed version is tagged with the commit sha, so `wrangler versions view`
 answers "which commit is live?" without anyone having to remember.
 
-### The two checks it runs for you
+### The three checks it runs for you
 
-Both exist because of faults that passed every
+All three exist because of faults that passed every
 other gate on 11 Dec 2026 (INC-0001 and INC-0002).
 
 ```sh
@@ -176,6 +176,12 @@ node ../scripts/check-schema-drift.mjs tools/catalog-runner/wrangler.toml \
 # 2. does the handler actually RUN?
 npx wrangler deploy --dry-run --outdir /tmp/runner-bundle
 node ../scripts/smoke-scheduled-worker.mjs /tmp/runner-bundle/worker.js --expect-queries
+
+# 3. does the committed migration ledger still match the database? CI checks the
+#    tree against that snapshot and has no credentials to check the snapshot, so
+#    this is the only place the two can be compared.
+node ../scripts/d1-migration-ledger.mjs status --database honesttotal-catalog-prod \
+  --cwd apps/web --verify
 ```
 
 **Why the first.** `0008_config_fingerprint.sql` shipped in code and was never
