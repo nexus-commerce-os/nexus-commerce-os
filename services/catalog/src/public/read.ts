@@ -311,10 +311,26 @@ export class PublicCatalogue {
 
     const history = await this.db
       .prepare(
+        /*
+         * THE SAME APPROVED-MERCHANT FILTER THE OFFERS QUERY HAS, which this
+         * one did not. INC-0013 in the web lineage: the offers list has always
+         * filtered on `relationship = 'approved'` and the price history never
+         * did, so a seller held at `pending` while their affiliate application
+         * is decided was correctly ABSENT from the offers and simultaneously
+         * PRESENT in the chart.
+         *
+         * IT MATTERS MORE HERE, not less. This copy is read by
+         * tools/staging-worker, which is where a new merchant's data is looked
+         * at FIRST — while they are still pending, which is exactly the state
+         * the bug needs. The lineage with the smaller audience is the one most
+         * likely to meet it.
+         */
         `SELECT h.offer_id, h.observed_at, h.list_price_minor, h.sale_price_minor, h.currency
            FROM catalog_offer_price_history AS h
            JOIN catalog_product_offer AS po ON po.offer_id = h.offer_id
-          WHERE po.product_id = ?
+           JOIN catalog_merchant_offer AS ho ON ho.id = h.offer_id
+           JOIN catalog_merchant AS hm ON hm.id = ho.merchant_id
+          WHERE po.product_id = ? AND hm.relationship = 'approved'
           ORDER BY h.observed_at DESC
           LIMIT 50`,
       )
