@@ -30,6 +30,31 @@ import { type ProductSort, orderByFor } from './sort.js';
 const LIVE_WINDOW = 'first_generation <= ? AND (last_generation IS NULL OR last_generation >= ?)';
 
 /*
+ * EVERY PRICE WE QUOTE IN PUBLIC BELONGS TO AN APPROVED MERCHANT.
+ *
+ * The offers query has always joined these two tables and filtered on
+ * `relationship = 'approved'`. The three readers of PRICE HISTORY did not —
+ * `bySlug`'s chart, `observedHighs`, and `priceDrops` all went straight from
+ * catalog_offer_price_history to catalog_product_offer and never asked whose
+ * offer it was.
+ *
+ * Nothing leaked, because production has exactly one merchant and it is
+ * approved. The failure was waiting for the second one. A seller held at
+ * `pending` while their application is decided would have been absent from
+ * the offers list — correctly — and simultaneously present in the price
+ * chart as "Lowest recorded USD 9.99", in the "we recorded X" line on the
+ * detail page, and in a verified-drop badge on their card. We would have
+ * been publishing a price from a merchant we are not authorised to send
+ * anybody to, and attributing it to our own observation.
+ *
+ * Found by writing the two-merchant readiness test BEFORE a second merchant
+ * existed, which is the only time this was ever going to be cheap to fix.
+ */
+const APPROVED_HISTORY_JOIN = `JOIN catalog_merchant_offer AS ho ON ho.id = h.offer_id
+           JOIN catalog_merchant AS hm ON hm.id = ho.merchant_id`;
+const APPROVED_HISTORY_WHERE = "hm.relationship = 'approved'";
+
+/*
  * THE CATEGORY A LISTING MUST USE, which is not always the one the feed sent.
  *
  * `catalog_classification_override` exists because the merchant's own
@@ -658,7 +683,8 @@ export class PublicCatalogue {
                     ) AS rank
                FROM catalog_offer_price_history AS h
                JOIN catalog_product_offer AS po ON po.offer_id = h.offer_id
-              WHERE po.product_id IN (${holes})
+               ${APPROVED_HISTORY_JOIN}
+              WHERE po.product_id IN (${holes}) AND ${APPROVED_HISTORY_WHERE}
                 AND COALESCE(h.sale_price_minor, h.list_price_minor) IS NOT NULL
            ) WHERE rank = 1`,
         )
@@ -813,7 +839,9 @@ export class PublicCatalogue {
                   h.currency AS cur
              FROM catalog_offer_price_history AS h
              JOIN catalog_product_offer AS po ON po.offer_id = h.offer_id
+             ${APPROVED_HISTORY_JOIN}
             WHERE COALESCE(h.sale_price_minor, h.list_price_minor) IS NOT NULL
+              AND ${APPROVED_HISTORY_WHERE}
          ),
          latest AS (
            SELECT pid, minor, cur, seen FROM eff AS e
@@ -1145,7 +1173,8 @@ export class PublicCatalogue {
         `SELECT h.offer_id, h.observed_at, h.list_price_minor, h.sale_price_minor, h.currency
            FROM catalog_offer_price_history AS h
            JOIN catalog_product_offer AS po ON po.offer_id = h.offer_id
-          WHERE po.product_id = ?
+           ${APPROVED_HISTORY_JOIN}
+          WHERE po.product_id = ? AND ${APPROVED_HISTORY_WHERE}
           ORDER BY h.observed_at DESC
           LIMIT 50`,
       )

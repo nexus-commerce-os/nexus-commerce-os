@@ -973,3 +973,80 @@ the test by name.
 looked. A test that fails one run in many, in a suite nobody re-reads when it goes green on retry,
 is still indistinguishable from noise. There is no detection here for the next latent cycle in
 another package — only for this one, in this package, in its compiled form.
+
+---
+
+## INC-0013 — the price chart quoted merchants we are not authorised to quote
+
+**Date:** found 27 December 2026 12:10 UTC, before it could reach a visitor
+**Severity:** latent. Nothing was ever served wrong, because production has
+exactly one merchant and it is approved. The fault would have appeared on the
+day a second merchant was added — which is the day this project has been
+working towards.
+
+**1. What was wrong.** The offers list on a product page filters on
+`catalog_merchant.relationship = 'approved'`, and always has. The three
+readers of *price history* did not:
+
+| reader | feeds |
+|---|---|
+| `bySlug` history | the public price-history chart |
+| `observedHighs` | "we recorded USD 179.99 on 2026-11-30" on the detail page |
+| `priceDrops` | `/price-drops`, and the verified-drop badge on every card |
+
+All three went from `catalog_offer_price_history` straight to
+`catalog_product_offer` and never asked whose offer it was.
+
+**2. What would have happened.** A seller held at `pending` while their
+affiliate application is decided — the ordinary state of every merchant for
+days or weeks — would have been **correctly absent** from the offers list and
+**simultaneously present** in the chart. Measured on the fixture: an
+unapproved offer at USD 9.99 rendered as "Lowest recorded USD 9.99" on a page
+whose offers section showed only the approved seller at USD 24.99.
+
+**3. The worst shape of it.** `observedHighs` and `priceDrops` read the same
+unfiltered history, so an unapproved seller's *higher* price became the peak —
+and the page would have said **"we recorded USD 99.99"**, in our own voice,
+about a merchant we may not send anybody to, and awarded a verified-drop badge
+for it. The one claim this site makes that nobody else does is that a
+reduction it reports is a reduction it *watched*. That claim would have been
+sourced from a seller outside the comparison.
+
+**4. How it was found.** By writing a two-merchant readiness test **before a
+second merchant existed**. Directive 4 of 27 December asked to *prepare* for
+real price comparison; the preparation that turned out to matter was not code
+but a falsifiable claim — two approved merchants, two independent feeds, one
+GTIN, through the real importer and the real publisher onto the real page.
+Three of its assertions failed immediately.
+
+**5. Why no existing test caught it.** Every multi-merchant test in this
+repository is a unit test of `rankOffers`, which is handed offers that have
+already been filtered. Nothing had ever run two merchants end to end, because
+the business has only ever had one. The gap in the tests was the same shape as
+the gap in the business.
+
+**6. The fix.** One shared join and one shared predicate, applied to all three
+readers, so the filter cannot be present in two of them and absent in the
+third:
+
+```
+JOIN catalog_merchant_offer AS ho ON ho.id = h.offer_id
+JOIN catalog_merchant   AS hm ON hm.id = ho.merchant_id
+WHERE hm.relationship = 'approved'
+```
+
+**7. Verified by mutation.** Replacing the predicate with `1 = 1` fails
+exactly three tests — the unapproved seller's absence from the comparison,
+their absence from the chart, and their inability to manufacture a drop.
+Removing the joins outright does not even compile, because `tsc` reports the
+constants as unused: a second, accidental guard worth keeping.
+
+**8. What this is really about.** A filter that is correct in the one place
+everybody looks, and missing in the three places nobody does, reads as
+correct for exactly as long as the data cannot tell the difference. One
+approved merchant is a dataset in which almost any authorisation bug is
+invisible.
+
+**9. Not changed.** `rankOffers` and the offers query were already right.
+Production data is untouched; this is a read-path fix.
+
