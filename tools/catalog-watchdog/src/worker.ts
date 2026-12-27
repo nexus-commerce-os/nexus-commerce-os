@@ -38,7 +38,12 @@
  * no sender existed, which made it false — setting the secret would have done
  * nothing. It is true now.
  */
-import type { AuditEvidence, D1Like, PriorRun } from '../../../services/catalog/dist/worker.js';
+import type {
+  AuditEvidence,
+  D1Like,
+  EmailTransport,
+  PriorRun,
+} from '../../../services/catalog/dist/worker.js';
 import {
   alertDestinationRef,
   AUDITED_PATHS,
@@ -85,6 +90,53 @@ const AUDIT_AGENT = 'HonestTotal-content-audit/1.0';
 /** One structured line per check: what it found, never anything secret. */
 function log(line: Record<string, unknown>): void {
   console.log(JSON.stringify(line));
+}
+
+/*
+ * THE EMAIL BINDING, kept at the edge of the Worker on purpose.
+ *
+ * `cloudflare:email` exists only inside a Worker runtime, and
+ * `alert-delivery.ts` is built into the web lineage too, where importing it
+ * would produce the `undefined` that INC-0001 is about. So the Worker owns
+ * the module and the binding; the delivery module owns the message and every
+ * decision about whether to send it.
+ */
+interface SendEmailBinding {
+  send(message: unknown): Promise<void>;
+}
+
+function hasEmailBinding(env: Record<string, unknown>): boolean {
+  const binding = env.ALERT_EMAIL as SendEmailBinding | undefined;
+  return typeof binding?.send === 'function';
+}
+
+/*
+ * The sender address. It need not be a mailbox that exists — Cloudflare
+ * requires only that the domain is one of the account's — and it is written
+ * to be obviously unattended.
+ */
+const ALERT_FROM = 'watchdog@honesttotal.com';
+
+function emailTransport(env: Record<string, unknown>): EmailTransport | undefined {
+  const binding = env.ALERT_EMAIL as SendEmailBinding | undefined;
+  if (typeof binding?.send !== 'function') return undefined;
+  /*
+   * No hidden default. An address missing from the configuration means the
+   * transport does not exist, which shows up in the log as a binding present
+   * with nowhere to send — a fault someone can see. A constant compiled in
+   * here would instead be a second place the address lives, and the two
+   * would drift.
+   */
+  const to = typeof env.ALERT_EMAIL_TO === 'string' ? env.ALERT_EMAIL_TO : '';
+  if (to === '') return undefined;
+  return {
+    from: ALERT_FROM,
+    to,
+    send: async (message) => {
+      const { EmailMessage } = await import('cloudflare:email');
+      await binding.send(new EmailMessage(message.from, message.to, message.raw));
+    },
+  };
 }
 
 export default {
@@ -260,6 +312,8 @@ export default {
         db,
         new Date(event.scheduledTime),
         typeof destination === 'string' ? destination : undefined,
+        undefined,
+        emailTransport(env),
       );
       log({
         at,
@@ -274,6 +328,12 @@ export default {
          */
         destinationRef: ref ?? '(catalog_automation_config.alert_webhook_ref is null)',
         secretPresent: typeof destination === 'string' && destination !== '',
+        /*
+         * Whether the binding was there at all. `no-destination` cannot tell
+         * "no binding" from "binding present, nothing to send", and those are
+         * a configuration fault and a quiet hour.
+         */
+        emailBinding: hasEmailBinding(env),
         /* Never the URL: the detail strings are written not to contain it. */
         detail: delivery.detail,
       });

@@ -61,5 +61,32 @@ enabled = true
 #
 #     npx wrangler deploy --triggers "* * * * *"    # temporary
 #     npx wrangler deploy                           # back to the line below
+# ALERT DELIVERY.
+#
+# Email Routing has been enabled on honesttotal.com since 4 August 2026 and
+# the founder's address has been a VERIFIED destination since the same day,
+# so this reaches them without an account anywhere. Every webhook
+# alternative needed a signup first, which is how an alerting system ends up
+# detecting faults it never tells anyone about.
+#
+# `destination_address` is a RESTRICTION, not a default: a binding declared
+# this way can send to that address and to no other. A bug in the message
+# builder cannot mail a stranger, and neither can anything that reaches the
+# alert table later.
+#
+# The address is the founder's own and appears here because Cloudflare
+# requires the restriction to name it. It is not a secret and not a
+# credential; the message builder is given it as an argument and reads no
+# configuration of its own.
+[[send_email]]
+name = "ALERT_EMAIL"
+destination_address = "samsuzzaman@gmail.com"
+
+# Where the message is addressed. Cloudflare enforces the restriction above
+# regardless of what this says, so the two must agree or every send is
+# refused — which is a loud failure, and the one worth having.
+[vars]
+ALERT_EMAIL_TO = "samsuzzaman@gmail.com"
+
 [triggers]
 crons = ["41 * * * *"]

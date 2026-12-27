@@ -162,6 +162,115 @@ export async function undeliveredAlerts(db: Db): Promise<readonly UndeliveredAle
   );
 }
 
+/*
+ * EMAIL DELIVERY, the destination that needs no signup.
+ *
+ * Cloudflare Email Routing is already enabled on honesttotal.com and the
+ * founder's address has been a VERIFIED destination since 4 August 2026. A
+ * Worker `send_email` binding restricted to that address can therefore reach
+ * them without an account anywhere, which is why this is the transport that
+ * shipped first: every webhook alternative needed a signup the founder would
+ * have had to do before a single alert could be delivered.
+ *
+ * `cloudflare:email` is deliberately NOT imported here. This module is built
+ * into the web lineage too, where that module does not exist, and INC-0001
+ * showed what a missing import becomes after bundling. The Worker owns the
+ * binding and passes a closure; this file owns the message.
+ */
+export interface AlertEmail {
+  readonly from: string;
+  readonly to: string;
+  readonly subject: string;
+  readonly raw: string;
+}
+
+export type EmailSender = (message: AlertEmail) => Promise<void>;
+
+export interface EmailTransport {
+  readonly from: string;
+  readonly to: string;
+  readonly send: EmailSender;
+}
+
+/** An address shaped well enough to hand to the binding. Deliberately strict. */
+export function isEmailAddress(value: string): boolean {
+  return /^[^\s@<>,;:"\\]+@[^\s@<>,;:"\\.]+(\.[^\s@<>,;:"\\.]+)+$/.test(value);
+}
+
+/*
+ * HEADER INJECTION. A header value carrying CR or LF ends the header and
+ * starts another, so a crafted detail string could add a Bcc. Alert details
+ * are written by the watchdog and not by anyone outside, which is a reason to
+ * be careful rather than a reason to skip it: the next source of a detail
+ * string will not come with that guarantee attached.
+ */
+function headerSafe(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+/**
+ * The message, built ONLY from the alert rows and the clock.
+ *
+ * Nothing here reads configuration, environment or secrets, so there is no
+ * path by which a credential reaches the founder's inbox. A test asserts it.
+ */
+export function buildAlertEmail(
+  alerts: readonly UndeliveredAlert[],
+  at: string,
+  from: string,
+  to: string,
+): AlertEmail {
+  const critical = alerts.filter((a) => a.severity === 'critical');
+  const subject = headerSafe(
+    critical.length > 0
+      ? `[HonestTotal CRITICAL] ${critical.length} of ${alerts.length} open: ${critical[0].kind}`
+      : `[HonestTotal warning] ${alerts.length} open: ${alerts[0].kind}`,
+  );
+
+  const lines: string[] = [
+    `HonestTotal pipeline alert — ${at}`,
+    '',
+    `${alerts.length} open episode(s), ${critical.length} critical.`,
+    '',
+  ];
+  for (const a of alerts) {
+    lines.push(
+      `${a.severity.toUpperCase()}  ${a.kind}`,
+      `  key        ${a.key}`,
+      `  first seen ${a.firstSeenAt}`,
+      `  seen       ${a.seenCount} time(s)`,
+      `  detail     ${a.detail}`,
+      '',
+    );
+  }
+  lines.push(
+    'This episode is now marked delivered and will not be sent again unless it',
+    'recovers and recurs, or a warning escalates to critical.',
+    '',
+    'Sent by honesttotal-catalog-watchdog. Nobody replies to this address.',
+  );
+
+  /*
+   * Message-ID is REQUIRED by Cloudflare's send_email binding, and it must be
+   * unique: a repeated one is how a mail server decides it has already seen
+   * this and drops it silently.
+   */
+  const id = `<${at.replace(/[^0-9]/g, '')}.${alerts.length}.watchdog@${from.split('@')[1] ?? 'honesttotal.com'}>`;
+  const raw = [
+    `From: ${headerSafe(from)}`,
+    `To: ${headerSafe(to)}`,
+    `Subject: ${subject}`,
+    `Message-ID: ${id}`,
+    `Date: ${new Date(at).toUTCString()}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="utf-8"',
+    '',
+    lines.join('\r\n'),
+  ].join('\r\n');
+
+  return { from, to, subject, raw };
+}
+
 /** The POST, injected so tests exercise the decisions without a network. */
 export type Poster = (url: string, body: string) => Promise<{ ok: boolean; status: number }>;
 
@@ -178,6 +287,24 @@ export const httpsPoster: Poster = async (url, body) => {
   });
   return { ok: response.status >= 200 && response.status < 300, status: response.status };
 };
+
+/*
+ * Written ONLY after the transport reports success, for either transport.
+ * The `AND notified_at IS NULL` is not decoration: two runs overlapping must
+ * not move a timestamp that already says when it really went.
+ */
+async function markDelivered(
+  db: Db,
+  pending: readonly UndeliveredAlert[],
+  at: string,
+): Promise<void> {
+  for (const alert of pending) {
+    await db
+      .prepare('UPDATE catalog_alert SET notified_at = ? WHERE key = ? AND notified_at IS NULL')
+      .bind(at, alert.key)
+      .run();
+  }
+}
 
 /**
  * Delivers every open, undelivered episode as ONE message, then marks them.
@@ -198,11 +325,53 @@ export async function deliverAlerts(
   now: Date,
   destination: string | undefined,
   post: Poster = httpsPoster,
+  /*
+   * EMAIL, when the Worker has the binding. Supplied rather than chosen here
+   * because only the Worker can see its own bindings, and because this module
+   * is also built into a lineage that has none.
+   *
+   * It takes precedence over the webhook when both are present. There is one
+   * delivery decision in this file and there must stay one: two paths is how
+   * an episode gets delivered twice and resolved never.
+   */
+  email?: EmailTransport,
 ): Promise<DeliveryOutcome> {
   const pending = await undeliveredAlerts(db);
   if (pending.length === 0) {
     return { status: 'nothing-to-send', delivered: [], detail: 'no open undelivered episodes' };
   }
+
+  if (email) {
+    if (!isEmailAddress(email.to) || !isEmailAddress(email.from)) {
+      return {
+        status: 'refused',
+        delivered: [],
+        detail: 'the email binding is configured with an address that is not one; nothing was sent',
+      };
+    }
+    const stamp = now.toISOString();
+    try {
+      await email.send(buildAlertEmail(pending, stamp, email.from, email.to));
+    } catch (error) {
+      /*
+       * Cloudflare refuses a destination it has not verified, and that
+       * refusal arrives here. It is reported, never swallowed: an alert that
+       * failed to send has to look different from one that was never raised.
+       */
+      return {
+        status: 'failed',
+        delivered: [],
+        detail: `send_email threw: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+    await markDelivered(db, pending, stamp);
+    return {
+      status: 'sent',
+      delivered: pending.map((a) => a.key),
+      detail: `emailed ${pending.length} episode(s)`,
+    };
+  }
+
   if (destination === undefined || destination === '') {
     return {
       status: 'no-destination',
@@ -238,12 +407,7 @@ export async function deliverAlerts(
     };
   }
 
-  for (const alert of pending) {
-    await db
-      .prepare('UPDATE catalog_alert SET notified_at = ? WHERE key = ? AND notified_at IS NULL')
-      .bind(at, alert.key)
-      .run();
-  }
+  await markDelivered(db, pending, at);
   return {
     status: 'sent',
     delivered: pending.map((a) => a.key),

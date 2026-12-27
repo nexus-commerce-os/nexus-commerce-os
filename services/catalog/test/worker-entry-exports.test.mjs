@@ -36,12 +36,55 @@ const repoRoot = join(here, '..', '..', '..');
 
 /** Every Worker that imports the catalog bundle, and the entry point it uses. */
 const WORKERS = [
-  { name: 'catalog-runner', source: join(repoRoot, 'tools', 'catalog-runner', 'src', 'worker.ts') },
+  {
+    name: 'catalog-runner',
+    source: join(repoRoot, 'tools', 'catalog-runner', 'src', 'worker.ts'),
+    config: join(repoRoot, 'tools', 'catalog-runner', 'wrangler.toml'),
+  },
   {
     name: 'catalog-watchdog',
     source: join(repoRoot, 'tools', 'catalog-watchdog', 'src', 'worker.ts'),
+    config: join(repoRoot, 'tools', 'catalog-watchdog', 'wrangler.toml'),
   },
 ];
+
+/*
+ * THE NAMES wrangler.toml ACTUALLY DECLARES.
+ *
+ * The allow-list used to be a hand-written set, which meant adding a binding
+ * to the Worker and adding its name here were two independent edits — and
+ * the second one could be made without the first ever happening. Deriving it
+ * from the config makes the rule enforce itself: a name the Worker reads and
+ * the config does not declare fails, whatever anyone writes in this file.
+ *
+ * Covers `binding = "X"` (D1), `name = "X"` under [[send_email]] and similar
+ * array tables, and every key under [vars]. Deliberately a small scanner
+ * rather than a TOML parser: a dependency to read six lines is a worse trade
+ * than a scanner whose failure mode is being too STRICT.
+ */
+function declaredBindings(configPath) {
+  const text = readFileSync(configPath, 'utf8');
+  const names = new Set();
+  let inVars = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith('#') || line === '') continue;
+    if (line.startsWith('[')) {
+      inVars = line === '[vars]';
+      continue;
+    }
+    const declared = line.match(/^(?:binding|name)\s*=\s*"([^"]+)"/);
+    if (declared) {
+      names.add(declared[1]);
+      continue;
+    }
+    if (inVars) {
+      const key = line.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+      if (key) names.add(key[1]);
+    }
+  }
+  return names;
+}
 
 /**
  * The value imports a source file names from the catalog bundle.
@@ -139,16 +182,17 @@ test('the Worker entry point exports everything the other one does, for the shar
  * rather than the one instance — the next hardcoded secret fails here too.
  */
 test('no Worker reads a credential by a name written into its own source', () => {
-  for (const { name, source } of WORKERS) {
+  for (const { name, source, config } of WORKERS) {
     const text = readFileSync(source, 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, ' ')
       .replace(/^\s*\/\/.*$/gm, ' ');
     const hardcoded = [...text.matchAll(/\benv\.([A-Z][A-Z0-9_]*)\b/g)].map((m) => m[1]);
-    const allowed = new Set([
-      // Bindings declared in wrangler.toml, which IS compile-time truth: if one
-      // of these is missing the Worker has no database and fails loudly.
-      'CATALOG',
-    ]);
+    /*
+     * Bindings and vars declared in this Worker's own wrangler.toml, which IS
+     * deployment truth: if one is missing the Worker fails loudly on arrival
+     * rather than resolving to `undefined` the way a mistyped secret does.
+     */
+    const allowed = declaredBindings(config);
     const offenders = [...new Set(hardcoded)].filter((key) => !allowed.has(key));
     assert.deepEqual(
       offenders,

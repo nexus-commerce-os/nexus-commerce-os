@@ -21,7 +21,10 @@ export {
 export {
   alertDestinationRef,
   buildPayload as buildAlertPayload,
+  type EmailTransport,
+  buildAlertEmail,
   deliverAlerts,
+  isEmailAddress,
   destinationIsAcceptable,
   httpsPoster,
   undeliveredAlerts,
