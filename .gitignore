@@ -88,3 +88,6 @@ apps/web/.wrangler-bundle.toml
 # reviewed.
 test-results/
 playwright-report/
+
+# the services/catalog compile mutex (see services/catalog/scripts/compile.mjs)
+.compile.lock/
