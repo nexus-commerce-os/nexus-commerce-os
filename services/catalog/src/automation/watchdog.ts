@@ -695,6 +695,51 @@ export interface AuditEvidence {
   readonly contradictions: number;
 }
 
+/*
+ * A RUN IS STARTING. Written FIRST, before any work, so the schedule firing
+ * is recorded even when everything after it throws.
+ *
+ * It deliberately does NOT touch `last_checked_at`: that column means "the
+ * last run that completed", and a run that is only beginning has completed
+ * nothing. Advancing it here is what would make a failing watchdog look
+ * alive — the fault the original design was careful to avoid, and which this
+ * keeps avoiding while still proving the cron fired.
+ */
+export async function recordRunStarted(db: Db, now: Date): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO catalog_watchdog_run (id, started_at, last_checked_at, finished_at, outcome)
+       VALUES (1, ?1, ?1, NULL, 'started')
+       ON CONFLICT (id) DO UPDATE SET
+         started_at = excluded.started_at,
+         finished_at = NULL,
+         outcome = 'started',
+         failure_detail = NULL`,
+    )
+    .bind(now.toISOString())
+    .run();
+}
+
+/*
+ * A RUN HAS FAILED. The whole point of this change: two runs threw on
+ * 26-27 December and the database said nothing at all, so a Worker killed on
+ * arrival was indistinguishable from a cron that had stopped.
+ *
+ * `last_checked_at` is left where it was. Freshness must go stale when runs
+ * stop completing — that staleness IS the signal, and writing it here would
+ * erase it.
+ */
+export async function recordRunFailed(db: Db, now: Date, detail: string): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE catalog_watchdog_run
+          SET finished_at = ?, outcome = 'failed', failure_detail = ?
+        WHERE id = 1`,
+    )
+    .bind(now.toISOString(), detail.slice(0, 500))
+    .run();
+}
+
 export async function recordHeartbeat(
   db: Db,
   now: Date,
@@ -705,10 +750,12 @@ export async function recordHeartbeat(
   await db
     .prepare(
       `INSERT INTO catalog_watchdog_run
-         (id, last_checked_at, conditions_open, outcome,
+         (id, started_at, last_checked_at, finished_at, conditions_open, outcome,
           audit_outcome, audit_pages, audit_contradictions)
-       VALUES (1, ?, ?, ?, ?, ?, ?)
+       VALUES (1, ?1, ?1, ?1, ?2, ?3, ?4, ?5, ?6)
        ON CONFLICT (id) DO UPDATE SET
+         finished_at = excluded.last_checked_at,
+         failure_detail = NULL,
          last_checked_at = excluded.last_checked_at,
          conditions_open = excluded.conditions_open,
          outcome = excluded.outcome,

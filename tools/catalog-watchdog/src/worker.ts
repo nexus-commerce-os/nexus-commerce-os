@@ -47,6 +47,8 @@ import {
   boundEnvironment,
   deliverAlerts,
   recordHeartbeat,
+  recordRunFailed,
+  recordRunStarted,
   runWatchdog,
 } from '../../../services/catalog/dist/worker.js';
 
@@ -90,6 +92,21 @@ export default {
     const db = env.CATALOG as unknown as D1Like;
 
     /*
+     * THE SCHEDULE FIRED. Written before anything else, because on
+     * 26-27 December two runs threw before reaching the heartbeat and the
+     * database could not tell a Worker killed on arrival from a cron that
+     * had stopped. Those need opposite responses.
+     *
+     * Its own failure is logged, not thrown: if D1 is unreachable there is
+     * nowhere to record anything, and the run should still try the work.
+     */
+    try {
+      await recordRunStarted(db, new Date(event.scheduledTime));
+    } catch (error) {
+      log({ at, cron: event.cron, outcome: 'start-mark-failed', detail: (error as Error).message });
+    }
+
+    /*
      * The same environment check the runner makes, for the same reason: this
      * Worker's name says production, and a copy-pasted staging database id
      * would have it watching a pipeline nobody is relying on while the real
@@ -105,6 +122,20 @@ export default {
         outcome: 'refused',
         detail: `cannot read the environment: ${(error as Error).message}`,
       });
+      /*
+       * This path used to return leaving nothing behind at all: one transient
+       * D1 read could make a whole run vanish. It is a failure, not a
+       * refusal — the environment is unknown, not wrong.
+       */
+      try {
+        await recordRunFailed(
+          db,
+          new Date(event.scheduledTime),
+          `cannot read the environment: ${(error as Error).message}`,
+        );
+      } catch {
+        /* Already logged above; D1 is the thing that is failing. */
+      }
       return;
     }
 
@@ -237,6 +268,24 @@ export default {
         outcome: 'failed',
         detail: (error as Error).message,
       });
+      /*
+       * AND IN THE DATABASE, not only the log. A log line is visible to
+       * whoever happens to be tailing at that second; this outage was found
+       * by catching one live, two hours and two silent runs late.
+       *
+       * `last_checked_at` is deliberately left stale — freshness going stale
+       * is the signal, and writing it here would erase it.
+       */
+      try {
+        await recordRunFailed(db, new Date(event.scheduledTime), (error as Error).message);
+      } catch (writeError) {
+        log({
+          at,
+          cron: event.cron,
+          outcome: 'failure-mark-failed',
+          detail: (writeError as Error).message,
+        });
+      }
       throw error;
     }
   },
