@@ -1012,3 +1012,79 @@ test('A CATEGORY APPEARS ONCE, however many feed values its products came from',
     assert.equal(listed.total, entry.count, `the hub and the listing disagree for ${entry.slug}`);
   }
 });
+
+/* ───────── open alerts: what survives the gap between two samples ───────── */
+
+async function raise(db, key, severity, resolvedAt = null) {
+  await db
+    .prepare(
+      `INSERT INTO catalog_alert
+         (key, kind, severity, first_seen_at, last_seen_at, seen_count, resolved_at, detail)
+       VALUES (?, 'missed_cron', ?, '2026-12-27T01:00:00.000Z', '2026-12-27T01:00:00.000Z', 1, ?, 'd')`,
+    )
+    .bind(key, severity, resolvedAt)
+    .run();
+}
+
+test('THE SUMMARY COUNTS OPEN ALERTS, which is what a late sample can still see', async () => {
+  /*
+   * The external observer's cron says hourly; its measured median gap on
+   * 27 December 2026 was 8.3 hours. The watchdog outage of 26-27 December
+   * lasted 2h05m and fell entirely between two samples, so a check reading
+   * only `watchdogCheckedAt` could not have seen it and did not.
+   *
+   * An open alert row is different in kind: it stays open until something
+   * resolves it, so a sample taken six hours late still finds it.
+   */
+  const { db, catalogue } = await world({ products: 2 });
+  await pulse(db, '2026-12-27T04:41:11.000Z');
+  await raise(db, 'watchdog-silent', 'critical');
+  await raise(db, 'identity-swapped:a->b', 'warning');
+  await raise(db, 'permission-stale-old', 'warning', '2026-12-19T00:00:00.000Z');
+
+  const summary = await catalogue.summary();
+  assert.equal(summary.openAlerts, 2, 'a resolved episode is not open');
+  assert.equal(summary.openCriticalAlerts, 1);
+});
+
+test('A HEALTHY PIPELINE REPORTS ZERO, not a missing field', async () => {
+  /*
+   * Zero and absent must stay distinguishable for the same reason the pulse
+   * does: an absent field means an older Worker is live, and the observer has
+   * silently stopped being able to see this at all.
+   */
+  const { db, catalogue } = await world({ products: 2 });
+  await pulse(db, '2026-12-27T04:41:11.000Z');
+
+  const summary = await catalogue.summary();
+  assert.ok('openAlerts' in summary, 'the key exists on a healthy pipeline');
+  assert.equal(summary.openAlerts, 0);
+  assert.equal(summary.openCriticalAlerts, 0);
+});
+
+test('THE COUNTS CARRY NO KEY, KIND OR DETAIL', async () => {
+  /*
+   * "Two faults are open, one critical" tells an outsider the site has a
+   * problem and nothing about what it is. That is the amount an external
+   * monitor needs and the most a public endpoint should give.
+   */
+  const { db, catalogue } = await world({ products: 2 });
+  await pulse(db, '2026-12-27T04:41:11.000Z');
+  await raise(db, 'identity-swapped:gtin:00194644296049->gtin:00194644035815', 'warning');
+
+  const summary = await catalogue.summary();
+  const serialised = JSON.stringify(summary);
+  for (const leak of ['identity-swapped', 'gtin:', 'missed_cron', 'detail']) {
+    assert.ok(!serialised.includes(leak), `${leak} must not reach a public response`);
+  }
+  assert.equal(summary.openAlerts, 1);
+});
+
+test('A CALLER THAT SKIPS THE PULSE GETS ZERO COUNTS, not a second query', async () => {
+  const { db, catalogue } = await world({ products: 2 });
+  await raise(db, 'watchdog-silent', 'critical');
+
+  const summary = await catalogue.summary({ withWatchdog: false });
+  assert.equal(summary.openAlerts, 0);
+  assert.equal(summary.watchdogCheckedAt, null);
+});

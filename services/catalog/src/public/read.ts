@@ -1084,6 +1084,8 @@ export class PublicCatalogue {
     newestVerifiedAt: string | null;
     watchdogCheckedAt: string | null;
     watchdogOutcome: string | null;
+    openAlerts: number;
+    openCriticalAlerts: number;
   }> {
     /*
      * The pulse is one more row read, and the rendered product list does not
@@ -1094,7 +1096,12 @@ export class PublicCatalogue {
      */
     const watchdog =
       options?.withWatchdog === false
-        ? { watchdogCheckedAt: null, watchdogOutcome: null }
+        ? {
+            watchdogCheckedAt: null,
+            watchdogOutcome: null,
+            openAlerts: 0,
+            openCriticalAlerts: 0,
+          }
         : await this.watchdogPulse();
     const live = await this.liveGeneration();
     if (live === null) {
@@ -1159,12 +1166,48 @@ export class PublicCatalogue {
   private async watchdogPulse(): Promise<{
     watchdogCheckedAt: string | null;
     watchdogOutcome: string | null;
+    openAlerts: number;
+    openCriticalAlerts: number;
   }> {
+    /*
+     * OPEN ALERTS, because a freshness reading does not survive the gap
+     * between two samples and an open row does.
+     *
+     * The external observer is a GitHub Actions cron. Its schedule says every
+     * hour; measured over its own run history on 27 December 2026 the real
+     * gap was a median of 8.3 hours. The watchdog outage of 26-27 December
+     * lasted two hours and five minutes and fell entirely between two
+     * samples, so a check reading only `watchdogCheckedAt` could not have
+     * seen it and did not.
+     *
+     * An open alert is different in kind: it stays open until something
+     * resolves it, so a sample taken six hours late still finds it. That is
+     * what makes a rarely-sampled observer able to see a short fault.
+     *
+     * COUNTS ONLY. Not keys, not details, not the merchant or product a fault
+     * concerns. "Two faults are open, one critical" tells an outsider the
+     * site has a problem and nothing whatever about what it is, which is the
+     * amount an external monitor needs and the most a public endpoint should
+     * give. This stays a read: nothing here writes, and nothing here triggers
+     * an alert.
+     */
     const row = await this.db
-      .prepare(`SELECT last_checked_at, outcome FROM catalog_watchdog_run WHERE id = 1`)
+      .prepare(
+        `SELECT
+           (SELECT last_checked_at FROM catalog_watchdog_run WHERE id = 1) AS last_checked_at,
+           (SELECT outcome FROM catalog_watchdog_run WHERE id = 1) AS outcome,
+           (SELECT COUNT(*) FROM catalog_alert WHERE resolved_at IS NULL) AS open_alerts,
+           (SELECT COUNT(*) FROM catalog_alert
+             WHERE resolved_at IS NULL AND severity = 'critical') AS open_critical`,
+      )
       .first<Record<string, unknown>>();
     if (row === null || row === undefined) {
-      return { watchdogCheckedAt: null, watchdogOutcome: null };
+      return {
+        watchdogCheckedAt: null,
+        watchdogOutcome: null,
+        openAlerts: 0,
+        openCriticalAlerts: 0,
+      };
     }
     return {
       watchdogCheckedAt:
@@ -1173,6 +1216,8 @@ export class PublicCatalogue {
           : String(row.last_checked_at),
       watchdogOutcome:
         row.outcome === null || row.outcome === undefined ? null : String(row.outcome),
+      openAlerts: exactInteger(row.open_alerts ?? 0, 'openAlerts'),
+      openCriticalAlerts: exactInteger(row.open_critical ?? 0, 'openCriticalAlerts'),
     };
   }
 }
