@@ -991,9 +991,26 @@ the Worker left no durable trace at all:
 | 23:41 UTC | nothing; heartbeat still `22:41:11` |
 | 00:41 UTC | nothing; heartbeat still `22:41:11` |
 
-Nothing reads `catalog_watchdog_run.last_checked_at` — not a page, not an
-endpoint, not an alert. `/health`, `/status` and `/api/health` are all 404.
 The outage was found only because the heartbeat was queried by hand.
+
+**A correction, because the first draft of this entry said something false.**
+It claimed nothing reads `catalog_watchdog_run.last_checked_at` — not a page,
+not an endpoint, not an alert. The first two are wrong. `/api/catalog/summary`
+has served it publicly all along:
+
+```json
+"watchdogCheckedAt": "2026-12-26T22:41:11.000Z",
+"watchdogOutcome": "checked"
+```
+
+`/health`, `/status` and `/api/health` are indeed 404, and checking those
+three and the HTML pages is how the wrong conclusion was reached.
+
+That makes the gap narrower and more precise than first written. Freshness was
+**already machine-readable at a public URL** throughout the outage. What is
+missing is not the signal but anything that LOOKS at it: no alert, no check,
+no monitor consumes that field, so a timestamp two hours stale sat there in
+public and nothing noticed.
 
 ### 3. The hour spent on the wrong question
 
