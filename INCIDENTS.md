@@ -1066,3 +1066,26 @@ immediately.
 A new value in a CHECK-constrained column is a **migration first, code second**
 change, and the test that proves it must write the value into a real schema.
 An enum extended in TypeScript alone is a deployment that will throw.
+
+### 11. Why the migration gate did not catch it
+
+`d1-migration-ledger.mjs check` exists precisely to stop code shipping ahead of
+its schema, and it is wired into CI. It did not fire, and the reason matters:
+
+> It compares migrations **declared on disk** against migrations **applied to
+> the database**. INC-0013 declared none. The new kind lived only in a
+> TypeScript union, so there was nothing for the ledger to find pending.
+
+The gate protects against a migration someone wrote and forgot to apply. It
+cannot protect against a migration nobody wrote. What closes that gap is the
+test discipline in §6 — a value written into a real schema — because the
+schema the tests build comes from the same `migrations-d1/` directory the
+ledger reads. A kind with no migration fails such a test immediately, which is
+exactly what happened once one was written.
+
+A later follow-up proved the same gate can cut the other way: the first draft
+of `0022_watchdog_run_states.sql` declared `started_at NOT NULL`, which would
+have broken the LIVE Worker during the window between applying the migration
+and deploying the code — repeating this outage while fixing it. Applying a
+migration before its code is correct, and it means every migration must be
+readable by the code **already running**.
