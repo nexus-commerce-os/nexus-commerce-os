@@ -1470,3 +1470,86 @@ A test that reshapes the artefact before examining it is testing the reshaping.
 This one extracted a string into a file and then proved the file was fine —
 which it was, in both senses. **The script was never the thing that was
 broken; the quoting around it was, and nothing looked at the quoting.**
+
+---
+
+## INC-0018 — the fix for INC-0017 broke the job it was fixing, two hours later
+
+**Date:** 27 December 2026 10:22 UTC – 11:05 UTC
+**Severity:** the scheduled feed-sync job failed after the pipeline work inside
+it had already succeeded; no customer-facing surface affected, no wrong data
+served, and no production Worker involved
+
+**1. What happened.** INC-0017 was fixed by moving three inline `node -e`
+scripts out of the workflow YAML and into files, because an apostrophe in a
+comment inside a single-quoted shell argument had silently truncated one of
+them. The extraction was correct. It was also a *move*, and moving a CommonJS
+file moves where `require` looks. At 10:22 UTC the scheduled `feed-sync` run
+failed at **Price history must have accumulated** with:
+
+```
+Error: Cannot find module 'pg'
+Require stack:
+- /home/runner/work/.../tools/scripts/assert-price-history.cjs
+```
+
+**2. What the user saw.** Nothing. `feed-sync` is a scheduled verification job.
+honesttotal.com, the catalogue, the runner and the watchdog were all unaffected
+throughout, and the price-history data the step exists to check was written
+normally — the step that *reads* it is what failed.
+
+**3. Root cause.** The step runs with `working-directory: services/catalog`,
+which is where pnpm installs `pg`. Inline, `node -e` resolved `pg` from that
+working directory. As a file under `tools/scripts/`, CommonJS resolves from the
+**file's own directory** upward: `tools/scripts/node_modules`,
+`tools/node_modules`, `<root>/node_modules`. pnpm does not hoist, so none of
+those exist and there is no root fallback. The dependency had been reachable
+only by accident of *how* the script was invoked, and the extraction changed
+exactly that.
+
+**4. Why every gate passed.** The same reason as INC-0017, one layer along.
+`node --check` parses the file and says nothing about resolution. `tsc` does
+not see `.cjs` workflow helpers. Prettier formats them. The new INC-0017 guard
+asserted the file **parses** — and the broken version parses perfectly. Nothing
+in the offline suite runs these scripts with the working directory the workflow
+gives them, so nothing could observe the one thing that changed.
+
+**5. The fix.** `assert-price-history.cjs` now resolves `pg` with
+`createRequire(join(process.cwd(), 'package.json'))` — explicitly from the
+working directory, which is what the inline version did implicitly — and fails
+with a sentence naming the directory instead of a raw `MODULE_NOT_FOUND`,
+because the next person to see it will be reading a workflow log.
+
+**6. The guard.** Two tests in `services/catalog/test/heartbeat-check.test.mjs`:
+
+- *A SCRIPT RUN FROM ANOTHER DIRECTORY RESOLVES ITS MODULES FROM THE CWD* —
+  finds every workflow step of the form `node ../../tools/scripts/x.cjs`, reads
+  that file, and fails on any bare `require('x')` of a non-builtin. The builtin
+  list comes from Node's own `builtinModules`, not a list typed here.
+- *EVERY EXTRACTED WORKFLOW SCRIPT PARSES* — extends the INC-0017 parse check
+  from the one heartbeat script to all of them.
+
+**7. Verified by mutation.** Reverting the fix makes the first guard fail with
+the exact remedy in its message, while `node --check` on the same mutant still
+passes — which is the whole point: the class is invisible to every parser.
+
+**8. What this incident is really about.** A fix that changes *where a thing
+lives* changes every implicit relationship that thing had with its
+surroundings, and those relationships are invisible precisely because nobody
+wrote them down. INC-0017's lesson was "a test that reshapes the artefact
+before examining it is testing the reshaping". This one is its neighbour: a
+test that examines the artefact in a place it does not run is testing the
+place.
+
+**9. Timing.** Found 43 minutes after it fired, and not by the monitoring — by
+reading `gh run list` and noticing that the same commit had passed at 09:22 and
+failed at 10:22. A scheduled job that fails does not page anybody here; the
+watchdog watches the pipeline, not the workflows that verify it. That gap is
+recorded, not closed: building a second monitor for it was declined, because a
+duplicate monitoring system is forbidden and one failing job does not justify
+one.
+
+**10. Not changed.** The INC-0017 extraction stands — inline scripts in YAML
+remain banned by the class guard. `assert-feed-cycle.cjs` needed no change: it
+requires only `fs`.
+

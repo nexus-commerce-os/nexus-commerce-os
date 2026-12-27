@@ -15,15 +15,20 @@
  * `--check` is first on purpose. It is the assertion that would have failed.
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { builtinModules } from 'node:module';
 import { test } from 'node:test';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const SCRIPT = join(REPO_ROOT, 'tools', 'scripts', 'heartbeat-check.mjs');
 const WORKFLOWS = join(REPO_ROOT, '.github', 'workflows');
+/* Node's own builtin list, so the guard below never calls `fs` a dependency
+ * that has to be installed. `builtinModules` is the real answer; a list typed
+ * here would go stale the next time Node adds one. */
+const BUILTINS = new Set(builtinModules);
 
 const LIMITS = {
   MAX_CHECK_AGE_HOURS: '15',
@@ -183,4 +188,88 @@ test('THE WORKFLOW RUNS THE FILE THESE TESTS RUN', () => {
    */
   const text = readFileSync(join(WORKFLOWS, 'automation-heartbeat.yml'), 'utf8');
   assert.match(text, /node tools\/scripts\/heartbeat-check\.mjs/);
+});
+
+/*
+ * ──────────────────────────────────────────────────────────────────────────
+ * THE SECOND HALF OF INC-0017, WHICH THE FIRST HALF CAUSED.
+ *
+ * Extracting the inline scripts fixed the apostrophe that truncated them. It
+ * also moved them, and moving a CommonJS file moves where `require` looks.
+ * `assert-price-history.cjs` runs with `working-directory: services/catalog`
+ * — that is where pnpm installs `pg` — but once it lived under tools/scripts/
+ * it resolved from ITS OWN directory and died with MODULE_NOT_FOUND at
+ * 10:22 UTC on 27 Dec 2026, in a scheduled production workflow, having passed
+ * every pre-merge gate.
+ *
+ * It passed those gates because nothing offline runs these files with the
+ * working directory the workflow gives them. These tests are the mechanical
+ * rule that stands in for that: a script run from a directory other than its
+ * own must resolve third-party modules from the CWD, explicitly.
+ * ──────────────────────────────────────────────────────────────────────────
+ */
+
+/** Workflow steps that run a repo script from a different working directory. */
+function stepsRunningScripts() {
+  const steps = [];
+  for (const file of readdirSync(WORKFLOWS)) {
+    if (!file.endsWith('.yml') && !file.endsWith('.yaml')) continue;
+    const text = readFileSync(join(WORKFLOWS, file), 'utf8');
+    /* `node ../../tools/scripts/x.cjs` — a relative path climbing out of the
+     * step's working directory is exactly the shape that breaks. */
+    for (const match of text.matchAll(/node\s+((?:\.\.\/)+[^\s|>]+\.(?:cjs|mjs|js))/g)) {
+      steps.push({ file, script: match[1] });
+    }
+  }
+  return steps;
+}
+
+test('A SCRIPT RUN FROM ANOTHER DIRECTORY RESOLVES ITS MODULES FROM THE CWD', () => {
+  const steps = stepsRunningScripts();
+  assert.ok(steps.length > 0, 'the workflows must still run their extracted scripts this way');
+
+  const offenders = [];
+  for (const { file, script } of steps) {
+    /* The path is relative to the step's working-directory; resolve it back
+     * to the repository so the file can be read. */
+    const name = script.replace(/^(\.\.\/)+/, '');
+    const path = join(REPO_ROOT, name);
+    if (!existsSync(path)) {
+      offenders.push(`${file} runs ${script}, which does not exist at ${name}`);
+      continue;
+    }
+    const source = readFileSync(path, 'utf8');
+    /* Bare `require('x')` of anything that is not a builtin and not relative.
+     * node: builtins and ./ or ../ paths resolve from the file and are fine —
+     * the file ships with them. */
+    for (const match of source.matchAll(
+      /(?<!createRequire[^\n]*)\brequire\(\s*["']([^"'.][^"']*)["']\s*\)/g,
+    )) {
+      const mod = match[1];
+      if (mod.startsWith('node:')) continue;
+      if (BUILTINS.has(mod)) continue;
+      offenders.push(
+        `${name} requires '${mod}' relative to ITSELF, but ${file} runs it from another ` +
+          "directory — resolve it with createRequire(join(process.cwd(), 'package.json'))",
+      );
+    }
+  }
+
+  assert.deepEqual(
+    offenders,
+    [],
+    'a script run from elsewhere cannot resolve a dependency from its own folder:\n' +
+      offenders.join('\n'),
+  );
+});
+
+test('EVERY EXTRACTED WORKFLOW SCRIPT PARSES', () => {
+  /* The same guard the heartbeat script gets, for the rest of them. A file
+   * nothing imports is a file nothing parses. */
+  for (const { file, script } of stepsRunningScripts()) {
+    const name = script.replace(/^(\.\.\/)+/, '');
+    const path = join(REPO_ROOT, name);
+    const result = spawnSync(process.execPath, ['--check', path], { encoding: 'utf8' });
+    assert.equal(result.status, 0, `${name} (run by ${file}) does not parse:\n${result.stderr}`);
+  }
 });
