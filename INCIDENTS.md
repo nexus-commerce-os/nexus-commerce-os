@@ -1126,9 +1126,32 @@ CJ answered HTTP 400: Cannot query field 'pubCommissionCurrency'
 on type 'PublisherCommission'.
 ```
 
-That is progress with a precise shape: the endpoint is right, the token
-authenticates — an unauthorised call returns 401 or 403, not a schema error —
-and only the selection set is wrong.
+That is progress with a precise shape: the endpoint is right and the
+selection set is wrong.
+
+**CORRECTION, measured on 27 December 2026.** This section first said the
+error also proved "the token authenticates — an unauthorised call returns 401
+or 403, not a schema error". That was reasoning, not measurement, and it is
+WRONG. Three probes against the live endpoint settle it:
+
+| request | answer |
+|---|---|
+| no `Authorization` header, VALID query | `401 Unauthorized` |
+| obviously invalid token, VALID query | `401 Unauthorized` |
+| **no `Authorization` header**, the invalid field | **`400`, the same schema error** |
+
+CJ validates the query BEFORE it authenticates. A 400 therefore says nothing
+whatever about the credential, and the sentence above claimed evidence the
+response did not carry. Authentication remains UNPROVEN until a cycle sends a
+valid query and gets something other than 401.
+
+The probes also returned the answer to the question that caused all this:
+
+```
+Did you mean 'pubCommissionAmountPubCurrency' or 'pubCommissionAmountUsd'?
+```
+
+which is the field the fix moved to.
 
 ### 2. Two wrong fields, not one
 
