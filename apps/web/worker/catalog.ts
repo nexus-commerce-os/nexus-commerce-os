@@ -1710,6 +1710,27 @@ button:active{transform:translateY(1px)}
 .ht-card a{font-weight:650;text-decoration:none;display:block;margin-bottom:7px;letter-spacing:-.01em;line-height:1.35}
 .ht-card a:hover{color:var(--accent-ink)}
 .ht-meta{color:var(--muted);font-size:var(--fs-sm)}
+/*
+ * PRODUCT PHOTOGRAPHY. Emitted only where the merchant's contract permits it
+ * — see licensedImages() in read.ts — so these rules describe a card that
+ * HAS a picture, never a frame waiting for one.
+ *
+ * The tile is a fixed square with contain, not cover: a merchant's shot is
+ * already composed, and cropping it to fill a box is how a pair of earbuds
+ * loses an earbud. The neutral wash behind it is what makes a transparent PNG
+ * and a white JPEG sit at the same weight in one grid.
+ */
+.ht-shot{display:block;margin:-18px -18px 14px;border-radius:var(--r) var(--r) 0 0;overflow:hidden;background:var(--paper);border-bottom:1px solid var(--line)}
+.ht-shot img{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:contain;padding:10px;background:transparent}
+.ht-card-media{padding-top:18px}
+/* The detail page hero: beside the heading when there is room, above it when
+   there is not. A single-column grid with no media cell is byte-identical to
+   the layout this page had before images existed. */
+.ht-head{display:grid;grid-template-columns:1fr;gap:0}
+.ht-head-media{grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:28px;align-items:start}
+.ht-hero{margin:0 0 10px;padding:14px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi)}
+.ht-hero img{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:contain}
+.ht-headtext{min-width:0}
 .ht-price{margin-top:auto;padding-top:12px;font-size:var(--fs-xl);font-variant-numeric:tabular-nums;font-weight:650;letter-spacing:-.01em}
 .ht-unknown{color:var(--amber-ink);background:var(--amber-wash);border-radius:7px;padding:3px 8px;font-size:var(--fs-xs);font-weight:650;display:inline-block}
 .ht-pricenote{display:block;font-size:var(--fs-2xs);font-weight:400;color:var(--muted);letter-spacing:.03em;text-transform:uppercase;margin-top:3px}
@@ -1772,6 +1793,8 @@ border-radius:999px;text-decoration:none;color:var(--ink);background:var(--card)
 .ht-bottom{display:none}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}.ht-card:hover{transform:none}.ht-hub a:hover{transform:none}}
 @media (max-width:760px){
+.ht-head-media{grid-template-columns:1fr;gap:4px}
+.ht-hero{max-width:420px;margin-inline:auto}
 .ht-top{position:static}
 .ht-nav a{padding:6px 9px;font-size:var(--fs-sm)}
 .ht-nav a:nth-of-type(n+4){display:none}
@@ -1868,6 +1891,69 @@ function cardPrice(item: PublishedProduct): string {
   );
 }
 
+/*
+ * THE HOSTS A PRODUCT PHOTOGRAPH MAY COME FROM.
+ *
+ * A SECOND LOCK, not the first one. `licensedImages()` in read.ts already
+ * refuses any image whose merchant has no `eligible` permission row, and that
+ * is the lock that matters. This list exists because the CSP needs concrete
+ * hostnames and a policy of `https:` would allow every host on the internet
+ * to place a picture on this page.
+ *
+ * It is a CONSTANT and not derived from the data, so the policy a reader sees
+ * in `documentHeaders` and the hosts this file will emit are the same list,
+ * checked by `worker-security.test.mjs`. A merchant whose images live
+ * somewhere else gets no image until this line is edited — which is the right
+ * way round, because the alternative is a feed choosing what the browser may
+ * load.
+ */
+export const IMAGE_HOSTS: readonly string[] = ['cdn.shopify.com'];
+
+/**
+ * The <img>, or nothing at all.
+ *
+ * THERE IS NO PLACEHOLDER AND THERE IS NO BROKEN FRAME. A card with no image
+ * area is a deliberate layout; a card with an empty one is a layout that has
+ * failed to load, and ten of those in a grid read as a broken page rather
+ * than as a principled refusal to use somebody else's photography.
+ *
+ * `alt` is EMPTY on purpose. The product's name is the very next thing in the
+ * card and in the heading on the detail page, so a screen reader that also
+ * read the title out of the alt attribute would say the same name twice. An
+ * image whose only information is already adjacent is decorative to a
+ * listener even when it is the point of the card to a viewer.
+ *
+ * `referrerpolicy="no-referrer"` because the merchant's CDN has no business
+ * learning which of our pages a visitor is reading.
+ */
+function productImage(url: string | null, slug: string, sizePx: number): string {
+  if (url === null || url === '') return '';
+  /*
+   * The merchant's URL is checked HERE TOO, even though the proxy checks it
+   * again before fetching. Not belt and braces for its own sake: this is
+   * what decides whether an <img> is emitted at all, so a product whose
+   * image lives somewhere unexpected renders with no media box rather than
+   * with a box pointing at a route that will 404.
+   */
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') return '';
+    if (!IMAGE_HOSTS.includes(parsed.hostname)) return '';
+  } catch {
+    return '';
+  }
+  /*
+   * SRC IS OUR OWN ORIGIN. The merchant's address never reaches the browser
+   * — see worker/image.ts for why. `loading="lazy"` is not decoration
+   * either: an image below the fold is never requested, and every proxied
+   * image is one Worker request against an account-wide 100,000 a day.
+   */
+  return (
+    `<img src="/img/${encodeURIComponent(slug)}" alt="" loading="lazy" decoding="async" ` +
+    `width="${sizePx}" height="${sizePx}">`
+  );
+}
+
 function renderCards(
   items: readonly PublishedProduct[],
   brands: ReadonlyMap<string, string | null> = NO_OVERRIDES,
@@ -1876,14 +1962,16 @@ function renderCards(
     return `<div class="ht-empty"><strong>Nothing matches that.</strong>Try a different search, or <a href="/products">see everything</a>.</div>`;
   }
   return `<ul class="ht-grid">${items
-    .map(
-      (item) => `<li class="ht-card">
+    .map((item) => {
+      const media = productImage(item.imageUrl, item.slug, 480);
+      return `<li class="ht-card${media === '' ? '' : ' ht-card-media'}">
+          ${media === '' ? '' : `<a class="ht-shot" href="/products/${encodeURIComponent(item.slug)}" tabindex="-1" aria-hidden="true">${media}</a>`}
           <a href="/products/${encodeURIComponent(item.slug)}">${escapeHtml(item.title)}</a>
           <div class="ht-meta">${cardMeta(item, brands)}</div>
           <div class="ht-price">${cardPrice(item)}</div>
           <div class="ht-meta">Verified ${when(item.dataVerifiedAt)}</div>
-        </li>`,
-    )
+        </li>`;
+    })
     .join('')}</ul>`;
 }
 
@@ -2461,11 +2549,25 @@ function renderDetail(
               : 'More from this merchant'
         }</h2>${renderCards(related.items, relatedBrands)}`;
 
+  /*
+   * THE HERO, which exists only when there is something licensed to put in
+   * it. The heading and the lede sit BESIDE the photograph on a wide screen
+   * and above the offers on a narrow one; with no photograph the same markup
+   * collapses to exactly what this page rendered before, because the grid
+   * has one column and the media cell is absent rather than empty.
+   */
+  const hero = productImage(detail.imageUrl, detail.slug, 720);
+
   return `<nav class="ht-meta" aria-label="Breadcrumb"><a href="/products">Products</a>${
     categoryName === null ? '' : ` › ${escapeHtml(categoryName)}`
   } › ${escapeHtml(detail.title)}</nav>
+    <div class="ht-head${hero === '' ? '' : ' ht-head-media'}">
+    ${hero === '' ? '' : `<figure class="ht-hero">${hero}</figure>`}
+    <div class="ht-headtext">
     <h1>${escapeHtml(detail.title)}</h1>
     <p class="ht-lede">${lede}</p>
+    </div>
+    </div>
     <h2>Offers</h2>
     ${offers}
     ${alsoIn}
