@@ -23,16 +23,21 @@ export {
   buildPayload as buildAlertPayload,
   type EmailTransport,
   buildAlertEmail,
+  buildRecoveryEmail,
+  buildRecoveryPayload,
   deliverAlerts,
   isEmailAddress,
   destinationIsAcceptable,
   httpsPoster,
+  recoveredAlerts,
   undeliveredAlerts,
 } from './automation/alert-delivery.js';
 export type {
   AlertPayload,
   DeliveryOutcome,
   Poster,
+  RecoveredAlert,
+  RecoveryPayload,
   UndeliveredAlert,
 } from './automation/alert-delivery.js';
 // services/catalog — Catalog & Offer (TypeScript)

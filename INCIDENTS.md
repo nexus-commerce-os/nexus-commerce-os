@@ -1229,3 +1229,132 @@ compiled output because `import type` is erased and never creates a cycle.
 **7. What this says about the split.** A defect found in one lineage is not fixed in the other, and
 nothing tells you to look. This one was found by asking. The next one will be too, unless asking
 becomes something other than a habit.
+
+---
+
+## INC-0016 — the alarm cried wolf, then never said it was over
+
+**Date:** 24 December 2026 19:13 UTC – 27 December 2026 08:41 UTC
+**Severity:** no customer-facing surface affected and no wrong data served; the
+damage is entirely to whether the alert channel can be believed
+**Status:** both halves fixed, deployed and verified in production
+**Cause:** mine, in the design of the checks
+
+### 1. Two faults, one entry, because they are the same fault
+
+A monitoring channel is worth exactly what its reader believes it is worth.
+Two separate defects, three days apart, both spent that credit:
+
+1. **It reported an outage that did not happen.** Two consecutive heartbeat
+   runs failed, 24 December 19:13 and 25 December 01:45, for a pipeline that
+   was running perfectly.
+2. **It reported a fault and never reported the recovery.** A CRITICAL email
+   went out at 05:41 on 27 December for `deploy-unfinished:49`. The row was
+   closed at 08:34 and the watchdog resolved the alert at 08:41. Nothing told
+   the person holding that email.
+
+A reader who has met (1) discounts the next alert. A reader who has met (2)
+cannot tell a fault that is still live from one that cleared hours ago. Both
+end in the same place: the next real alert is not acted on.
+
+### 2. The false alarm — "we checked" is not "it changed"
+
+`automation-heartbeat.yml` read **one** freshness field, `newestVerifiedAt`,
+and failed if it was older than 26 hours. That field moves when the catalogue
+**changes**. It does not move when the pipeline **runs** and finds the feed
+identical, which is the normal and correct outcome.
+
+What actually happened over 23–25 December:
+
+| cycle (UTC) | outcome | `newestVerifiedAt` after |
+|---|---|---|
+| 23 Dec 14:17 | published | 23 Dec 14:17 |
+| 24 Dec 02:17 | `catalogue_unchanged` | 23 Dec 14:17 |
+| 24 Dec 14:17 | `catalogue_unchanged` | 23 Dec 14:17 |
+| 25 Dec 02:17 | `catalogue_unchanged` | 23 Dec 14:17 |
+
+Four consecutive clean runs, and a clock frozen for 36 hours. The 26-hour
+threshold fired on hour 26 of a pipeline that had checked four times and found
+nothing to do.
+
+**This entry corrects something stated earlier in this session.** Those two red
+runs were reported as evidence that outage detection worked. They were not.
+The channel delivered; what it delivered was false. A fault reported for the
+wrong reason is not a working check that got lucky — it is an unworking check,
+and counting it as a success is how it survives.
+
+### 3. The fix for (2) — two clocks, not one
+
+`catalogueCheckedAt` was added to the public summary as
+`MAX(started_at) FROM catalog_sync_cycle WHERE outcome = 'ran'`, and the
+heartbeat now reads both:
+
+| field | question | limit | meaning if stale |
+|---|---|---|---|
+| `catalogueCheckedAt` | did OUR pipeline run? | 15 h | something is broken |
+| `newestVerifiedAt` | has THEIR feed changed? | 72 h | possibly nothing at all |
+
+The second is deliberately loose and its message says that a quiet feed is not
+necessarily a fault. The first is the one that means something is wrong. Run
+against the real 23–25 December history, the new logic reports healthy; run
+against a genuinely stopped pipeline, it still fails.
+
+### 4. The fix for (2) — recovery notices, with no new state
+
+`alert-delivery.ts` had said recovery was "visible in the table; it is not
+pushed", and that the missing piece was a second column it would not add for a
+nicety. Both halves were wrong.
+
+It was not a nicety, for the reason in §1. And it needed no column, because
+`notified_at` already separated the two states — the watchdog's `raise` clears
+it and its `resolve` deliberately leaves it alone:
+
+```
+resolved_at IS NULL     AND notified_at IS NULL     -> a fault to report
+resolved_at IS NOT NULL AND notified_at IS NOT NULL -> a recovery to report
+```
+
+Sending the recovery **clears** `notified_at`, which drops the row out of both
+sets for good; a recurrence sets `resolved_at` back to NULL and puts it back in
+the first. Suppression and recurrence both fall out of state that was already
+there. Rate limiting stays the one rule it was: at most one message per hourly
+run, faults ahead of recoveries.
+
+### 5. Why neither was caught by a test
+
+Both were tested, and both tests asserted the implementation rather than the
+behaviour. The heartbeat's freshness check had a test that a stale
+`newestVerifiedAt` fails — which it did, correctly, for the input given. No
+test asked what that field means when a correct run changes nothing, because
+answering that needs the `catalog_sync_cycle` history and the test had only the
+summary endpoint in front of it.
+
+The delivery suite had fourteen tests and every one of them was about a fault.
+Not one asked what happens after `resolved_at` is set, because the file said in
+a comment that nothing happens, and a comment is not a thing a test contradicts.
+
+### 6. The guards
+
+- `automation-heartbeat.yml` is exercised by extracting its script and running
+  six scenarios, including the real 23–25 December data as a negative control.
+- `alert-delivery.test.mjs` gains twelve tests, four of them verified by
+  mutation: dropping the `resolved_at` guard on the recovery write, ignoring
+  `notified_at` in the recovery query, letting recoveries outrank faults, and
+  not clearing `notified_at` each fail exactly the test written for them.
+- One of the twelve goes through `runWatchdog` itself rather than writing the
+  row by hand, because the mechanism rests on `resolve` leaving `notified_at`
+  alone — and if that branch ever cleared it too, every other recovery test
+  would still pass against a permanently empty set.
+
+### 7. What this one is really about
+
+INC-0013 ended on detection without delivery being "a diary, not an alarm".
+This is the sentence after it: delivery without accuracy, and delivery without
+an ending, are not an alarm either. The reader is the only part of the system
+that acts, and every false or unfinished message makes them slower.
+
+### 8. Still open
+
+A recovery notice proves the channel can say "it is over". It does not prove
+anyone reads it; that needs the same inbox confirmation the first critical
+email got, and the next resolved episode is when that can be asked.
