@@ -38,7 +38,22 @@ CREATE TABLE catalog_watchdog_run_new (
   -- Exactly one row, enforced rather than assumed.
   id               INTEGER PRIMARY KEY CHECK (id = 1),
   -- Written FIRST in every run. Proves the schedule fired, whatever follows.
-  started_at       TEXT    NOT NULL,
+  --
+  -- NULLABLE, and deliberately so. A migration must be applied BEFORE the code
+  -- that uses it (INC-0002, INC-0013), which means there is always a window
+  -- where the LIVE Worker still sends the old statement — one that names no
+  -- `started_at`. Declared NOT NULL, that statement fails with
+  --
+  --     NOT NULL constraint failed: catalog_watchdog_run.started_at
+  --
+  -- inside the same `runWatchdog` call that INC-0013 died in, which would have
+  -- repeated that outage while fixing it. Measured against this exact schema
+  -- before it shipped, not reasoned about.
+  --
+  -- So NULL has a meaning: this run's start was never recorded, because it was
+  -- written by code older than the column. The test
+  -- `THE STATEMENT THE DEPLOYED WORKER SENDS STILL WORKS` holds the line.
+  started_at       TEXT,
   -- The last run that COMPLETED. Freshness. A failed run does not touch it.
   last_checked_at  TEXT    NOT NULL,
   -- When the most recent run stopped, however it stopped. NULL while in flight.
@@ -62,6 +77,9 @@ SELECT
   id, last_checked_at, last_checked_at, last_checked_at, conditions_open, outcome,
   NULL, audit_outcome, audit_pages, audit_contradictions
 FROM catalog_watchdog_run;
+-- The carried-forward row DOES get a started_at: its single timestamp was a
+-- completion, so that run certainly started no later. Nothing is invented —
+-- only rows written by old code AFTER this migration can be NULL.
 
 DROP TABLE catalog_watchdog_run;
 ALTER TABLE catalog_watchdog_run_new RENAME TO catalog_watchdog_run;

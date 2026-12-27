@@ -1012,3 +1012,42 @@ test('THE DATABASE NOW ACCEPTS THE KIND THAT KILLED IT', async () => {
   ).results.map((r) => r.kind);
   assert.deepEqual(kinds, ['deploy_unfinished', 'identity_swapped']);
 });
+
+test('THE STATEMENT THE DEPLOYED WORKER SENDS STILL WORKS', async () => {
+  /*
+   * THE DEPLOY WINDOW, which INC-0013 proves is not hypothetical.
+   *
+   * A migration must be applied BEFORE the code that uses it, so between the
+   * two there is always a period where the LIVE Worker sends the OLD
+   * statement. This is that statement, verbatim — it names no `started_at`.
+   *
+   * Declared NOT NULL, it fails with
+   *   NOT NULL constraint failed: catalog_watchdog_run.started_at
+   * inside the same runWatchdog call INC-0013 died in. Measured, not assumed:
+   * the first draft of 0022 did declare it NOT NULL, and this check is why it
+   * does not.
+   */
+  const db = createSqliteD1(await d1Schema());
+  await recordHeartbeat(db, new Date('2026-12-27T01:41:11Z'), 0, 'checked');
+
+  await db
+    .prepare(
+      `INSERT INTO catalog_watchdog_run
+         (id, last_checked_at, conditions_open, outcome,
+          audit_outcome, audit_pages, audit_contradictions)
+       VALUES (1, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         last_checked_at = excluded.last_checked_at,
+         conditions_open = excluded.conditions_open,
+         outcome = excluded.outcome,
+         audit_outcome = excluded.audit_outcome,
+         audit_pages = excluded.audit_pages,
+         audit_contradictions = excluded.audit_contradictions`,
+    )
+    .bind('2026-12-27T02:41:11Z', 0, 'checked', 'audited', 5, 0)
+    .run();
+
+  const row = await runRow(db);
+  assert.equal(row.last_checked_at, '2026-12-27T02:41:11Z', 'the old write lands');
+  assert.equal(row.outcome, 'checked');
+});
