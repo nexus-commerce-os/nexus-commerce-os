@@ -991,9 +991,26 @@ the Worker left no durable trace at all:
 | 23:41 UTC | nothing; heartbeat still `22:41:11` |
 | 00:41 UTC | nothing; heartbeat still `22:41:11` |
 
-Nothing reads `catalog_watchdog_run.last_checked_at` — not a page, not an
-endpoint, not an alert. `/health`, `/status` and `/api/health` are all 404.
 The outage was found only because the heartbeat was queried by hand.
+
+**A correction, because the first draft of this entry said something false.**
+It claimed nothing reads `catalog_watchdog_run.last_checked_at` — not a page,
+not an endpoint, not an alert. The first two are wrong. `/api/catalog/summary`
+has served it publicly all along:
+
+```json
+"watchdogCheckedAt": "2026-12-26T22:41:11.000Z",
+"watchdogOutcome": "checked"
+```
+
+`/health`, `/status` and `/api/health` are indeed 404, and checking those
+three and the HTML pages is how the wrong conclusion was reached.
+
+That makes the gap narrower and more precise than first written. Freshness was
+**already machine-readable at a public URL** throughout the outage. What is
+missing is not the signal but anything that LOOKS at it: no alert, no check,
+no monitor consumes that field, so a timestamp two hours stale sat there in
+public and nothing noticed.
 
 ### 3. The hour spent on the wrong question
 
@@ -1066,3 +1083,26 @@ immediately.
 A new value in a CHECK-constrained column is a **migration first, code second**
 change, and the test that proves it must write the value into a real schema.
 An enum extended in TypeScript alone is a deployment that will throw.
+
+### 11. Why the migration gate did not catch it
+
+`d1-migration-ledger.mjs check` exists precisely to stop code shipping ahead of
+its schema, and it is wired into CI. It did not fire, and the reason matters:
+
+> It compares migrations **declared on disk** against migrations **applied to
+> the database**. INC-0013 declared none. The new kind lived only in a
+> TypeScript union, so there was nothing for the ledger to find pending.
+
+The gate protects against a migration someone wrote and forgot to apply. It
+cannot protect against a migration nobody wrote. What closes that gap is the
+test discipline in §6 — a value written into a real schema — because the
+schema the tests build comes from the same `migrations-d1/` directory the
+ledger reads. A kind with no migration fails such a test immediately, which is
+exactly what happened once one was written.
+
+A later follow-up proved the same gate can cut the other way: the first draft
+of `0022_watchdog_run_states.sql` declared `started_at NOT NULL`, which would
+have broken the LIVE Worker during the window between applying the migration
+and deploying the code — repeating this outage while fixing it. Applying a
+migration before its code is correct, and it means every migration must be
+readable by the code **already running**.

@@ -25,6 +25,8 @@ import {
   observe,
   plan,
   recordHeartbeat,
+  recordRunStarted,
+  recordRunFailed,
   runWatchdog,
 } from '../dist/index.js';
 import { createSqliteD1, d1Schema } from './helpers/sqlite-d1.mjs';
@@ -879,4 +881,173 @@ test('A LATER DEPLOY OF A DIFFERENT COMMIT DOES NOT CLOSE AN EARLIER ONE', async
   const seen = await observe(db, NOW);
   assert.equal(seen.unfinishedDeploys.length, 1, JSON.stringify(seen.unfinishedDeploys));
   assert.equal(seen.unfinishedDeploys[0].sha, 'oldoldoldold', 'the orphan, not the closed one');
+});
+
+/* ──────────── start, completion, failure and freshness, separately ──────────── */
+
+/*
+ * THE FAULT THIS ANSWERS. On 26-27 December 2026 two consecutive runs threw
+ * inside runWatchdog — before the heartbeat — and the database kept saying
+ * 22:41:11 while the cron fired at 23:41 and 00:41 exactly as scheduled.
+ *
+ * From one timestamp, a Worker killed on arrival and a cron that stopped
+ * firing are the same picture, and they need opposite responses. The first
+ * hour of that outage went on the wrong question.
+ */
+
+const RUN_AT = new Date('2026-12-27T01:41:11Z');
+
+const runRow = async (db) =>
+  (
+    await db
+      .prepare(
+        `SELECT started_at, last_checked_at, finished_at, outcome, failure_detail
+           FROM catalog_watchdog_run WHERE id = 1`,
+      )
+      .all()
+  ).results[0];
+
+test('A STARTING RUN PROVES THE CRON FIRED, and claims nothing else', async () => {
+  const db = createSqliteD1(await d1Schema());
+  await recordRunStarted(db, RUN_AT);
+
+  const row = await runRow(db);
+  assert.equal(row.started_at, RUN_AT.toISOString());
+  assert.equal(row.outcome, 'started');
+  assert.equal(row.finished_at, null, 'nothing has finished yet');
+});
+
+test('A FAILED RUN IS A ROW, NOT A LOG LINE — and freshness stays stale', async () => {
+  const db = createSqliteD1(await d1Schema());
+
+  /* A run that completed an hour ago. */
+  const earlier = new Date('2026-12-27T00:41:11Z');
+  await recordHeartbeat(db, earlier, 0, 'checked');
+  const healthyRow = await runRow(db);
+  assert.equal(healthyRow.last_checked_at, earlier.toISOString());
+
+  /* Now one that starts and dies the way the real one did. */
+  await recordRunStarted(db, RUN_AT);
+  await recordRunFailed(db, RUN_AT, 'D1_ERROR: CHECK constraint failed: kind IN (...)');
+
+  const row = await runRow(db);
+  assert.equal(row.outcome, 'failed');
+  assert.equal(row.started_at, RUN_AT.toISOString(), 'the schedule fired, and it says so');
+  assert.equal(row.finished_at, RUN_AT.toISOString(), 'and it stopped');
+  assert.match(row.failure_detail, /CHECK constraint/, 'and why');
+  assert.equal(
+    row.last_checked_at,
+    earlier.toISOString(),
+    'freshness must NOT advance: going stale is the signal, and writing it here erases it',
+  );
+});
+
+test('THE TWO OUTAGES ARE TOLD APART, which one timestamp could not do', async () => {
+  const db = createSqliteD1(await d1Schema());
+  const completed = new Date('2026-12-27T00:41:11Z');
+  await recordHeartbeat(db, completed, 0, 'checked');
+
+  /* Shape 1: running and failing. started_at fresh, freshness stale. */
+  await recordRunStarted(db, RUN_AT);
+  await recordRunFailed(db, RUN_AT, 'boom');
+  const failing = await runRow(db);
+  assert.ok(
+    failing.started_at > failing.last_checked_at,
+    'started after it last completed → it IS running, and failing',
+  );
+
+  /* Shape 2: not running at all. Nothing new arrives, so both stand still. */
+  const untouched = await runRow(db);
+  assert.deepEqual(untouched, failing, 'a cron that never fires writes nothing');
+
+  /* Shape 3: recovered. A completion moves both, and clears the failure. */
+  const recovered = new Date('2026-12-27T02:41:11Z');
+  await recordRunStarted(db, recovered);
+  await recordHeartbeat(db, recovered, 0, 'checked');
+  const ok = await runRow(db);
+  assert.equal(ok.outcome, 'checked');
+  assert.equal(ok.last_checked_at, recovered.toISOString(), 'freshness advances on completion');
+  assert.equal(ok.finished_at, recovered.toISOString());
+  assert.equal(ok.failure_detail, null, 'a stale failure must not outlive its fix');
+});
+
+test('STARTING A RUN CLEARS THE PREVIOUS FAILURE but not the stale freshness', async () => {
+  const db = createSqliteD1(await d1Schema());
+  const completed = new Date('2026-12-27T00:41:11Z');
+  await recordHeartbeat(db, completed, 0, 'checked');
+  await recordRunStarted(db, RUN_AT);
+  await recordRunFailed(db, RUN_AT, 'first failure');
+
+  const next = new Date('2026-12-27T02:41:11Z');
+  await recordRunStarted(db, next);
+  const row = await runRow(db);
+  assert.equal(row.outcome, 'started');
+  assert.equal(row.failure_detail, null, 'last run’s reason must not be read as this one’s');
+  assert.equal(row.finished_at, null);
+  assert.equal(
+    row.last_checked_at,
+    completed.toISOString(),
+    'still nothing has completed since 00:41',
+  );
+});
+
+test('THE DATABASE NOW ACCEPTS THE KIND THAT KILLED IT', async () => {
+  /*
+   * The regression test for the outage itself. Before migration 0021 this
+   * insert threw CHECK constraint failed, inside runWatchdog, before the
+   * heartbeat — which is how two runs vanished without a trace.
+   */
+  const db = createSqliteD1(await d1Schema());
+  for (const kind of ['identity_swapped', 'deploy_unfinished']) {
+    await db
+      .prepare(
+        `INSERT INTO catalog_alert (key, kind, severity, first_seen_at, last_seen_at)
+         VALUES (?, ?, 'warning', ?, ?)`,
+      )
+      .bind(`k:${kind}`, kind, RUN_AT.toISOString(), RUN_AT.toISOString())
+      .run();
+  }
+  const kinds = (
+    await db.prepare('SELECT kind FROM catalog_alert ORDER BY kind').all()
+  ).results.map((r) => r.kind);
+  assert.deepEqual(kinds, ['deploy_unfinished', 'identity_swapped']);
+});
+
+test('THE STATEMENT THE DEPLOYED WORKER SENDS STILL WORKS', async () => {
+  /*
+   * THE DEPLOY WINDOW, which INC-0013 proves is not hypothetical.
+   *
+   * A migration must be applied BEFORE the code that uses it, so between the
+   * two there is always a period where the LIVE Worker sends the OLD
+   * statement. This is that statement, verbatim — it names no `started_at`.
+   *
+   * Declared NOT NULL, it fails with
+   *   NOT NULL constraint failed: catalog_watchdog_run.started_at
+   * inside the same runWatchdog call INC-0013 died in. Measured, not assumed:
+   * the first draft of 0022 did declare it NOT NULL, and this check is why it
+   * does not.
+   */
+  const db = createSqliteD1(await d1Schema());
+  await recordHeartbeat(db, new Date('2026-12-27T01:41:11Z'), 0, 'checked');
+
+  await db
+    .prepare(
+      `INSERT INTO catalog_watchdog_run
+         (id, last_checked_at, conditions_open, outcome,
+          audit_outcome, audit_pages, audit_contradictions)
+       VALUES (1, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         last_checked_at = excluded.last_checked_at,
+         conditions_open = excluded.conditions_open,
+         outcome = excluded.outcome,
+         audit_outcome = excluded.audit_outcome,
+         audit_pages = excluded.audit_pages,
+         audit_contradictions = excluded.audit_contradictions`,
+    )
+    .bind('2026-12-27T02:41:11Z', 0, 'checked', 'audited', 5, 0)
+    .run();
+
+  const row = await runRow(db);
+  assert.equal(row.last_checked_at, '2026-12-27T02:41:11Z', 'the old write lands');
+  assert.equal(row.outcome, 'checked');
 });

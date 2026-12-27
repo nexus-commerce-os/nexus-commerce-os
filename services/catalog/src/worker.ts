@@ -216,6 +216,8 @@ export {
   observe,
   plan,
   recordHeartbeat,
+  recordRunStarted,
+  recordRunFailed,
   runWatchdog,
   MISSED_CYCLE_AFTER_HOURS,
   SHRINK_AT_LEAST,
