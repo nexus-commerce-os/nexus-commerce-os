@@ -17,13 +17,37 @@
  *
  *   - It does not page anyone. A webhook POST is as far as this goes; whether
  *     the other end rings a phone is the destination's business.
- *   - It does not send recovery notices. Knowing a fault cleared is genuinely
- *     useful, and it needs a second piece of state to avoid sending the same
- *     recovery every hour forever. That state has not been added, because one
- *     more column to serve a nicety is how a small thing becomes architecture.
- *     Recovery is visible in the table; it is not pushed.
  *   - It does not retry. The watchdog runs hourly, and an undelivered episode
  *     stays undelivered in the table, so the next run tries again by itself.
+ *
+ * RECOVERY NOTICES, added 27 December 2026.
+ *
+ * This file used to say recovery was "visible in the table; it is not pushed",
+ * and that the missing piece was a second column it would not add for a
+ * nicety. Both halves were wrong in the same way.
+ *
+ * It was not a nicety: `deploy-unfinished:49` was emailed as CRITICAL at
+ * 05:41 and resolved at 08:41, and nothing told the person holding that email
+ * that it had stopped. An alarm that only ever fires teaches its reader to
+ * stop believing it, which costs more than silence would have.
+ *
+ * And it needed no column. `notified_at` ALREADY distinguishes the two states
+ * that matter, because the watchdog clears it on every raise:
+ *
+ *   resolved_at IS NULL     AND notified_at IS NULL     -> a fault to report
+ *   resolved_at IS NOT NULL AND notified_at IS NOT NULL -> a recovery to report
+ *
+ * Sending the recovery CLEARS `notified_at`, which drops the row out of both
+ * sets and leaves it quiet forever — and if the fault recurs, the watchdog's
+ * raise resets `resolved_at` to NULL anyway, so the row lands back in the
+ * first set and is reported again as a new episode. The suppression and the
+ * recurrence fall out of state that was already there.
+ *
+ * RATE LIMITING is the same single rule it always was: AT MOST ONE MESSAGE PER
+ * RUN, and the run is hourly. Faults outrank recoveries, so a run that has
+ * both sends the fault and leaves the recovery for the next hour. A recovery
+ * cannot be starved by that, because the fault is marked delivered in the same
+ * run that sends it.
  */
 
 /*
@@ -52,9 +76,27 @@ export interface UndeliveredAlert {
   readonly detail: string;
 }
 
+/**
+ * An episode that has CLEARED and whose fault was delivered to someone.
+ *
+ * `notified_at` being set is the whole qualification: it means a human was
+ * told this broke, so they are owed the sentence that says it stopped. An
+ * episode that resolved without ever being notified gets no recovery notice,
+ * because there is nothing to correct.
+ */
+export interface RecoveredAlert {
+  readonly key: string;
+  readonly kind: string;
+  readonly severity: string;
+  readonly firstSeenAt: string;
+  readonly resolvedAt: string;
+  readonly seenCount: number;
+}
+
 export interface DeliveryOutcome {
-  /** 'sent' | 'nothing-to-send' | 'no-destination' | 'refused' | 'failed' */
-  readonly status: 'sent' | 'nothing-to-send' | 'no-destination' | 'refused' | 'failed';
+  /** 'sent' | 'recovered' | 'nothing-to-send' | 'no-destination' | 'refused' | 'failed' */
+  readonly status:
+    'sent' | 'recovered' | 'nothing-to-send' | 'no-destination' | 'refused' | 'failed';
   readonly delivered: readonly string[];
   readonly detail: string;
 }
@@ -158,6 +200,50 @@ export async function undeliveredAlerts(db: Db): Promise<readonly UndeliveredAle
       firstSeenAt: r.first_seen_at,
       seenCount: Number(r.seen_count ?? 0),
       detail: r.detail,
+    }),
+  );
+}
+
+/**
+ * Episodes that CLEARED after someone was told about them, oldest first.
+ *
+ * The pair of conditions is the whole mechanism and is explained at the top of
+ * this file. `resolved_at IS NOT NULL` is set only by the watchdog's resolve
+ * branch, which deliberately leaves `notified_at` alone — that is what makes
+ * this set non-empty at all, and a change to that branch would silently empty
+ * it, so a test asserts the pairing rather than trusting the comment.
+ */
+export async function recoveredAlerts(db: Db): Promise<readonly RecoveredAlert[]> {
+  const rows = await db
+    .prepare(
+      `SELECT key, kind, severity, first_seen_at, resolved_at, seen_count
+         FROM catalog_alert
+        WHERE resolved_at IS NOT NULL AND notified_at IS NOT NULL
+        ORDER BY resolved_at ASC`,
+    )
+    .all<{
+      key: string;
+      kind: string;
+      severity: string;
+      first_seen_at: string;
+      resolved_at: string;
+      seen_count: number;
+    }>();
+  return rows.results.map(
+    (r: {
+      key: string;
+      kind: string;
+      severity: string;
+      first_seen_at: string;
+      resolved_at: string;
+      seen_count: number;
+    }) => ({
+      key: r.key,
+      kind: r.kind,
+      severity: r.severity,
+      firstSeenAt: r.first_seen_at,
+      resolvedAt: r.resolved_at,
+      seenCount: Number(r.seen_count ?? 0),
     }),
   );
 }
@@ -271,6 +357,132 @@ export function buildAlertEmail(
   return { from, to, subject, raw };
 }
 
+/** Whole minutes between two ISO stamps, or null if either is unreadable. */
+function minutesBetween(from: string, to: string): number | null {
+  const a = Date.parse(from);
+  const b = Date.parse(to);
+  if (Number.isNaN(a) || Number.isNaN(b) || b < a) return null;
+  return Math.round((b - a) / 60000);
+}
+
+/**
+ * THE RECOVERY MESSAGE, built from the resolved rows and the clock alone.
+ *
+ * Deliberately a different subject PREFIX from a fault, because the reader
+ * skims the subject and nothing else: a recovery that reads like an alarm is
+ * worse than no recovery, since it adds a second thing to check. `CRITICAL`
+ * never appears here even when the episode was critical — the severity is
+ * stated in the body, where it is history rather than a demand.
+ *
+ * How long the fault lasted is the question asked immediately, so it is given
+ * rather than left to be worked out from two timestamps.
+ */
+export function buildRecoveryEmail(
+  alerts: readonly RecoveredAlert[],
+  at: string,
+  from: string,
+  to: string,
+): AlertEmail {
+  const subject = headerSafe(
+    alerts.length === 1
+      ? `[HonestTotal recovered] ${alerts[0].kind} cleared`
+      : `[HonestTotal recovered] ${alerts.length} cleared: ${alerts[0].kind}`,
+  );
+
+  const lines: string[] = [
+    `HonestTotal recovery — ${at}`,
+    '',
+    `${alerts.length} episode(s) reported earlier have cleared. No action is needed.`,
+    '',
+  ];
+  for (const a of alerts) {
+    const minutes = minutesBetween(a.firstSeenAt, a.resolvedAt);
+    lines.push(
+      `RECOVERED  ${a.kind}`,
+      `  key        ${a.key}`,
+      `  was        ${a.severity}`,
+      `  first seen ${a.firstSeenAt}`,
+      `  cleared    ${a.resolvedAt}`,
+      /*
+       * An unreadable or reversed pair of stamps says so instead of printing
+       * a negative duration or a confident zero.
+       */
+      `  lasted     ${minutes === null ? 'unknown (timestamps do not make a duration)' : `${minutes} minute(s)`}`,
+      `  seen       ${a.seenCount} time(s)`,
+      '',
+    );
+  }
+  lines.push(
+    'The watchdog detected this itself; nobody cleared it by hand unless they',
+    'told you so separately. If the same fault returns it will be reported again',
+    'as a new episode.',
+    '',
+    'Sent by honesttotal-catalog-watchdog. Nobody replies to this address.',
+  );
+
+  /*
+   * A DIFFERENT Message-ID from the fault message for the same episode. The
+   * fault's id is built from the timestamp and the episode count, and a mail
+   * server that sees the same id twice drops the second silently — which is
+   * exactly how a recovery would vanish without a single error anywhere.
+   */
+  const id = `<${at.replace(/[^0-9]/g, '')}.${alerts.length}.recovered.watchdog@${from.split('@')[1] ?? 'honesttotal.com'}>`;
+  const raw = [
+    `From: ${headerSafe(from)}`,
+    `To: ${headerSafe(to)}`,
+    `Subject: ${subject}`,
+    `Message-ID: ${id}`,
+    `Date: ${new Date(at).toUTCString()}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="utf-8"',
+    '',
+    lines.join('\r\n'),
+  ].join('\r\n');
+
+  return { from, to, subject, raw };
+}
+
+/** What a webhook destination receives when episodes clear. */
+export interface RecoveryPayload {
+  readonly site: string;
+  readonly at: string;
+  readonly event: 'recovered';
+  readonly count: number;
+  readonly alerts: readonly {
+    readonly key: string;
+    readonly kind: string;
+    readonly wasSeverity: string;
+    readonly since: string;
+    readonly clearedAt: string;
+    readonly seenCount: number;
+  }[];
+}
+
+/*
+ * `event: 'recovered'` rather than a severity, because a recovery is not a
+ * quieter alert — a destination that routed on `severity` alone would page
+ * someone to tell them nothing is wrong.
+ */
+export function buildRecoveryPayload(
+  alerts: readonly RecoveredAlert[],
+  at: string,
+): RecoveryPayload {
+  return {
+    site: 'honesttotal.com',
+    at,
+    event: 'recovered',
+    count: alerts.length,
+    alerts: alerts.map((a) => ({
+      key: a.key,
+      kind: a.kind,
+      wasSeverity: a.severity,
+      since: a.firstSeenAt,
+      clearedAt: a.resolvedAt,
+      seenCount: a.seenCount,
+    })),
+  };
+}
+
 /** The POST, injected so tests exercise the decisions without a network. */
 export type Poster = (url: string, body: string) => Promise<{ ok: boolean; status: number }>;
 
@@ -307,6 +519,27 @@ async function markDelivered(
 }
 
 /**
+ * CLEARS `notified_at` once the recovery has actually gone out.
+ *
+ * Clearing rather than setting is what makes the row fall out of both working
+ * sets at once, and `AND resolved_at IS NOT NULL` is the guard that matters:
+ * if the fault recurred between the query and this write, the watchdog has
+ * already set `resolved_at` back to NULL, and clearing `notified_at` then
+ * would be claiming an open fault had been delivered. The condition makes that
+ * write do nothing instead, and the next run reports the recurrence.
+ */
+async function markRecoveryDelivered(db: Db, recovered: readonly RecoveredAlert[]): Promise<void> {
+  for (const alert of recovered) {
+    await db
+      .prepare(
+        'UPDATE catalog_alert SET notified_at = NULL WHERE key = ? AND resolved_at IS NOT NULL',
+      )
+      .bind(alert.key)
+      .run();
+  }
+}
+
+/**
  * Delivers every open, undelivered episode as ONE message, then marks them.
  *
  * One message rather than one per alert: five faults at once is one incident,
@@ -337,9 +570,21 @@ export async function deliverAlerts(
   email?: EmailTransport,
 ): Promise<DeliveryOutcome> {
   const pending = await undeliveredAlerts(db);
-  if (pending.length === 0) {
-    return { status: 'nothing-to-send', delivered: [], detail: 'no open undelivered episodes' };
+  /*
+   * FAULTS OUTRANK RECOVERIES, and the query for recoveries is not even run
+   * when there is a fault to send. One message per run is the rate limit, and
+   * the cheapest way to keep it is to have only one thing to send.
+   */
+  const recovered = pending.length === 0 ? await recoveredAlerts(db) : [];
+  if (pending.length === 0 && recovered.length === 0) {
+    return {
+      status: 'nothing-to-send',
+      delivered: [],
+      detail: 'no open undelivered episodes and nothing newly recovered',
+    };
   }
+  const isRecovery = pending.length === 0;
+  const keys = isRecovery ? recovered.map((a) => a.key) : pending.map((a) => a.key);
 
   if (email) {
     if (!isEmailAddress(email.to) || !isEmailAddress(email.from)) {
@@ -351,7 +596,11 @@ export async function deliverAlerts(
     }
     const stamp = now.toISOString();
     try {
-      await email.send(buildAlertEmail(pending, stamp, email.from, email.to));
+      await email.send(
+        isRecovery
+          ? buildRecoveryEmail(recovered, stamp, email.from, email.to)
+          : buildAlertEmail(pending, stamp, email.from, email.to),
+      );
     } catch (error) {
       /*
        * Cloudflare refuses a destination it has not verified, and that
@@ -364,11 +613,14 @@ export async function deliverAlerts(
         detail: `send_email threw: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
-    await markDelivered(db, pending, stamp);
+    if (isRecovery) await markRecoveryDelivered(db, recovered);
+    else await markDelivered(db, pending, stamp);
     return {
-      status: 'sent',
-      delivered: pending.map((a) => a.key),
-      detail: `emailed ${pending.length} episode(s)`,
+      status: isRecovery ? 'recovered' : 'sent',
+      delivered: keys,
+      detail: isRecovery
+        ? `emailed ${recovered.length} recovery notice(s)`
+        : `emailed ${pending.length} episode(s)`,
     };
   }
 
@@ -376,7 +628,7 @@ export async function deliverAlerts(
     return {
       status: 'no-destination',
       delivered: [],
-      detail: `${pending.length} episode(s) undelivered — ALERT_WEBHOOK_URL is not set`,
+      detail: `${keys.length} ${isRecovery ? 'recovery notice(s)' : 'episode(s)'} undelivered — ALERT_WEBHOOK_URL is not set`,
     };
   }
   if (!destinationIsAcceptable(destination)) {
@@ -391,7 +643,10 @@ export async function deliverAlerts(
   const at = now.toISOString();
   let result: { ok: boolean; status: number };
   try {
-    result = await post(destination, JSON.stringify(buildPayload(pending, at)));
+    result = await post(
+      destination,
+      JSON.stringify(isRecovery ? buildRecoveryPayload(recovered, at) : buildPayload(pending, at)),
+    );
   } catch (error) {
     return {
       status: 'failed',
@@ -403,14 +658,17 @@ export async function deliverAlerts(
     return {
       status: 'failed',
       delivered: [],
-      detail: `destination answered ${result.status}; ${pending.length} episode(s) still undelivered`,
+      detail: `destination answered ${result.status}; ${keys.length} ${isRecovery ? 'recovery notice(s)' : 'episode(s)'} still undelivered`,
     };
   }
 
-  await markDelivered(db, pending, at);
+  if (isRecovery) await markRecoveryDelivered(db, recovered);
+  else await markDelivered(db, pending, at);
   return {
-    status: 'sent',
-    delivered: pending.map((a) => a.key),
-    detail: `delivered ${pending.length} episode(s)`,
+    status: isRecovery ? 'recovered' : 'sent',
+    delivered: keys,
+    detail: isRecovery
+      ? `delivered ${recovered.length} recovery notice(s)`
+      : `delivered ${pending.length} episode(s)`,
   };
 }
