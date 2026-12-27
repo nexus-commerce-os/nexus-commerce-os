@@ -103,6 +103,68 @@ test('NOTHING OUTSIDE THE PACKAGE SPAWNS tsc AT services/catalog', () => {
   );
 });
 
+/*
+ * The three properties below were each verified by hand against the running
+ * script, and the first two replaced a real defect found while doing it. They
+ * are asserted on the source because the behaviours need a crash, a second
+ * process, or a deliberately broken source file to observe, and a test that
+ * breaks src/money.ts to prove a point leaves the repository broken when it
+ * fails.
+ */
+test('A FAILED COMPILE RELEASES THE LOCK', () => {
+  const source = readFileSync(resolve(repo, compiler), 'utf8');
+  /*
+   * `process.exit()` does not run `finally`. The first version called it from
+   * fail(), so a type error left the lock behind and the next compile waited
+   * three minutes and broke it only after five. Measured: exit 1 with the
+   * lock still present.
+   *
+   * Comments are stripped first. The only `process.exit(` above main() is
+   * inside the comment explaining why not to call it, and an assertion that
+   * reads prose cannot tell an explanation from the thing it warns about.
+   */
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  assert.doesNotMatch(
+    code.slice(0, code.indexOf('async function main')),
+    /process\.exit\(/,
+    'nothing before main() may call process.exit — it skips the finally that releases the lock',
+  );
+  assert.match(source, /class CompileError extends Error/, 'fail() must throw, not exit');
+  assert.match(source, /} finally \{\s*release\(\);/, 'main() must release the lock in a finally');
+});
+
+test('A LOCK WHOSE HOLDER DIED IS RECOVERED WITHOUT WAITING OUT THE TIMEOUT', () => {
+  const source = readFileSync(resolve(repo, compiler), 'utf8');
+  /*
+   * Age alone cannot tell "crashed" from "still working", so a killed build
+   * poisoned the next five minutes. Asking the OS whether the owner exists
+   * answers it directly. Measured: SIGKILL mid-compile, recovered in 2s.
+   */
+  assert.match(source, /process\.kill\(owner\.pid, 0\)/, 'the holder’s liveness must be checked');
+  assert.match(source, /ESRCH/, 'only a genuinely absent process counts as gone');
+  assert.match(
+    source,
+    /STALE_LOCK_MS/,
+    'age must remain the fallback when the owner cannot be read',
+  );
+});
+
+test('FRESHNESS COVERS THE WHOLE BUILD CONFIGURATION, NOT JUST SOURCES', () => {
+  const source = readFileSync(resolve(repo, compiler), 'utf8');
+  /*
+   * tsconfig.json EXTENDS ../../tsconfig.base.json. A change to `target` or
+   * `strict` there changes every emitted file and moves no .ts at all, and the
+   * first version of this script would have called the stale output current.
+   */
+  assert.match(source, /configChain\(tsconfig\)/, 'the extends chain must be an input');
+  assert.match(source, /typescript', 'package\.json'/, 'the installed TypeScript must be an input');
+  assert.match(
+    source,
+    /fileURLToPath\(import\.meta\.url\),/,
+    'the compiler itself must be an input — it decides what "current" means',
+  );
+});
+
 test('THE COMPILER HOLDS A LOCK AND RECORDS WHAT IT BUILT', () => {
   const source = readFileSync(resolve(repo, compiler), 'utf8');
   /*

@@ -62,9 +62,17 @@ const STALE_LOCK_MS = 5 * 60 * 1000;
 const WAIT_TIMEOUT_MS = 3 * 60 * 1000;
 const POLL_MS = 100;
 
+/*
+ * THROWS RATHER THAN EXITING, because `process.exit()` does not run `finally`.
+ * The first version of this script called it here, so a compile that failed —
+ * a type error, say — left the lock directory behind. The next compile then
+ * waited three minutes and broke the lock only after five, which turned one
+ * type error into several minutes of stalled builds. Measured, then fixed.
+ */
+class CompileError extends Error {}
+
 function fail(message) {
-  console.error(`compile: ${message}`);
-  process.exit(1);
+  throw new CompileError(message);
 }
 
 /*
@@ -85,12 +93,54 @@ function newestSourceMs() {
     }
   };
   walk(join(pkg, 'src'));
-  for (const file of [tsconfig, join(pkg, 'package.json')]) {
+
+  /*
+   * EVERYTHING ELSE tsc's output depends on. Sources are the obvious input and
+   * the only one the first version checked, which left three ways to get a
+   * stale build that believed it was current:
+   *
+   *   · tsconfig.json EXTENDS ../../tsconfig.base.json. A change to `target`
+   *     or `strict` there changes every emitted file and moves no .ts at all.
+   *   · The installed TypeScript can change under a lockfile update without
+   *     package.json moving.
+   *   · This script decides what "current" means, so a change to it has to
+   *     invalidate what the previous meaning produced.
+   */
+  for (const file of [
+    ...configChain(tsconfig),
+    join(pkg, 'package.json'),
+    join(pkg, 'node_modules', 'typescript', 'package.json'),
+    fileURLToPath(import.meta.url),
+  ]) {
     if (!existsSync(file)) continue;
     const ms = statSync(file).mtimeMs;
     if (ms > newest) newest = ms;
   }
   return newest;
+}
+
+/*
+ * A tsconfig and every config it extends, transitively. Comments are stripped
+ * before matching because tsconfig files are allowed to carry them, and a
+ * commented-out `extends` must not be followed.
+ */
+function configChain(start, seen = []) {
+  if (!existsSync(start) || seen.includes(start)) return seen;
+  seen.push(start);
+  let body;
+  try {
+    body = readFileSync(start, 'utf8');
+  } catch {
+    return seen;
+  }
+  const bare = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  const found = /"extends"\s*:\s*"([^"]+)"/.exec(bare);
+  if (found === null) return seen;
+  const next = found[1];
+  /* Only a relative path is a file in this repository. A package name is not. */
+  if (!next.startsWith('.')) return seen;
+  const resolved = resolve(dirname(start), next.endsWith('.json') ? next : `${next}.json`);
+  return configChain(resolved, seen);
 }
 
 /*
@@ -114,6 +164,36 @@ function lockAgeMs() {
     return Date.now() - statSync(lock).mtimeMs;
   } catch {
     return 0;
+  }
+}
+
+/*
+ * A LOCK WHOSE HOLDER IS GONE IS RECOVERED AT ONCE, not in five minutes.
+ *
+ * Age alone cannot tell "crashed" from "still working", so waiting out the
+ * timeout was the only safe reading of it — which meant a killed build, or a
+ * cancelled CI job, poisoned the next five minutes. Asking the operating
+ * system whether the owner still exists answers it directly: signal 0 performs
+ * the permission and existence checks and delivers nothing.
+ *
+ * An unreadable owner file is NOT treated as a dead owner. It means the holder
+ * has taken the lock and has not finished writing who it is, which is the
+ * state a healthy holder passes through. That case falls back to age.
+ */
+function holderIsGone() {
+  let owner;
+  try {
+    owner = JSON.parse(readFileSync(join(lock, 'owner.json'), 'utf8'));
+  } catch {
+    return false;
+  }
+  if (typeof owner.pid !== 'number') return false;
+  try {
+    process.kill(owner.pid, 0);
+    return false;
+  } catch (error) {
+    /* EPERM means it exists and belongs to someone else: alive, not gone. */
+    return error.code === 'ESRCH';
   }
 }
 
@@ -169,8 +249,13 @@ async function main() {
   for (;;) {
     if (acquire()) break;
 
+    if (holderIsGone()) {
+      console.warn('compile: the process holding the lock no longer exists; taking it over.');
+      release();
+      continue;
+    }
     if (lockAgeMs() > STALE_LOCK_MS) {
-      console.warn('compile: breaking a lock left by a process that did not release it.');
+      console.warn('compile: breaking a lock held longer than any compile should take.');
       release();
       continue;
     }
@@ -196,4 +281,13 @@ async function main() {
   }
 }
 
-await main();
+try {
+  await main();
+} catch (error) {
+  /*
+   * The lock is already released by main()'s `finally` at this point, which is
+   * the whole reason fail() throws instead of exiting.
+   */
+  console.error(`compile: ${error instanceof CompileError ? error.message : error}`);
+  process.exit(1);
+}
