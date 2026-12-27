@@ -71,10 +71,17 @@ jobs:
           # The public read API. Nothing here is a secret; it is the same JSON
           # any visitor's browser can fetch.
           SUMMARY_URL: https://honesttotal.com/api/catalog/summary
-          # A cycle runs at 02:17 and 14:17 UTC and the feed is retrieved at
-          # most every 12 hours, so 26 hours means at least two whole cycles
-          # have produced nothing. Wide on purpose: this must not cry wolf.
-          MAX_DATA_AGE_HOURS: "26"
+          # DID OUR PIPELINE RUN. A cycle runs at 02:17 and 14:17 UTC, so 15
+          # hours means one whole cycle produced nothing at all. This is the
+          # question we can actually act on, and it is now asked of the right
+          # field.
+          MAX_CHECK_AGE_HOURS: "15"
+          # HAS THEIR FEED GONE QUIET. A different question with a different
+          # remedy: nothing is broken here, the merchant has simply published
+          # nothing new. Measured over 21-27 December 2026 this merchant
+          # changed once a day and went 36 hours once, so three days is a
+          # genuine silence rather than an ordinary weekend.
+          MAX_DATA_AGE_HOURS: "72"
           # The watchdog's own pulse is hourly. Three hours is three missed
           # ticks, which is the same threshold its README states for a human.
           MAX_WATCHDOG_AGE_HOURS: "3"
@@ -93,6 +100,7 @@ jobs:
           BODY="$body" node --input-type=module -e '
             const body = process.env.BODY;
             const maxData = Number(process.env.MAX_DATA_AGE_HOURS);
+            const maxCheck = Number(process.env.MAX_CHECK_AGE_HOURS);
             const maxBeat = Number(process.env.MAX_WATCHDOG_AGE_HOURS);
 
             let summary;
@@ -121,17 +129,61 @@ jobs:
                   " means the read path is answering from something other than a real generation",
               );
             } else if (summary.products > 0) {
+              /*
+               * TWO CLOCKS, TWO QUESTIONS.
+               *
+               * `newestVerifiedAt` advances only when a publication happens,
+               * and a publication happens only when the merchant's feed
+               * actually DIFFERS. Asked for freshness it answers a question
+               * about the merchant's publishing habits, not ours.
+               *
+               * On 24 December 2026 both cycles found nothing changed, so
+               * that clock stood still for 36 hours while the pipeline ran
+               * four times without a fault — and this check failed and
+               * emailed about an outage that never happened. A monitor that
+               * cries wolf gets muted, and then it is not a monitor.
+               *
+               * So: did OUR pipeline run (hours, actionable), and has THEIR
+               * feed gone quiet (days, worth knowing, not an incident).
+               */
+              if (summary.catalogueCheckedAt === undefined) {
+                console.log(
+                  "note: this deployment does not publish a check clock yet, so a quiet" +
+                    " merchant can still look like an outage here",
+                );
+              } else if (!summary.catalogueCheckedAt) {
+                problems.push(
+                  "no scheduled cycle has ever completed, yet products are published —" +
+                    " the read path and the write path disagree about reality",
+                );
+              } else {
+                const checked = ageHours(summary.catalogueCheckedAt);
+                if (!Number.isFinite(checked)) {
+                  problems.push(
+                    `catalogueCheckedAt is not a readable date: ${summary.catalogueCheckedAt}`,
+                  );
+                } else if (checked > maxCheck) {
+                  problems.push(
+                    `the last successful cycle was ${checked.toFixed(1)}h ago (limit` +
+                      ` ${maxCheck}h). A whole scheduled cycle has produced nothing, and the` +
+                      " watchdog that should have said so has not been heard from either.",
+                  );
+                } else {
+                  console.log(`pipeline ran ${checked.toFixed(1)}h ago — this is the live check`);
+                }
+              }
+
               const age = ageHours(summary.newestVerifiedAt);
               if (!Number.isFinite(age)) {
                 problems.push(`newestVerifiedAt is not a readable date: ${summary.newestVerifiedAt}`);
               } else if (age > maxData) {
                 problems.push(
-                  `the newest verified offer is ${age.toFixed(1)}h old (limit ${maxData}h).` +
-                    " At least two scheduled cycles have produced nothing, and the watchdog that" +
-                    " should have said so has not been heard from either.",
+                  `the catalogue has not changed in ${age.toFixed(1)}h (limit ${maxData}h).` +
+                    " Nothing here is necessarily broken: the merchant may simply have published" +
+                    " nothing. Worth checking that their feed is still being produced.",
                 );
               } else {
-                console.log(`data freshness OK — newest verification ${age.toFixed(1)}h ago`);
+                console.log(`catalogue last changed ${age.toFixed(1)}h ago`);
               }
             } else {
               console.log("0 products published — a legitimate state, nothing to check");
@@ -199,9 +251,16 @@ jobs:
              * still there without pretending it is a fault.
              */
             if (summary.openCriticalAlerts === undefined) {
-              console.log(
-                "note: this deployment does not publish alert counts yet, so a fault that" +
-                  " recovers between samples is still invisible from here",
+              /*
+               * These counts shipped to production on 27 December 2026 at
+               * version 09a09a81, so their absence can now only mean an
+               * OLDER Worker is live — a silent rollback, or a deploy that
+               * reported success and uploaded nothing. The same rule
+               * `watchdogCheckedAt` has always followed.
+               */
+              problems.push(
+                "the summary carries no alert counts, so the live Worker predates 27 December." +
+                  " Something has rolled back, or a deploy that claimed success uploaded nothing.",
               );
             } else {
               if (summary.openCriticalAlerts > 0) {
