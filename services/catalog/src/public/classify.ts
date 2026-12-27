@@ -132,6 +132,96 @@ export const CATEGORY_RULES: readonly CategoryRule[] = [
   },
 ];
 
+/*
+ * GAP-FILLING RULES — a SEPARATE list, and separate for a reason.
+ *
+ * The rules above CONTRADICT a merchant's label: the feed said projectors, the
+ * title says bracelet, so the feed is wrong. These ones speak only where the
+ * feed said NOTHING AT ALL. 61 of 217 published products reach us with an
+ * empty product_type, and for those the title is the only evidence there is.
+ *
+ * They run after the contradiction rules and ONLY when the source is silent,
+ * so not one of the 179 decisions that currently read `category_source_kept`
+ * can change meaning because a word appeared in a product name.
+ *
+ * `classifyFromProductType` refuses title inference outright, and is right to:
+ * putting "Monitor Stand" under Monitors is the silent error nobody finds. The
+ * difference here is what the title is allowed to say. "Over-Ear Headphone" is
+ * the product naming its own kind, not a word that happens to appear in it, so
+ * each `when` below matches a type word and not a compatibility phrase. Where a
+ * title names only a model — `soundcore C40i Desert Bronze` — nothing fires,
+ * because knowing what a C40i is would be knowledge from outside the title.
+ *
+ * Most of the 61 stay unresolved on purpose. A laptop power bank, a 1,024Wh
+ * power station and a webcam have no category in this catalogue to go to, and
+ * `to` may only name one that exists, so they wait for a real category rather
+ * than being filed somewhere approximate.
+ */
+const CATEGORY_WHEN_THE_FEED_IS_SILENT: readonly CategoryRule[] = [
+  /*
+   * The two case rules come first so that "Headphones Case" is a case, not a
+   * headphone. Order is the guard here; a lookahead would have to survive
+   * backtracking, and this does not.
+   */
+  {
+    when: /\b(?:headphones?|earbuds?|speakers?) case\b/i,
+    to: 'accessories',
+    unless: [],
+    reasonCode: 'category_accessory_named_by_title',
+    because: 'the title names a case, which is not the thing it holds',
+  },
+  {
+    when: /\b(?:projector|speaker|phone|laptop) stand\b/i,
+    to: 'accessories',
+    unless: [],
+    reasonCode: 'category_accessory_named_by_title',
+    because: 'the title names a stand, which is not the thing it stands under',
+  },
+  {
+    when: /\bpower strip\b/i,
+    to: 'powerstrip-and-outlet-extender',
+    unless: [],
+    reasonCode: 'category_type_named_by_title',
+    because: 'the title names the product type outright',
+  },
+  {
+    /*
+     * "Wireless" has to be present. A MagGo power bank charges by induction
+     * too, but it is sold as a power bank and its title says so.
+     */
+    when: /\bwireless (?:car )?charg(?:er|ing station)\b/i,
+    to: 'wireless-charger',
+    unless: [],
+    reasonCode: 'category_type_named_by_title',
+    because: 'the title names the product type outright',
+  },
+  {
+    when: /\b(?:over[- ]ear |on[- ]ear )?headphones?\b/i,
+    to: 'headphone',
+    unless: [],
+    reasonCode: 'category_type_named_by_title',
+    because: 'the title names the product type outright',
+  },
+  {
+    /*
+     * `\b` after "speaker" is what keeps "Speakerphone" out: a speakerphone is
+     * a conferencing device, and this catalogue has no category for one.
+     */
+    when: /\bspeakers?\b/i,
+    to: 'speaker',
+    unless: [],
+    reasonCode: 'category_type_named_by_title',
+    because: 'the title names the product type outright',
+  },
+  {
+    when: /\bhome cinema\b/i,
+    to: 'home-theater-projectors',
+    unless: [],
+    reasonCode: 'category_type_named_by_title',
+    because: 'the title calls it a home cinema system',
+  },
+];
+
 /**
  * The category to publish for a product.
  *
@@ -165,6 +255,19 @@ export function classifyCategory(
     };
   }
   if (sourceValue === null || sourceValue === '') {
+    for (const rule of CATEGORY_WHEN_THE_FEED_IS_SILENT) {
+      if (!rule.when.test(text)) continue;
+      if (!knownCategories.includes(rule.to)) continue;
+      const matched = rule.when.exec(text);
+      return {
+        value: rule.to,
+        basis: 'rule',
+        evidence:
+          `the title says "${matched?.[0] ?? ''}" — ${rule.because}; ` +
+          `the feed stated no category at all`,
+        reasonCode: rule.reasonCode,
+      };
+    }
     return {
       value: null,
       basis: 'unresolved',

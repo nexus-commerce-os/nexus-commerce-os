@@ -29,6 +29,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -178,8 +179,16 @@ test('a deploy with no binding falls through, or fails loudly with nothing to fa
 /* ───────────────────────────── the boundaries ───────────────────────────── */
 
 test('a path that is not ours is not touched, and the asset service is not probed', async () => {
+  /*
+   * `/` USED TO BE ON THIS LIST, and is not any more: the home page is
+   * rendered here now, from the database, because a build-time file could
+   * neither carry the catalogue's navigation nor state its counts. The
+   * remaining paths are the ones that genuinely belong to the exported site,
+   * and the point of the test is unchanged — the Worker must not reach for
+   * the asset service to decide about a path it was never going to answer.
+   */
   const probe = assets(true);
-  for (const path of ['/', '/how-we-rank', '/api/waitlist', '/products-and-more']) {
+  for (const path of ['/how-we-rank', '/api/waitlist', '/products-and-more']) {
     const response = await handleCatalogPage(
       get(path),
       { CATALOG: brokenD1(), ASSETS: probe.binding },
@@ -188,6 +197,35 @@ test('a path that is not ours is not touched, and the asset service is not probe
     assert.equal(response, null, `${path} must fall through untouched`);
   }
   assert.equal(probe.calls(), 0, 'no asset probe should have been made for these paths');
+});
+
+test('A BROKEN DATABASE DOES NOT RENDER AN EMPTY SHOP ON THE HOME PAGE', async () => {
+  /*
+   * The home page now reads the database, so it inherits the rule the
+   * listing has always had: a read that failed is not a catalogue with
+   * nothing in it. With an exported page behind it, that page serves; the
+   * probe this makes is the difference from the test above, and it is the
+   * whole point — `/` is ours now, so we ask.
+   */
+  const probe = assets(true);
+  const response = await handleCatalogPage(
+    get('/'),
+    { CATALOG: brokenD1(), ASSETS: probe.binding },
+    'nonce',
+  );
+  assert.equal(response, null, 'the exported home page serves while the database is down');
+  assert.ok(probe.calls() > 0, 'and we asked whether it was there, rather than assuming');
+});
+
+test('WITH NO EXPORTED PAGE, A BROKEN DATABASE IS 503 — never a home page with no products', async () => {
+  const response = await handleCatalogPage(
+    get('/'),
+    { CATALOG: brokenD1(), ASSETS: assets(false).binding },
+    'nonce',
+  );
+  assert.equal(response.status, 503);
+  const body = await text(response);
+  assert.doesNotMatch(body, /\b0 products\b/, 'a failed read must never be reported as zero');
 });
 
 test('AN UNKNOWN SLUG IS 404 AND NEVER ANOTHER PRODUCT', async () => {
@@ -1209,4 +1247,54 @@ test('and publishes it as null when nothing has ever checked', async () => {
   // is watching. The heartbeat treats those differently, so the API must too.
   assert.ok(Object.hasOwn(summary, 'watchdogCheckedAt'));
   assert.equal(summary.watchdogCheckedAt, null);
+});
+
+test('THE HOME PAGE STATES ITS COUNTS IN THE HTML, and makes no claim it cannot keep', async () => {
+  /*
+   * `/` was an exported build-time file until now, and two things a visitor
+   * could see followed from that. Both are asserted here.
+   *
+   * The catalogue counts were fetched by a script, so anything that did not
+   * run one — a crawler, most of all — read a placeholder where a number
+   * belongs. And the ranking rules claimed price and shipping were
+   * normalised, while all 217 published products render "Shipping not
+   * stated", because not one offer in the feed carries a delivered total.
+   */
+  const db = await publishedD1(4);
+  const response = await handleCatalogPage(get('/'), { CATALOG: db }, 'nonce');
+  assert.notEqual(response, null, 'the home page is rendered here now');
+  assert.equal(response.status, 200);
+  const body = await response.text();
+
+  assert.doesNotMatch(body, /Loading the catalogue/, 'a count must not be a placeholder');
+  assert.doesNotMatch(
+    body,
+    /shipping normalised/i,
+    'shipping is not normalised while every offer renders "not stated"',
+  );
+  assert.match(body, /class="ht-stats"/, 'the counts are in the markup');
+  assert.match(body, /<strong>\d+<\/strong>\s*products/, 'and one of them is a real number');
+
+  /* The same navigation as every other page, rather than a second one. */
+  for (const href of ['/products', '/categories', '/price-drops']) {
+    assert.ok(body.includes(`href="${href}"`), `the home page links to ${href}`);
+  }
+  /* Exactly one <h1>: the drops grid used to carry a second. */
+  assert.equal((body.match(/<h1[\s>]/g) ?? []).length, 1, 'exactly one h1');
+});
+
+test('THE FEATURED ROWS SHOW ONE OF EACH FAMILY, not six colours of one speaker', async () => {
+  /*
+   * Collapsing is driven by the family the classifier RESOLVED. Where it
+   * resolved nothing the product is its own family, so "we could not tell"
+   * never quietly becomes "these are the same thing" — which would hide real
+   * products from the home page.
+   */
+  const source = readFileSync(join(packageRoot, 'worker', 'catalog.ts'), 'utf8');
+  const start = source.indexOf('function oneOfEachFamily(');
+  assert.notEqual(start, -1);
+  const block = source.slice(start, source.indexOf('\n}', start));
+  assert.match(block, /families\.get\(item\.productId\)/, 'the key comes from the override table');
+  assert.match(block, /product:\$\{item\.productId\}/, 'an unresolved family is its own group');
+  assert.doesNotMatch(block, /replace\(|\.split\(|toLowerCase\(/, 'no title is parsed here');
 });

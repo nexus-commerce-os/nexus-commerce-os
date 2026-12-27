@@ -288,7 +288,24 @@ export async function handleCatalogPage(
   const isCategories = url.pathname === '/categories' || url.pathname === '/categories/';
   const isDrops = url.pathname === '/price-drops' || url.pathname === '/price-drops/';
   const isDetail = url.pathname.startsWith('/products/') && !isList && categorySlug === null;
-  if (!isList && !isDetail && categorySlug === null && !isCategories && !isDrops) return null;
+  /*
+   * THE HOME PAGE MOVES HERE FROM THE EXPORTED SITE.
+   *
+   * It was `out/index.html`, a build-time file, which is why it carried its
+   * own navigation — `Products | How it works | Commission-blind | Verified
+   * savings | For developers | FAQ | Join the waitlist` — while every
+   * catalogue page carried `Home | Products | Categories | Price drops | How
+   * we rank`, and why its catalogue counts were fetched by script, so a
+   * crawler with no JavaScript read "Loading the catalogue…" on a site with
+   * 217 published products.
+   *
+   * Both of those are one fact: a static file cannot see the database. The
+   * exported page stays on disk and still serves whenever this render cannot
+   * be made honestly, which is the same fallback the listing already uses.
+   */
+  const isHome = url.pathname === '/' || url.pathname === '';
+  if (!isList && !isDetail && categorySlug === null && !isCategories && !isDrops && !isHome)
+    return null;
 
   if (env.CATALOG === undefined) {
     if (await exportedPageExists(request, env)) return null;
@@ -334,6 +351,58 @@ export async function handleCatalogPage(
         images = new Map();
       }
       return page(renderDrops(drops, images), nonce, 200, DROPS_META);
+    }
+
+    if (isHome) {
+      const [summary, listed, categories] = await Promise.all([
+        catalogue.summary({ withWatchdog: false }),
+        /*
+         * More than are shown, because variants are collapsed below and a
+         * catalogue with six colours of one speaker would otherwise fill the
+         * page with one product.
+         */
+        catalogue.list({ limit: 48, offset: 0 }),
+        catalogue.categories(),
+      ]);
+      /*
+       * AN EMPTY CATALOGUE IS NOT A HOME PAGE. If the database answers zero —
+       * genuinely empty, or a read that failed and was caught — the exported
+       * page serves instead. Nothing here invents a count.
+       */
+      if (summary.products === 0 && (await exportedPageExists(request, env))) {
+        return null;
+      }
+      const families = await catalogue.classifications(
+        'family',
+        listed.items.map((item) => item.productId),
+      );
+      const brandOverrides = await catalogue.classifications(
+        'brand',
+        listed.items.map((item) => item.productId),
+      );
+      const drops = await verifiedDrops(catalogue);
+      const dropRows = await catalogue.priceDrops(8);
+      let dropImages: ReadonlyMap<string, string> = new Map();
+      try {
+        dropImages = await catalogue.licensedImagesForSlugs(dropRows.map((row) => row.slug));
+      } catch {
+        dropImages = new Map();
+      }
+      return page(
+        renderHome({
+          summary,
+          items: listed.items,
+          families,
+          brandOverrides,
+          drops,
+          dropRows,
+          dropImages,
+          categories,
+        }),
+        nonce,
+        200,
+        HOME_META,
+      );
     }
 
     if (isList) {
@@ -1115,6 +1184,13 @@ function categoriesMeta(
   };
 }
 
+const HOME_META: PageMeta = {
+  title: 'Save first. We earn later.',
+  description:
+    'A price comparison that records what merchants publish, shows the dates it saw them, and never lets a commission change where a product ranks.',
+  canonical: `${ORIGIN}/`,
+};
+
 const DROPS_META: PageMeta = {
   title: 'Verified price drops',
   description:
@@ -1189,27 +1265,27 @@ function renderCategories(
  * against a recommended retail price, and NOT a comparison with any other
  * seller — none of those are things this catalogue knows.
  */
-function renderDrops(
-  drops: readonly {
-    slug: string;
-    title: string;
-    brand: string | null;
-    currency: string;
-    previousMinor: number;
-    currentMinor: number;
-    peakObservedAt: string;
-    lastObservedAt: string;
-  }[],
-  images: ReadonlyMap<string, string> = new Map(),
-): string {
-  if (drops.length === 0) {
-    return (
-      `<h1>Verified price drops</h1>` +
-      `<div class="ht-empty"><strong>No published product's price has fallen since we started watching.</strong>` +
-      `This is a real answer, not a missing one: every published offer is either at the first price we recorded or above it. ` +
-      `The page will fill as prices move.</div>`
-    );
-  }
+/** A row of `priceDrops()`, named so the home page can take the same shape. */
+interface DropRow {
+  readonly slug: string;
+  readonly title: string;
+  readonly brand: string | null;
+  readonly currency: string;
+  readonly previousMinor: number;
+  readonly currentMinor: number;
+  readonly peakObservedAt: string;
+  readonly lastObservedAt: string;
+}
+
+/*
+ * THE GRID ALONE, with no heading of its own.
+ *
+ * Split out of `renderDrops` for the home page, which shows four of these
+ * under an `<h2>`. The alternative was a `heading: false` argument, which
+ * would have left one function rendering two different documents; this way
+ * the page that owns the heading writes it, and there is only ever one `<h1>`.
+ */
+function dropGrid(drops: readonly DropRow[], images: ReadonlyMap<string, string>): string {
   const dropCards = drops
     .map((drop) => {
       const pct = Math.round(((drop.previousMinor - drop.currentMinor) / drop.previousMinor) * 100);
@@ -1244,10 +1320,25 @@ function renderDrops(
       );
     })
     .join('');
+  return `<ul class="ht-grid">${dropCards}</ul>`;
+}
+
+function renderDrops(
+  drops: readonly DropRow[],
+  images: ReadonlyMap<string, string> = new Map(),
+): string {
+  if (drops.length === 0) {
+    return (
+      `<h1>Verified price drops</h1>` +
+      `<div class="ht-empty"><strong>No published product's price has fallen since we started watching.</strong>` +
+      `This is a real answer, not a missing one: every published offer is either at the first price we recorded or above it. ` +
+      `The page will fill as prices move.</div>`
+    );
+  }
   return (
     `<h1>Verified price drops</h1>` +
     `<p class="ht-lede">Every product below is one whose price <strong>this pipeline watched fall</strong>: a price we recorded, a lower one we recorded later, with the dates we saw each. These are not merchant-announced discounts, and they are not compared against any recommended retail price — only against what we ourselves observed.</p>` +
-    `<ul class="ht-grid">${dropCards}</ul>`
+    dropGrid(drops, images)
   );
 }
 
@@ -1758,6 +1849,24 @@ button:active{transform:translateY(1px)}
 .ht-chips a{display:inline-block;padding:7px 14px;border:1px solid var(--line);border-radius:999px;background:var(--card);text-decoration:none;color:var(--muted);font-weight:500;transition:all var(--speed)}
 .ht-chips a:hover{color:var(--ink);border-color:var(--line-strong);box-shadow:var(--e1)}
 .ht-chips a[aria-current=true]{border-color:transparent;background:var(--accent-wash);color:var(--accent-ink);font-weight:650}
+/*
+ * THE HOME PAGE. Everything else here is shared with the catalogue pages on
+ * purpose — the hero is the only part of it that is its own thing.
+ */
+.ht-hero-home{padding:2.5rem 0 1.5rem;border-bottom:1px solid var(--line);margin-bottom:2rem}
+.ht-hero-home h1{font-size:clamp(2rem,6vw,3.25rem);line-height:1.08;margin:.35rem 0 .75rem}
+.ht-kicker{font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0}
+.ht-hero-home .ht-lede{max-width:46ch;font-size:1.05rem}
+.ht-hero-home .ht-search{margin:1.5rem 0 1rem;max-width:34rem}
+.ht-stats{color:var(--muted);font-size:.9rem;margin:0}
+.ht-stats strong{color:var(--ink);font-variant-numeric:tabular-nums}
+.ht-rank{border-top:1px solid var(--line);margin-top:2.5rem;padding-top:1.75rem}
+.ht-rank ul{list-style:none;padding:0;margin:0;display:grid;gap:.6rem}
+.ht-rank li{padding-left:1.25rem;position:relative;color:var(--muted);line-height:1.5}
+.ht-rank li::before{content:"";position:absolute;left:0;top:.55em;width:.5rem;height:.5rem;
+  border-radius:50%;background:var(--accent)}
+.ht-rank li strong{color:var(--ink);font-weight:650}
+
 .ht-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(248px,1fr));gap:16px;list-style:none;padding:0;margin:0}
 .ht-card{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--r);padding:18px;background:var(--card);box-shadow:var(--e1),var(--surface-hi);transition:transform var(--speed),box-shadow var(--speed),border-color var(--speed)}
 .ht-card:hover{transform:translateY(-2px);box-shadow:var(--e2),var(--surface-hi);border-color:var(--line-strong)}
@@ -2106,6 +2215,182 @@ function dropBadge(slug: string, drops: VerifiedDrops): string {
     `<span class="ht-drop" title="We recorded ${escapeHtml(from)} and later ${escapeHtml(to)}">` +
     `\u2212${off}% since we started watching</span>`
   );
+}
+
+/*
+ * ONE PRODUCT PER FAMILY, for the featured rows only.
+ *
+ * Six colours of the Select 4 Go are six published products and all six
+ * belong in /products. On a home page they are one speaker shown six times,
+ * which is why the brief asks for variants to be collapsed here.
+ *
+ * The grouping key is the `family` the classifier RESOLVED, never a guess
+ * made here. Where it resolved nothing — 144 products say
+ * `variant_none_stated` — the product is its own family, because "we could
+ * not tell" must not quietly become "these are the same thing".
+ */
+function oneOfEachFamily(
+  items: readonly PublishedProduct[],
+  families: ReadonlyMap<string, string | null>,
+  limit: number,
+): readonly PublishedProduct[] {
+  const seen = new Set<string>();
+  const picked: PublishedProduct[] = [];
+  for (const item of items) {
+    const family = families.get(item.productId) ?? null;
+    const key = family === null ? `product:${item.productId}` : `family:${family}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(item);
+    if (picked.length === limit) break;
+  }
+  return picked;
+}
+
+/*
+ * HOW WE RANK, written from what the code does.
+ *
+ * The sentence this replaces said "Price and shipping normalised". Every one
+ * of the 217 published products currently renders "Shipping not stated",
+ * because no offer in the feed carries a delivered total — so that line
+ * promised a normalisation that has never once happened. The claims below
+ * were each checked against the implementation before being written:
+ *
+ *   itemPrice() in offer.ts returns the merchant's own published price, or
+ *   the lower of list and sale. It never computes an estimate.
+ *
+ *   An offer carries shippingVerified and shippingCost, and read.ts
+ *   documents null as "the normal case today", rendered as not stated.
+ *
+ *   sort.ts offers freshest, newest, relevance and title. There is no
+ *   commission, payout or network rate among them, and public-sort.test.mjs
+ *   asserts it.
+ *
+ *   read.ts gates every public row on an approved merchant, an active offer
+ *   and an eligible permission — sixteen clauses of it.
+ */
+function rankingRules(): string {
+  const rules: readonly { claim: string; detail: string }[] = [
+    {
+      claim: 'The price is the one the merchant published',
+      detail: 'not an estimate, and not a total we assembled.',
+    },
+    {
+      claim: 'Shipping counts towards a total only when it is known',
+      detail: 'and the merchant has to have stated it.',
+    },
+    {
+      claim: 'Where shipping is unknown, the page says so',
+      detail: 'rather than showing a total that quietly leaves it out.',
+    },
+    {
+      claim: 'Commission is not an input to ranking',
+      detail: 'it is not among the things a sort can be ordered by.',
+    },
+    {
+      claim: 'An offer we could not verify is not listed',
+      detail: 'the merchant must be approved and the offer current.',
+    },
+  ];
+  return (
+    `<section class="ht-rank" aria-labelledby="ht-rank-h">` +
+    `<h2 id="ht-rank-h">How we rank</h2>` +
+    `<ul>${rules
+      .map(
+        (rule) => `<li><strong>${escapeHtml(rule.claim)}</strong> ${escapeHtml(rule.detail)}</li>`,
+      )
+      .join('')}</ul>` +
+    `<p class="ht-meta"><a href="/how-we-rank">The longer version, with the rules in full</a></p>` +
+    `</section>`
+  );
+}
+
+function renderHome(input: {
+  summary: {
+    generation: number | null;
+    products: number;
+    categories: number;
+    brands: number;
+    newestVerifiedAt: string | null;
+  };
+  items: readonly PublishedProduct[];
+  families: ReadonlyMap<string, string | null>;
+  brandOverrides: ReadonlyMap<string, string | null>;
+  drops: VerifiedDrops;
+  dropRows: readonly DropRow[];
+  dropImages: ReadonlyMap<string, string>;
+  categories: readonly { slug: string; name: string; count: number }[];
+}): string {
+  const { summary, items, families, brandOverrides, drops, dropRows, dropImages } = input;
+  const featured = oneOfEachFamily(items, families, 8);
+  /*
+   * THE COUNTS ARE THE DATABASE'S, rendered into the HTML.
+   *
+   * The exported page fetched them with a script, so a crawler — which is
+   * most of what reads a home page — got a waiting message where a number
+   * belongs, on a site with 217 published products.
+   *
+   * This explanation lives here and not beside the `.ht-stats` rule, because
+   * the stylesheet is inlined into every page this Worker renders: a sentence
+   * in a CSS comment is a sentence in the HTML. Two tests have already caught
+   * that — one looked for a class name and found it in the stylesheet rather
+   * than the markup, and one bans filler vocabulary on an empty catalogue and
+   * found the word in a comment explaining its absence.
+   */
+  const verified =
+    summary.newestVerifiedAt === null
+      ? 'not yet verified'
+      : `checked ${when(summary.newestVerifiedAt)}`;
+  const popular = input.categories.filter((row) => row.count > 0).slice(0, 10);
+
+  return `
+<section class="ht-hero-home">
+  <p class="ht-kicker">Referral only — we never take your payment</p>
+  <h1>Save first. We earn later.</h1>
+  <p class="ht-lede">Every price here is one a merchant published. Where a merchant has not
+  stated shipping, we say so instead of guessing a total.</p>
+  <form class="ht-search" method="get" action="/products" role="search">
+    <input type="search" name="q" placeholder="Search ${summary.products} products"
+      aria-label="Search products" autocomplete="off">
+    <button type="submit">Search</button>
+  </form>
+  <p class="ht-stats"><strong>${summary.products}</strong> products ·
+    <strong>${summary.categories}</strong> categories ·
+    <strong>${summary.brands}</strong> merchant${summary.brands === 1 ? '' : 's'} ·
+    ${escapeHtml(verified)}</p>
+</section>
+
+${
+  popular.length === 0
+    ? ''
+    : `<section aria-labelledby="ht-cats-h"><h2 id="ht-cats-h">Browse by category</h2>
+  <ul class="ht-chips">${popular
+    .map(
+      (row) =>
+        `<li><a href="/products/category/${encodeURIComponent(row.slug)}">${escapeHtml(row.name)} <span>(${row.count})</span></a></li>`,
+    )
+    .join('')}</ul>
+  <p class="ht-meta"><a href="/categories">Every category</a></p></section>`
+}
+
+${
+  dropRows.length === 0
+    ? ''
+    : `<section aria-labelledby="ht-drops-h"><h2 id="ht-drops-h">Prices we watched fall</h2>
+  <p class="ht-lede">Not a merchant's claimed discount — a price we recorded, and a lower one we
+  recorded later.</p>
+  ${dropGrid(dropRows.slice(0, 4), dropImages)}
+  <p class="ht-meta"><a href="/price-drops">Every verified drop</a></p></section>`
+}
+
+<section aria-labelledby="ht-new-h">
+  <h2 id="ht-new-h">Recently verified</h2>
+  ${renderCards(featured, brandOverrides, drops)}
+  <p class="ht-meta"><a href="/products">Browse all ${summary.products} products</a></p>
+</section>
+
+${rankingRules()}
+`;
 }
 
 function renderCards(

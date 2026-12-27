@@ -117,7 +117,15 @@ test('the theme control honours a choice made anywhere on the site', () => {
 });
 
 test('price drops are priced ONLY from what this pipeline recorded', () => {
-  const start = source.indexOf('function renderDrops(');
+  /*
+   * ANCHORED ON `dropGrid`, which is where the money now comes from. It was
+   * `renderDrops`, until the grid was split out of it so the home page could
+   * show four drops under its own heading instead of a second <h1>. The
+   * assertion below is unchanged; only the name of the function that renders
+   * a price has moved.
+   */
+  const start = source.indexOf('function dropGrid(');
+  assert.notEqual(start, -1, 'dropGrid is where a drop price is rendered');
   const block = source.slice(start, source.indexOf('const MISSING_META'));
 
   /*
