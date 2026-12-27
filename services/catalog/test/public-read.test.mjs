@@ -1088,3 +1088,82 @@ test('A CALLER THAT SKIPS THE PULSE GETS ZERO COUNTS, not a second query', async
   assert.equal(summary.openAlerts, 0);
   assert.equal(summary.watchdogCheckedAt, null);
 });
+
+test('AN INCIDENT THAT OPENED AND CLOSED BETWEEN SAMPLES IS STILL COUNTED', async () => {
+  /*
+   * The case the open count cannot see, and the reason this field exists.
+   *
+   * The watchdog outage of 26-27 December lasted 2h05m. The external
+   * observer's measured median gap is 8.3 hours, so by the time it looked
+   * the fault had resolved and `openAlerts` was back to zero — the outage
+   * invisible from outside for the second time.
+   *
+   * A resolved row is kept, so counting the last day's rows finds it anyway.
+   */
+  const { db, catalogue } = await world({ products: 2 });
+  await pulse(db, '2026-12-27T04:41:11.000Z');
+
+  const recent = new Date(Date.now() - 2 * 3600_000).toISOString();
+  await db
+    .prepare(
+      `INSERT INTO catalog_alert
+         (key, kind, severity, first_seen_at, last_seen_at, seen_count, resolved_at, detail)
+       VALUES ('watchdog-silent', 'missed_cron', 'critical', ?, ?, 2, ?, 'd')`,
+    )
+    .bind(recent, recent, recent)
+    .run();
+
+  const summary = await catalogue.summary();
+  assert.equal(summary.openAlerts, 0, 'it really did resolve');
+  assert.equal(summary.incidentsLastDay, 1, 'and the outage is still visible from outside');
+});
+
+test('AN OLD INCIDENT FALLS OUT OF THE WINDOW', async () => {
+  const { db, catalogue } = await world({ products: 2 });
+  await pulse(db, '2026-12-27T04:41:11.000Z');
+
+  const old = new Date(Date.now() - 30 * 3600_000).toISOString();
+  await db
+    .prepare(
+      `INSERT INTO catalog_alert
+         (key, kind, severity, first_seen_at, last_seen_at, seen_count, resolved_at, detail)
+       VALUES ('ancient', 'missed_cron', 'warning', ?, ?, 1, ?, 'd')`,
+    )
+    .bind(old, old, old)
+    .run();
+
+  const summary = await catalogue.summary();
+  assert.equal(summary.incidentsLastDay, 0, 'a day means a day, or the number never falls');
+});
+
+test('THE SUMMARY QUERY IS NOT SILENTLY TRUNCATED BY A BACKTICK', async () => {
+  /*
+   * The SQL lives in a template literal. A backtick anywhere inside it —
+   * including inside a comment written to explain the SQL — ENDS the literal,
+   * and what follows is parsed as code. That happened while writing this
+   * field: the file stopped compiling, which was the lucky outcome. A
+   * backtick placed where the remainder still parsed would have shipped a
+   * truncated query instead.
+   *
+   * Asserting every field arrives is how a truncated SELECT gets caught by a
+   * test rather than by a monitor that silently reports nothing.
+   */
+  const { db, catalogue } = await world({ products: 2 });
+  await pulse(db, '2026-12-27T04:41:11.000Z');
+
+  const summary = await catalogue.summary();
+  for (const field of [
+    'generation',
+    'products',
+    'categories',
+    'brands',
+    'newestVerifiedAt',
+    'watchdogCheckedAt',
+    'watchdogOutcome',
+    'openAlerts',
+    'openCriticalAlerts',
+    'incidentsLastDay',
+  ]) {
+    assert.ok(field in summary, `${field} is missing — the SELECT may be truncated`);
+  }
+});

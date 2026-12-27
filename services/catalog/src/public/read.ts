@@ -1086,6 +1086,7 @@ export class PublicCatalogue {
     watchdogOutcome: string | null;
     openAlerts: number;
     openCriticalAlerts: number;
+    incidentsLastDay: number;
   }> {
     /*
      * The pulse is one more row read, and the rendered product list does not
@@ -1101,6 +1102,7 @@ export class PublicCatalogue {
             watchdogOutcome: null,
             openAlerts: 0,
             openCriticalAlerts: 0,
+            incidentsLastDay: 0,
           }
         : await this.watchdogPulse();
     const live = await this.liveGeneration();
@@ -1168,6 +1170,7 @@ export class PublicCatalogue {
     watchdogOutcome: string | null;
     openAlerts: number;
     openCriticalAlerts: number;
+    incidentsLastDay: number;
   }> {
     /*
      * OPEN ALERTS, because a freshness reading does not survive the gap
@@ -1191,6 +1194,23 @@ export class PublicCatalogue {
      * give. This stays a read: nothing here writes, and nothing here triggers
      * an alert.
      */
+    /*
+     * INCIDENTS IN THE LAST DAY, RESOLVED ONES INCLUDED.
+     *
+     * An open count still cannot see a fault that opened AND closed between
+     * two samples, and that is the common case: the watchdog outage of 26-27
+     * December lasted 2h05m while the observer's real gap is a median of 8.3
+     * hours. By the time anything looked it would have been resolved and the
+     * open count back to zero.
+     *
+     * The alert table keeps resolved rows deliberately — "how long did it
+     * last" is the question asked immediately afterwards, and a deleted row
+     * cannot answer it. Counting the last day's rows is what turns that
+     * durability into something an outsider can see.
+     *
+     * ISO-8601 strings compare lexicographically, so the plain string
+     * comparison is correct rather than a shortcut.
+     */
     const row = await this.db
       .prepare(
         `SELECT
@@ -1198,7 +1218,10 @@ export class PublicCatalogue {
            (SELECT outcome FROM catalog_watchdog_run WHERE id = 1) AS outcome,
            (SELECT COUNT(*) FROM catalog_alert WHERE resolved_at IS NULL) AS open_alerts,
            (SELECT COUNT(*) FROM catalog_alert
-             WHERE resolved_at IS NULL AND severity = 'critical') AS open_critical`,
+             WHERE resolved_at IS NULL AND severity = 'critical') AS open_critical,
+           (SELECT COUNT(*) FROM catalog_alert
+             WHERE last_seen_at >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-1 day'))
+             AS recent_incidents`,
       )
       .first<Record<string, unknown>>();
     if (row === null || row === undefined) {
@@ -1207,6 +1230,7 @@ export class PublicCatalogue {
         watchdogOutcome: null,
         openAlerts: 0,
         openCriticalAlerts: 0,
+        incidentsLastDay: 0,
       };
     }
     return {
@@ -1218,6 +1242,7 @@ export class PublicCatalogue {
         row.outcome === null || row.outcome === undefined ? null : String(row.outcome),
       openAlerts: exactInteger(row.open_alerts ?? 0, 'openAlerts'),
       openCriticalAlerts: exactInteger(row.open_critical ?? 0, 'openCriticalAlerts'),
+      incidentsLastDay: exactInteger(row.recent_incidents ?? 0, 'incidentsLastDay'),
     };
   }
 }
