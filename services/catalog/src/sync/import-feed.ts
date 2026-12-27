@@ -28,14 +28,31 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import {
-  assessFeedWindow,
-  buildCatalog,
-  feedExportWindow,
-  feedExportedAt,
-  isReleasable,
-  parseShoppingFeed,
-} from '../index';
+/*
+ * STRAIGHT TO THE SOURCE, NOT THROUGH THE BARREL.
+ *
+ * `../index` re-exports this very file, so importing from it closed a
+ * require cycle: index loads import-feed, import-feed loads index, and
+ * whichever module is still mid-flight hands back a half-filled exports
+ * object. Which half depends on timing, which is why it was invisible for
+ * months and then failed exactly once.
+ *
+ * It surfaced on 27 December 2026 as `Right-hand side of 'instanceof' is
+ * not an object` — `DuplicateApplyError` undefined at the moment the catch
+ * block reached for it. Fourteen of sixteen automation tests failed in CI,
+ * passed locally, and passed again on a re-run of the SAME commit.
+ *
+ * The test was the lucky part. The same function runs in the production
+ * Worker, where that undefined would turn a handled duplicate import into
+ * an unhandled TypeError — a feed cycle failing with a type error instead
+ * of recording "another run already applied this payload".
+ *
+ * A barrel is for the package's consumers. Inside the package, import from
+ * the file that declares the thing.
+ */
+import { buildCatalog } from '../catalog-guard';
+import { assessFeedWindow, feedExportWindow, feedExportedAt, isReleasable } from '../freshness';
+import { parseShoppingFeed } from '../feed/cj-shopping-feed';
 import { readDelimitedPayload } from '../feed/archive';
 import { safeFailureReason } from '../store/failure-reason';
 import { reconcile, type Reconciliation } from './reconcile';

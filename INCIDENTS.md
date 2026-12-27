@@ -913,3 +913,63 @@ subject. It is not. Checked on production:
 So the two values are deliberately distinct and correctly labelled. Nothing
 is open here. It is written down because the shape invites the wrong
 conclusion, and the next person to notice it should not have to re-measure.
+
+---
+
+## INC-0012 — a require cycle made a caught error type `undefined`, and only timing decided when
+
+**Date:** latent for months; surfaced 27 December 2026 ~06:27 UTC
+**Severity:** blocked a production deploy; the same code path runs in the live Worker
+**Status:** fixed, with a guard that reads the compiled output
+
+**1. What happened.** The post-merge CI run for `0c0b6341` failed with fourteen of sixteen
+automation tests down. Every one died the same way: `TypeError: Right-hand side of 'instanceof' is
+not an object`, raised inside `importFeedArchive` where it catches `DuplicateApplyError`. The class
+was `undefined` at the moment the catch block reached for it.
+
+**2. Impact.** A blocked deploy, which is the visible part and the smaller one.
+`importFeedArchive` is not test-only — it is the function the production Worker runs on every feed
+cycle. In production that same `undefined` turns a *handled* duplicate import into an unhandled
+`TypeError`: instead of recording "another run already applied this payload" the cycle would fail
+with a type error, and the catch written precisely for that case would be the thing that threw. No
+cycle has hit this path in production, so nothing was lost; that is luck, not design.
+
+**3. Detection.** By a deploy refusing to proceed. `verify-deploy-provenance` read the ci-gate
+conclusion for the commit being deployed, found `completed/failure`, and stopped. The gate did its
+job: the deploy was refused, nothing was uploaded, and the previous version kept all traffic.
+
+**4. Root cause.** `src/index.ts` re-exports every module in the package, and
+`src/sync/import-feed.ts` imported six names *from that barrel*. So: index loads import-feed,
+import-feed loads index, and whichever module is still mid-flight hands the other a half-filled
+exports object. Which half is filled depends on the order modules happen to be required, which
+depends on timing.
+
+**5. Why it waited months.** A cycle is not an error, only a hazard. It resolves correctly almost
+every time. The arrangement had been in place without incident, and the failure needed a particular
+interleaving to appear at all.
+
+**6. The misleading part, recorded because it cost time.** The failing commit's only diff was
+thirty-three lines in `public/read.ts` and sixty lines of new tests — neither anywhere near
+`import-feed`. The commit before it had passed with `0 cached, 7 total`, so cache was ruled out.
+Everything pointed at the change. It was not the change: re-running the *same* commit passed.
+Flakiness was the answer, and the evidence for it was one re-run, not a theory.
+
+**7. The near-miss.** Having found it flaky, the obvious move was to re-run, go green and move on —
+the deploy was waiting and the fix was unrelated. That would have left an undefined error class
+one unlucky interleaving away from the production feed cycle, with a green board.
+
+**8. The fix.** `import-feed.ts` now imports from the files that declare what it needs —
+`../catalog-guard`, `../freshness`, `../feed/cj-shopping-feed` — and not from the barrel. The
+compiled module no longer requires `../index` at all. A barrel is for the package's consumers;
+inside the package, import from the file that declares the thing.
+
+**9. The guard.** `test/no-import-cycle.test.mjs` walks the compiled `dist` and fails if any module
+but the barrel itself `require`s it. It reads the COMPILED output deliberately: `import type` is
+erased and never creates a cycle, so checking source would fail honest type imports and still miss
+the real ones. Two such type imports remain and are correctly ignored. Reintroducing the cycle fails
+the test by name.
+
+**10. What this does not fix.** The flaky run was found because a deploy gate refused and someone
+looked. A test that fails one run in many, in a suite nobody re-reads when it goes green on retry,
+is still indistinguishable from noise. There is no detection here for the next latent cycle in
+another package — only for this one, in this package, in its compiled form.
