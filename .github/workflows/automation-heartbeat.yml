@@ -171,6 +171,64 @@ jobs:
               }
             }
 
+            /*
+             * OPEN FAULTS AND RECENT INCIDENTS, which are what a LATE sample
+             * can still see.
+             *
+             * Everything above reads a point in time, and a point-in-time
+             * reading cannot report a fault shorter than the gap between
+             * readings. Measured on 27 December 2026, this workflow's real
+             * gap was a median of 8.3 hours while its watchdog threshold was
+             * three; the 2h05m outage of 26-27 December fell entirely between
+             * two samples and was never reported.
+             *
+             * An open alert persists until something resolves it, and a
+             * RESOLVED one is still counted for a day. Both survive a late
+             * sample where a freshness reading does not.
+             *
+             * ABSENT IS A NOTE, NOT A FAILURE — for now, and not forever.
+             * `watchdogCheckedAt` above treats absence as a failure because
+             * that field has shipped, so its absence can only mean an older
+             * Worker is live. These counts have NOT shipped to the read
+             * lineage yet, and a check that fails over a field nobody has
+             * deployed teaches people to ignore the check.
+             *
+             * When the web deploy carrying them is live, this branch should
+             * become a failure for the same reason the other one is. Until
+             * then the note is the honest form: it says the blind spot is
+             * still there without pretending it is a fault.
+             */
+            if (summary.openCriticalAlerts === undefined) {
+              console.log(
+                "note: this deployment does not publish alert counts yet, so a fault that" +
+                  " recovers between samples is still invisible from here",
+              );
+            } else {
+              if (summary.openCriticalAlerts > 0) {
+                problems.push(
+                  `${summary.openCriticalAlerts} CRITICAL fault(s) are open right now` +
+                    ` (${summary.openAlerts} open in total). The pipeline is telling us it is` +
+                    " not healthy. What they are is deliberately not published; read the alert" +
+                    " table.",
+                );
+              } else if (summary.openAlerts > 0) {
+                console.log(`${summary.openAlerts} open warning(s) — not critical, not silent`);
+              }
+
+              /*
+               * A fault that came and went. Not a failure on its own: things
+               * recover, and emailing about a resolved incident every hour
+               * for a day is how a channel gets muted. Printed so the run log
+               * carries it when something else fails.
+               */
+              if (typeof summary.incidentsLastDay === "number" && summary.incidentsLastDay > 0) {
+                console.log(
+                  `${summary.incidentsLastDay} incident(s) in the last 24h, resolved ones` +
+                    " included — this is the number that survives the gap between samples",
+                );
+              }
+            }
+
             if (problems.length > 0) {
               console.error("\nPRODUCTION AUTOMATION IS NOT HEALTHY:");
               for (const p of problems) console.error(`  · ${p}`);
