@@ -16,11 +16,13 @@
  */
 import type { D1Like } from '../../../services/catalog/dist/worker.js';
 import {
+  assessImagePermission,
   boundEnvironment,
   cleanSecret,
   describeCommissionReport,
   recordCommissionReportSql,
   fetchCommissionReport,
+  fetchProgramTerms,
   isConfirmedLoss,
   runSyncCycle,
   verifyAdvertiserRelationship,
@@ -420,6 +422,125 @@ export default {
         state: 'unknown',
         detail: `the relationship check itself failed: ${(error as Error).message}`,
         action: 'row unchanged',
+      });
+    }
+
+    /*
+     * WHAT THE CONTRACT SAYS, as opposed to whether there is one.
+     *
+     * `verifyAdvertiserRelationship` above answers "may we link to them".
+     * This answers "what did we agree to", and the catalogue has been blocked
+     * on one sentence of that answer since the feed first imported: 216
+     * product image URLs are stored and none is published, because having a
+     * URL is not having a licence.
+     *
+     * Its own try block, and last. A permission question must never be able
+     * to hide a successful import, and a terms read must never be able to
+     * hide a relationship verdict.
+     */
+    try {
+      const credentialRef = await cjCredentialRef(db);
+      const secret = credentialRef === null ? undefined : env[credentialRef];
+      const merchants = await db
+        .prepare(
+          `SELECT id, advertiser_id, destination_url
+             FROM catalog_merchant
+            WHERE network = 'cj' AND advertiser_id IS NOT NULL
+            ORDER BY id`,
+        )
+        .all<{ id: string; advertiser_id: string; destination_url: string | null }>();
+
+      for (const merchant of merchants.results) {
+        const reading = await fetchProgramTerms({
+          token: typeof secret === 'string' ? cleanSecret(secret) : '',
+          publisherId: PUBLISHER_CID,
+          advertiserId: merchant.advertiser_id,
+          now: () => new Date(event.scheduledTime),
+        });
+        const verdict = assessImagePermission(reading);
+
+        /*
+         * The domain is the MERCHANT's, not the image host's. A permission is
+         * something a party granted, and `cdn.shopify.com` is not a party —
+         * it is a bucket millions of unrelated shops share, so a row keyed on
+         * it would read as a licence from all of them.
+         */
+        let domain = merchant.id;
+        try {
+          domain = new URL(merchant.destination_url ?? '').hostname;
+        } catch {
+          /* Keep the merchant id: a row that cannot name a domain still has
+           * to exist, because its absence is indistinguishable from a domain
+           * nobody has audited. */
+        }
+
+        await db
+          .prepare(
+            `INSERT INTO catalog_source_permission
+               (id, domain, verdict, terms_url, reason, audited_on, images_permitted)
+             VALUES (?,?,?,?,?,?,?)
+             ON CONFLICT (id) DO UPDATE SET
+               domain = excluded.domain,
+               verdict = excluded.verdict,
+               terms_url = excluded.terms_url,
+               reason = excluded.reason,
+               audited_on = excluded.audited_on,
+               images_permitted = excluded.images_permitted`,
+          )
+          .bind(
+            merchant.id,
+            domain,
+            verdict.verdict,
+            'https://developers.cj.com/docs/data-imports/product-feeds',
+            /*
+             * The verbatim special terms travel WITH the verdict. A reason
+             * that said only "eligible" would make the next reader repeat
+             * the whole audit to check it.
+             */
+            reading.specialTermsBody === null
+              ? verdict.reason
+              : `${verdict.reason} VERBATIM SPECIAL TERMS: ${reading.specialTermsBody}`,
+            reading.checkedAt,
+            verdict.imagesPermitted,
+          )
+          .run();
+
+        log({
+          at,
+          cron: event.cron,
+          outcome: 'program-terms',
+          merchant: merchant.id,
+          state: reading.state,
+          contractStatus: reading.contractStatus,
+          verdict: verdict.verdict,
+          imagesPermitted: verdict.imagesPermitted === 1,
+          /* The words that stopped an automatic verdict, so a human reading
+           * the log knows what to go and read. */
+          matched: verdict.matched,
+          specialTermsPresent: reading.specialTermsBody !== null,
+          /*
+           * THE COMMISSION RATE, which this business has never been able to
+           * state. Logged and not yet stored: a column for it is a migration
+           * and a migration is its own deploy window, so this round reads it
+           * and the next round persists it.
+           */
+          commissions: reading.commissions.map(
+            (c) =>
+              `${c.situation ?? 'default'}=${c.rateValue ?? '?'}${c.rateType === 'PERCENTAGE' ? '%' : ` ${c.currency ?? ''}`}`,
+          ),
+          detail: reading.reason ?? verdict.reason,
+        });
+      }
+    } catch (error) {
+      log({
+        at,
+        cron: event.cron,
+        outcome: 'program-terms',
+        state: 'unavailable',
+        detail: `the program terms read itself failed: ${(error as Error).message}`,
+        /* Said plainly: a failed read leaves the previous verdict standing,
+         * and the previous verdict starts at "not permitted". */
+        action: 'permission row unchanged',
       });
     }
   },
