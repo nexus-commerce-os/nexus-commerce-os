@@ -964,3 +964,105 @@ session as four others.
   this happened before 23 December cannot be recovered.
 - `docs/engineering/catalogue-reconciliation.md` holds the design for the
   real fix. It remains undone.
+
+## INC-0013 — the watchdog was killed on arrival for two hours, by its own new alert
+
+**Date:** 26 December 2026 22:57 UTC – 27 December 2026 01:41 UTC
+**Severity:** the pipeline ran unmonitored for two scheduled checks; no
+customer-facing surface affected, no wrong data served
+**Status:** database fixed and verified; the durable-recording half follows on
+`feat/watchdog-run-states`
+**Cause:** mine, in this session
+
+### 1. What happened
+
+`identity_swapped` was added to `AlertCondition['kind']` and deployed at
+22:57 UTC (version `031cb63c`, from `93da25d5`). `catalog_alert.kind` carries
+`CHECK (kind IN (...))` and no migration extended it. Every run since threw on
+the insert.
+
+### 2. Why it was invisible
+
+The insert fails inside `runWatchdog`, which runs **before** the heartbeat. So
+the Worker left no durable trace at all:
+
+| scheduled run | what the database showed |
+|---|---|
+| 23:41 UTC | nothing; heartbeat still `22:41:11` |
+| 00:41 UTC | nothing; heartbeat still `22:41:11` |
+
+Nothing reads `catalog_watchdog_run.last_checked_at` — not a page, not an
+endpoint, not an alert. `/health`, `/status` and `/api/health` are all 404.
+The outage was found only because the heartbeat was queried by hand.
+
+### 3. The hour spent on the wrong question
+
+A stale heartbeat was read as "the cron stopped firing", and the first
+hypothesis was that the 22:57 deploy had dropped the trigger. It had not. That
+theory was weakened by evidence (the watchdog had been deployed before and kept
+running) but could not be settled from the database, because **one timestamp
+cannot tell a Worker killed on arrival from a schedule that stopped**.
+
+### 4. What actually settled it
+
+`wrangler tail`, caught live at 00:41:11 — the cron firing exactly on time:
+
+```
+"41 * * * *" @ 00:41:11 - Exception Thrown
+  (log) {"outcome":"audited","contradictions":0}
+  (log) {"outcome":"failed","detail":"D1_ERROR: CHECK constraint failed:
+         kind IN ('missed_cron','cycle_failed','source_failing',
+                  'catalogue_shrank','permission_stale')"}
+  at async runWatchdog (services/catalog/src/automation/watchdog.ts:686:5)
+```
+
+### 5. The warning was already written here
+
+`0013_permission_alert_kind.sql`, November:
+
+> THIS MIGRATION MUST BE APPLIED BEFORE THE CODE THAT WRITES THE KIND IS
+> DEPLOYED ... a Worker writing the kind against the old CHECK fails the
+> insert — which in the watchdog means the whole assessment throws and NO
+> alert is written, including the kinds that were working.
+
+This incident is that paragraph, in production. The file was not read.
+
+### 6. Why the tests passed
+
+Every test for the new condition called `assess()`, which builds objects and
+inserts nothing. **No test ever wrote an `identity_swapped` row into a real
+schema.** One would have caught it: the test added on the follow-up branch
+fails against the old schema with the exact production error.
+
+### 7. The detection was never wrong
+
+Run against production D1 before and after, the shipped query returns exactly
+one row — the real 26 December P20i swap — and nothing else. The database was
+simply never told the kind existed.
+
+### 8. Fixed
+
+`0021_watchdog_alert_kinds.sql` adds `identity_swapped` and
+`deploy_unfinished` by the table rebuild 0010 and 0013 established.
+`deploy_unfinished` is included although its code (#250) is merged and not yet
+deployed, because deploying it against the same CHECK would have repeated this
+outage a second time.
+
+Applied to production before the commit, because production was broken and the
+fix needs no deploy. Verified after: one alert row preserved, both kinds
+allowed, three indexes restored, ledger `check` and `status --verify` both
+clean at 21 applied / 0 pending / 0 drifted.
+
+### 9. Still open
+
+A run that fails still leaves nothing. `catalog_watchdog_run.outcome` has its
+own `CHECK (outcome IN ('checked','refused'))` — checked before writing
+`'failed'`, rather than walking into the same wall twice. Separating start,
+completion, failure, refusal and freshness is migration 0022 and follows
+immediately.
+
+### 10. The rule this should leave behind
+
+A new value in a CHECK-constrained column is a **migration first, code second**
+change, and the test that proves it must write the value into a real schema.
+An enum extended in TypeScript alone is a deployment that will throw.
