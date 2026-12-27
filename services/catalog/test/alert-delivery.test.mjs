@@ -20,6 +20,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  isEmailAddress,
+  buildAlertEmail,
   alertDestinationRef,
   buildAlertPayload,
   deliverAlerts,
@@ -318,4 +320,227 @@ test('THE DESTINATION SECRET IS NAMED IN THE DATABASE, never in Worker source', 
     .prepare("UPDATE catalog_automation_config SET alert_webhook_ref = '' WHERE id = 1")
     .run();
   assert.equal(await alertDestinationRef(db), null, 'empty is as good as absent');
+});
+
+/* ─────────────────── email, the destination needing no signup ─────────────────── */
+
+const EMAIL = { from: 'alerts@honesttotal.com', to: 'founder@example.com' };
+
+function captor() {
+  const sent = [];
+  return { sent, send: async (m) => void sent.push(m) };
+}
+
+test('AN EMAIL IS SENT AND THE EPISODE IS MARKED DELIVERED', async () => {
+  const db = await dbWithAlert();
+  const cap = captor();
+  const out = await deliverAlerts(db, new Date('2026-12-27T04:41:11.000Z'), undefined, undefined, {
+    ...EMAIL,
+    send: cap.send,
+  });
+
+  assert.equal(out.status, 'sent');
+  assert.deepEqual(out.delivered, ['permission-stale-cj-soundcore']);
+  assert.equal(cap.sent.length, 1, 'one message for the incident, not one per alert');
+
+  const row = await db.prepare('SELECT notified_at FROM catalog_alert').first();
+  assert.equal(row.notified_at, '2026-12-27T04:41:11.000Z');
+});
+
+test('A SECOND RUN SENDS NOTHING — duplicate suppression is the notified_at column', async () => {
+  const db = await dbWithAlert();
+  const cap = captor();
+  const send = { ...EMAIL, send: cap.send };
+  await deliverAlerts(db, new Date('2026-12-27T04:41:11.000Z'), undefined, undefined, send);
+  const second = await deliverAlerts(
+    db,
+    new Date('2026-12-27T05:41:11.000Z'),
+    undefined,
+    undefined,
+    send,
+  );
+
+  assert.equal(second.status, 'nothing-to-send');
+  assert.equal(cap.sent.length, 1, 'the hourly cron must not mail the same episode every hour');
+});
+
+test('A FAILED SEND LEAVES THE EPISODE UNDELIVERED, so the next hour tries again', async () => {
+  const db = await dbWithAlert();
+  const out = await deliverAlerts(db, new Date('2026-12-27T04:41:11.000Z'), undefined, undefined, {
+    ...EMAIL,
+    send: async () => {
+      throw new Error('destination address not verified');
+    },
+  });
+
+  assert.equal(out.status, 'failed');
+  assert.match(out.detail, /not verified/);
+  const row = await db.prepare('SELECT notified_at FROM catalog_alert').first();
+  assert.equal(row.notified_at, null, 'a late alert is acceptable; a swallowed one is not');
+});
+
+test('THE MESSAGE CARRIES NO CREDENTIAL, because it is built from the rows alone', async () => {
+  /*
+   * The founder's standing rule: never expose credentials or tokens in a
+   * notification. The structural guarantee is that buildAlertEmail takes the
+   * alert rows, the clock and two addresses — it cannot reach configuration,
+   * environment or secrets, so there is no path for one to arrive.
+   */
+  const alerts = [
+    {
+      key: 'watchdog-silent',
+      kind: 'missed_cron',
+      severity: 'critical',
+      firstSeenAt: '2026-12-27T03:41:11.000Z',
+      seenCount: 2,
+      detail: 'the watchdog did not complete a run for 2.5 hours',
+    },
+  ];
+  const mail = buildAlertEmail(alerts, '2026-12-27T04:41:11.000Z', EMAIL.from, EMAIL.to);
+
+  for (const secretish of ['CJ_PERSONAL_ACCESS_TOKEN', 'Bearer ', 'api_key', 'password']) {
+    assert.ok(!mail.raw.includes(secretish), `${secretish} must never reach an inbox`);
+  }
+  assert.match(mail.subject, /CRITICAL/);
+  assert.match(mail.raw, /watchdog did not complete a run/);
+});
+
+test('SEVERITY, TIME, COMPONENT AND WHAT TO DO ARE ALL IN THE MESSAGE', async () => {
+  const mail = buildAlertEmail(
+    [
+      {
+        key: 'watchdog-run-died',
+        kind: 'cycle_failed',
+        severity: 'critical',
+        firstSeenAt: '2026-12-27T03:41:11.000Z',
+        seenCount: 3,
+        detail: 'the previous watchdog run began at 02:41 and never finished',
+      },
+    ],
+    '2026-12-27T04:41:11.000Z',
+    EMAIL.from,
+    EMAIL.to,
+  );
+
+  assert.match(mail.raw, /CRITICAL/, 'severity');
+  assert.match(mail.raw, /2026-12-27T03:41:11/, 'when it started');
+  assert.match(mail.raw, /2026-12-27T04:41:11/, 'when this was sent');
+  assert.match(mail.raw, /cycle_failed/, 'which component');
+  assert.match(mail.raw, /seen       3 time\(s\)/, 'how often');
+  assert.match(mail.raw, /watchdog-run-died/, 'the key to look up');
+});
+
+test('A HEADER CANNOT BE INJECTED THROUGH AN ALERT', async () => {
+  /*
+   * Alert details are written by the watchdog today. The next source of one
+   * will not come with that guarantee, and a CR or LF in a header value ends
+   * the header and begins another — a Bcc, for instance.
+   */
+  const mail = buildAlertEmail(
+    [
+      {
+        key: 'x',
+        kind: 'missed_cron\r\nBcc: attacker@example.com',
+        severity: 'critical',
+        firstSeenAt: '2026-12-27T03:41:11.000Z',
+        seenCount: 1,
+        detail: 'd',
+      },
+    ],
+    '2026-12-27T04:41:11.000Z',
+    EMAIL.from,
+    EMAIL.to,
+  );
+
+  /*
+   * The property is that no new HEADER LINE appears — not that the string
+   * "Bcc:" is absent, which it is not: it survives harmlessly as text inside
+   * the Subject, where it is a cosmetic blemish and not an injection. An
+   * earlier version of this test asserted the weaker thing and failed on the
+   * safe output, which is the right way round to learn it.
+   */
+  const headerNames = mail.raw
+    .split('\r\n\r\n')[0]
+    .split('\r\n')
+    .map((line) => line.split(':')[0]);
+  assert.deepEqual(headerNames, [
+    'From',
+    'To',
+    'Subject',
+    'Message-ID',
+    'Date',
+    'MIME-Version',
+    'Content-Type',
+  ]);
+  assert.ok(!mail.subject.includes('\r') && !mail.subject.includes('\n'));
+});
+
+test('MESSAGE-ID IS UNIQUE PER SEND, or a mail server drops the repeat', async () => {
+  const a = buildAlertEmail(
+    [
+      {
+        key: 'k',
+        kind: 'missed_cron',
+        severity: 'critical',
+        firstSeenAt: 'x',
+        seenCount: 1,
+        detail: 'd',
+      },
+    ],
+    '2026-12-27T04:41:11.000Z',
+    EMAIL.from,
+    EMAIL.to,
+  );
+  const b = buildAlertEmail(
+    [
+      {
+        key: 'k',
+        kind: 'missed_cron',
+        severity: 'critical',
+        firstSeenAt: 'x',
+        seenCount: 1,
+        detail: 'd',
+      },
+    ],
+    '2026-12-27T05:41:11.000Z',
+    EMAIL.from,
+    EMAIL.to,
+  );
+  const id = (m) => m.raw.match(/^Message-ID: (.*)$/m)[1];
+  assert.notEqual(id(a), id(b));
+});
+
+test('AN ADDRESS THAT IS NOT ONE IS REFUSED, and nothing is sent', async () => {
+  const db = await dbWithAlert();
+  const cap = captor();
+  const out = await deliverAlerts(db, new Date('2026-12-27T04:41:11.000Z'), undefined, undefined, {
+    from: 'alerts@honesttotal.com',
+    to: 'not-an-address',
+    send: cap.send,
+  });
+
+  assert.equal(out.status, 'refused');
+  assert.equal(cap.sent.length, 0);
+  const row = await db.prepare('SELECT notified_at FROM catalog_alert').first();
+  assert.equal(row.notified_at, null);
+});
+
+test('EMAIL TAKES PRECEDENCE OVER A WEBHOOK, so nothing is delivered twice', async () => {
+  const db = await dbWithAlert();
+  const cap = captor();
+  let posted = 0;
+  const out = await deliverAlerts(
+    db,
+    new Date('2026-12-27T04:41:11.000Z'),
+    'https://example.com/hook',
+    async () => {
+      posted += 1;
+      return { ok: true, status: 200 };
+    },
+    { ...EMAIL, send: cap.send },
+  );
+
+  assert.equal(out.status, 'sent');
+  assert.equal(cap.sent.length, 1);
+  assert.equal(posted, 0, 'two transports must not both fire for one episode');
 });
