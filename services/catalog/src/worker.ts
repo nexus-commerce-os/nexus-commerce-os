@@ -210,6 +210,24 @@ export {
 } from './retrieval/cj-commission';
 
 /*
+ * The program terms, for the same reason and with the same hazard. The runner
+ * imports these from `dist/worker.js`; listing them only in `index.ts` is the
+ * INC-0001 shape exactly, and esbuild would bundle them as `undefined` while
+ * every gate passed.
+ */
+export {
+  CJ_IMAGE_FIELD_NOTE,
+  CJ_PROGRAM_TERMS_URL,
+  IMAGE_TERM_WORDS,
+  assessImagePermission,
+  fetchProgramTerms,
+  type ImagePermissionVerdict,
+  type ProgramCommission,
+  type ProgramTermsOptions,
+  type ProgramTermsReading,
+} from './retrieval/cj-program-terms';
+
+/*
  * The watchdog, for the Worker that asks whether the pipeline is still
  * running — a question the pipeline's own records cannot answer, because a
  * cycle that never happened writes nothing.

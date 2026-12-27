@@ -19,6 +19,19 @@ export {
   refusalDetail,
 } from './retrieval/cj-commission.js';
 export {
+  CJ_IMAGE_FIELD_NOTE,
+  CJ_PROGRAM_TERMS_URL,
+  IMAGE_TERM_WORDS,
+  assessImagePermission,
+  fetchProgramTerms,
+} from './retrieval/cj-program-terms.js';
+export type {
+  ImagePermissionVerdict,
+  ProgramCommission,
+  ProgramTermsOptions,
+  ProgramTermsReading,
+} from './retrieval/cj-program-terms.js';
+export {
   alertDestinationRef,
   buildPayload as buildAlertPayload,
   type EmailTransport,
