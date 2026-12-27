@@ -29,6 +29,10 @@ const { createSqliteD1, d1Schema } = await import(
   pathToFileURL(resolve(packageRoot, '../../services/catalog/test/helpers/sqlite-d1.mjs')).href
 );
 
+const { handleCatalogPage } = await import(
+  pathToFileURL(resolve(packageRoot, '.worker-test', 'worker', 'catalog.js')).href
+);
+
 const SCHEMA = await d1Schema();
 const HOST = 'cdn.shopify.com';
 const PHOTO = `https://${HOST}/s/files/1/0001/thing.png?v=9`;
@@ -182,4 +186,41 @@ test('ASKING FOR NO SLUGS ASKS THE DATABASE NOTHING', async () => {
   const found = await new PublicCatalogue(counted).licensedImagesForSlugs([]);
   assert.equal(found.size, 0);
   assert.equal(statements, 0, 'an empty page must not cost a query');
+});
+
+/* ─────────── the page itself, not only the reader behind it ─────────── */
+
+const TILE = /<a class="ht-shot"/;
+
+async function dropsPage(db) {
+  const response = await handleCatalogPage(
+    new Request('https://honesttotal.com/price-drops'),
+    { CATALOG: db },
+    'test-nonce',
+  );
+  assert.equal(response.status, 200, 'the drops page must render');
+  return response.text();
+}
+
+test('THE RENDERED DROPS PAGE CARRIES PHOTO TILES', async () => {
+  const html = await dropsPage(await catalogueWithADrop());
+  assert.match(html, TILE, 'a licensed drop must render a media tile');
+  /*
+   * Through the proxy, at a size the proxy allows — not the merchant's
+   * address, and not the full-size original.
+   */
+  assert.match(html, /<img src="\/img\/[^"]+\?w=480"/, 'the tile asks for the card-sized copy');
+  assert.doesNotMatch(
+    html,
+    /cdn\.shopify\.com/,
+    'the merchant’s address never reaches the browser',
+  );
+});
+
+test('AN UNLICENSED DROP RENDERS AS IT ALWAYS DID — no empty box', async () => {
+  const html = await dropsPage(await catalogueWithADrop({ verdict: 'quarantined' }));
+  assert.doesNotMatch(html, TILE, 'no licence, no tile');
+  assert.doesNotMatch(html, /<img/, 'and no image element at all');
+  /* The drop is still the point of the page, and it is still stated. */
+  assert.match(html, /since we started watching/, 'the drop itself is unaffected');
 });
