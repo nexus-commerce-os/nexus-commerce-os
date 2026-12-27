@@ -1050,3 +1050,127 @@ invisible.
 **9. Not changed.** `rankOffers` and the offers query were already right.
 Production data is untouched; this is a read-path fix.
 
+## INC-0014 — four tasks compiled into one directory, and CI ran them at once
+
+**Date:** 27 December 2026. Failed a post-merge CI run at 12:22 UTC; the same
+commit passed on re-run at 12:28 UTC. Earlier runs this month show the same
+shape.
+**Severity:** no production impact at any time — this is a build-time fault, and
+every deploy it touched was refused rather than shipped. Its cost was a blocked
+merge, a delayed deploy, and the slow erosion of what a red CI run means.
+**Status:** fixed by making the package the single writer of its own output.
+
+**1. What was wrong.** `services/catalog/dist/` was written by four different
+tasks, each running its own `tsc -p tsconfig.json`:
+
+| task | how it compiled |
+|---|---|
+| `@nexus/catalog` `build` | `tsc -p tsconfig.json` |
+| `@nexus/catalog` `test` | `tsc -p tsconfig.json && node --test …` |
+| `@nexus/web` `build` | `scripts/build-catalog.mjs`, which spawned `tsc` |
+| `@nexus/web` `test` | the same script |
+
+`turbo run test` schedules `@nexus/catalog#test` and `@nexus/web#test`, and runs
+them in parallel. Nothing ordered them: `test.dependsOn` is `["^build"]`, and
+`^` means the task's UPSTREAM packages, never its own, so neither package's own
+build is implied. Nothing declares `@nexus/catalog` as a dependency either —
+apps/web imports it by relative path — so no edge existed between them at all.
+
+Two `tsc` processes therefore rewrote one directory while a third process
+imported from it.
+
+**2. What would have happened.** It already did, repeatedly. The symptoms are
+what a half-written module looks like to a reader:
+
+```
+TypeError: D1OfferStore is not a constructor
+D1_ERROR: no such table: catalog_publication_pointer
+```
+
+Whole files' worth of tests failed together, because a file is rewritten as a
+unit. The same commit passed on re-run, because timing decided it.
+
+**3. The worst shape of it.** Not a broken build — a believed one. A gate that
+fails for reasons unrelated to the change teaches everyone to press "re-run",
+and the habit does not distinguish this failure from a real one. The deploy
+refusal that followed was correct and still cost an hour. A flaky mandatory
+check is worse than a slow one, because it spends trust rather than time.
+
+**4. How it was found.** By reading `gh run list` after a merge blocked, not by
+any monitor. The first diagnosis was wrong: the symptom matches INC-0012 and
+INC-0015 (a require cycle through the package barrel) closely enough that it was
+recorded as a recurrence. It is not. The cycle is genuinely closed —
+`no-import-cycle` passes, the compiled output contains no runtime barrel
+require, and `D1OfferStore` is a `function` when the barrel is imported alone.
+The configuration, read rather than assumed, gave the real answer.
+
+**5. Why no existing test caught it.** Nothing tested the build. The tests test
+the code; the thing that was wrong was how the code got compiled, and it only
+went wrong when two tasks ran at once — which happens in CI and does not happen
+when a developer runs one package at a time. The reproduction is the parallelism
+itself, so a test that runs one thing cannot find it.
+
+**6. The fix.** `services/catalog/scripts/compile.mjs` is now the only thing that
+writes `services/catalog/dist/`, and every caller goes through it. It uses two
+mechanisms, because either alone leaves a hole:
+
+* **Freshness.** A successful compile records the newest source timestamp it
+  compiled. A later call that sees nothing newer returns without running `tsc`,
+  so a redundant caller costs a few `stat()` calls and writes nothing.
+* **An exclusive lock.** When a compile is needed, it runs under a lock
+  directory created with `mkdir` — atomic, and it fails if another process holds
+  it. A waiter re-checks freshness after acquiring, so the usual outcome is that
+  one process compiles and the rest find the work already done.
+
+Freshness alone still races: two callers can both decide "stale" in the same
+instant. The lock alone would serialise every redundant compile instead of
+skipping it. Together: at most one writer, and usually one build.
+
+A lock whose holder dies is broken after five minutes, loudly. A wait that
+exceeds three minutes fails rather than guessing the output is good.
+
+**6b. Four tests that were never run.** Registering the new guard meant
+reading the `test` script, which names every file explicitly. It named 21
+files; the directory holds 25. `classification`, `price-basis`, `variant` and
+— worst — `no-import-cycle` had been written, committed, and never run by CI.
+
+`no-import-cycle` is the guard added so that INC-0012 could not recur. It
+exists, it passes when run by hand, and the gate had never run it. That is how
+this incident came to be mistaken for INC-0012 in the first place: the guard
+that would have said "the cycle is still closed, look elsewhere" was silent,
+because nobody was asking it.
+
+All four pass — 35 tests — so adding them changes no verdict, only whether
+anyone would hear it change. A further guard now fails if any file in `test/`
+is absent from the script, or if the script names a file that is not there.
+The explicit list is kept on purpose: it stops a test that needs credentials
+from wandering into the mandatory gate by being created. It just can no longer
+go quiet.
+
+**7. Verified by measurement.**
+
+```
+clean build (dist removed)         compiled,  2.020s,  dist/worker.js present
+immediately again                  skipped,   0.093s
+after touching src/public/read.ts  compiled
+eight concurrent compiles,
+  from a removed dist              1 compiled, 7 waited and found it done,
+                                   0 lock directories left behind
+ten consecutive `turbo run test`   10 / 10 passed, 39-57s each
+```
+
+**8. What this is really about.** The obvious fix was the wrong one. Setting
+`test.dependsOn` to `["build", "^build"]` reads like the textbook answer, and it
+would have taken `turbo run test` from twelve tasks to eighteen — adding
+`next build` and eight verification scripts to the mandatory unit-test gate.
+That changes what the gate checks and what a failure means, to fix a problem
+that is not in the task graph. The defect was two processes writing one
+directory, so the fix belongs where the writing happens.
+
+**9. Not changed.** `turbo.json` is untouched: the test gate still schedules the
+same twelve tasks it did before. No test was removed, skipped or weakened; the
+suite runs the same files. Branch protection, signed commits, the CI gate and
+the deploy provenance check are as they were. The main lineage was checked and
+has a single writer — `turbo run test` there schedules no `@nexus/catalog#build`
+and `@nexus/web` compiles into its own `dist` — so it is not affected, and its
+configuration was left alone rather than changed for symmetry.
