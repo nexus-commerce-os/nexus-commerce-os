@@ -347,8 +347,24 @@ export async function handleCatalogPage(
         'brand',
         listed.items.map((item) => item.productId),
       );
+      /*
+       * ONE QUERY FOR THE WHOLE PAGE, and the SAME query /price-drops runs.
+       * Reusing it rather than writing a second "is this a drop" rule is the
+       * point: two rules for one claim is how a card and a page come to
+       * disagree about whether we watched a price fall.
+       */
+      const drops = await verifiedDrops(catalogue);
       return page(
-        renderList({ summary, listed, categories, brands, deliveredTotals, brandOverrides, url }),
+        renderList({
+          summary,
+          listed,
+          categories,
+          brands,
+          deliveredTotals,
+          brandOverrides,
+          drops,
+          url,
+        }),
         nonce,
         200,
         listMeta(summary, url, listed.items),
@@ -1754,6 +1770,8 @@ th{color:var(--muted);font-weight:650;font-size:var(--fs-sm);letter-spacing:.02e
 .ht-hub a:hover{transform:translateY(-2px);box-shadow:var(--e2),var(--surface-hi);color:var(--accent-ink)}
 .ht-hub span{color:var(--muted);font-size:var(--fs-sm);font-weight:400}
 .ht-drop{color:var(--accent-ink);background:var(--accent-wash);border-radius:7px;padding:3px 8px;font-size:var(--fs-xs);font-weight:650;display:inline-block;font-variant-numeric:tabular-nums}
+/* The same badge on a card needs the gap a row does not. */
+.ht-card .ht-drop{margin-top:8px;align-self:flex-start}
 .ht-was{color:var(--muted);text-decoration:line-through;font-size:var(--fs-md);font-weight:400;margin-left:8px}
 /*
  * MOBILE BOTTOM NAVIGATION.
@@ -1954,9 +1972,89 @@ function productImage(url: string | null, slug: string, sizePx: number): string 
   );
 }
 
+/**
+ * The verified drops, keyed by slug, for marking the cards on one page.
+ *
+ * Capped, because this is decoration on a listing and not the listing: if a
+ * product's drop is past the cap it simply shows no badge, which is a missing
+ * ornament rather than a wrong statement. The /price-drops page is where the
+ * full set is answered for.
+ */
+async function verifiedDrops(catalogue: PublicCatalogue): Promise<VerifiedDrops> {
+  const map = new Map<string, { previousMinor: number; currentMinor: number; currency: string }>();
+  try {
+    for (const drop of await catalogue.priceDrops(250)) {
+      map.set(drop.slug, {
+        previousMinor: drop.previousMinor,
+        currentMinor: drop.currentMinor,
+        currency: drop.currency,
+      });
+    }
+  } catch {
+    /*
+     * A BADGE IS NOT WORTH A PAGE. The listing above it is already read and
+     * correct; failing the whole response because an ornament could not be
+     * computed would turn a cosmetic query into an outage. The cards render
+     * with no badges, which is what they did before this existed.
+     */
+    return NO_DROPS;
+  }
+  return map;
+}
+
+/**
+ * A VERIFIED PRICE DROP, by slug.
+ *
+ * Built from `priceDrops()`, which is the one thing on this site that may
+ * call a reduction ours: this pipeline observed a price for a live offer and
+ * observed a lower one later, and both observations are rows in
+ * `catalog_offer_price_history`.
+ *
+ * NOTHING ELSE EARNS THE BADGE. A merchant's own `list_price` above its sale
+ * price is a CLAIM — `priceBasis` labels it "the merchant states X; we have
+ * not recorded that price being charged", and the detail page prints that
+ * sentence in full. A struck-through "was $X" on a card, which is what every
+ * other comparison site shows, would be publishing that claim as a fact in a
+ * space too small to qualify it. So cards get a badge only for the kind we
+ * watched happen, and the figure is OUR observation, not the merchant's.
+ */
+export type VerifiedDrops = ReadonlyMap<
+  string,
+  { readonly previousMinor: number; readonly currentMinor: number; readonly currency: string }
+>;
+
+const NO_DROPS: VerifiedDrops = new Map();
+
+function dropBadge(slug: string, drops: VerifiedDrops): string {
+  const drop = drops.get(slug);
+  if (drop === undefined) return '';
+  const from = priceText(drop.previousMinor, drop.currency);
+  const to = priceText(drop.currentMinor, drop.currency);
+  /* A figure we cannot format is a figure we cannot talk about. */
+  if (from === null || to === null) return '';
+  const off = Math.round(((drop.previousMinor - drop.currentMinor) / drop.previousMinor) * 100);
+  if (!Number.isFinite(off) || off <= 0) return '';
+  /*
+   * THE EXISTING CLASS AND THE EXISTING WORDING, verbatim.
+   *
+   * `.ht-drop` and "−N% since we started watching" already existed, on
+   * /price-drops. The first version of this added a second `.ht-drop` rule
+   * and a second phrasing — a duplicate token definition and a near-miss of
+   * the site's own sentence, in a codebase that has a whole test asserting
+   * tokens do not drift. One claim should read the same wherever it appears,
+   * or a visitor comparing the card with the page it links to finds two
+   * different statements about one fact.
+   */
+  return (
+    `<span class="ht-drop" title="We recorded ${escapeHtml(from)} and later ${escapeHtml(to)}">` +
+    `\u2212${off}% since we started watching</span>`
+  );
+}
+
 function renderCards(
   items: readonly PublishedProduct[],
   brands: ReadonlyMap<string, string | null> = NO_OVERRIDES,
+  drops: VerifiedDrops = NO_DROPS,
 ): string {
   if (items.length === 0) {
     return `<div class="ht-empty"><strong>Nothing matches that.</strong>Try a different search, or <a href="/products">see everything</a>.</div>`;
@@ -1969,6 +2067,7 @@ function renderCards(
           <a href="/products/${encodeURIComponent(item.slug)}">${escapeHtml(item.title)}</a>
           <div class="ht-meta">${cardMeta(item, brands)}</div>
           <div class="ht-price">${cardPrice(item)}</div>
+          ${dropBadge(item.slug, drops)}
           <div class="ht-meta">Verified ${when(item.dataVerifiedAt)}</div>
         </li>`;
     })
@@ -1994,6 +2093,8 @@ function renderList(input: {
   brands: readonly { brand: string; count: number }[];
   /** How many live products could actually be ranked by a delivered total. */
   deliveredTotals: number;
+  /** Verified price drops, for the badge on the cards that have one. */
+  drops?: VerifiedDrops;
   /** Recorded brand decisions for the products on this page. */
   brandOverrides: ReadonlyMap<string, string | null>;
   url: URL;
@@ -2061,7 +2162,7 @@ function renderList(input: {
           .join('') +
         '</ul>';
 
-  const cards = renderCards(listed.items, input.brandOverrides);
+  const cards = renderCards(listed.items, input.brandOverrides, input.drops ?? NO_DROPS);
 
   const pageSize = listed.limit;
   const prev = listed.offset - pageSize;
