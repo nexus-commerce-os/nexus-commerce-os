@@ -206,3 +206,46 @@ test('A BADGE IS NOT WORTH A PAGE', async () => {
   assert.match(body, /Northwind Item 1/, 'and the listing itself is intact');
   assert.doesNotMatch(body, BADGE, 'with no badge, which is what cards did before this');
 });
+/* ───────────── the feed's word, written the way a shopper writes it ───────── */
+
+test('THE AVAILABILITY BADGE IS NOT A MACHINE TOKEN', async () => {
+  /*
+   * All 217 live offers say `in_stock`, and the page printed exactly that —
+   * underscore and all — in the one badge a shopper reads before deciding
+   * whether a thing is purchasable.
+   */
+  const db = await catalogueWith([{ price: '19.99 USD', salePrice: '' }]);
+  const slug = String(
+    (await db.prepare('SELECT slug FROM catalog_published_product LIMIT 1').first()).slug,
+  );
+  const response = await handleCatalogPage(
+    get(`/products/${slug}`),
+    { CATALOG: db, ASSETS: assets() },
+    'n',
+  );
+  const body = await response.text();
+
+  assert.match(body, />In stock</, 'the badge reads as English');
+  assert.doesNotMatch(body, />in_stock</, 'and never as the raw token');
+});
+
+test('AN AVAILABILITY WE HAVE NO WORDING FOR IS SHOWN VERBATIM', async () => {
+  /*
+   * NOT HIDDEN AND NOT GUESSED AT. A merchant who invents a token is still
+   * telling us something about whether this is purchasable, and the honest
+   * response is to pass their word on rather than to drop it or to decide it
+   * probably means in stock.
+   */
+  const db = await catalogueWith([{ price: '19.99 USD', salePrice: '' }]);
+  await db.prepare("UPDATE catalog_merchant_offer SET availability = 'limited_release'").run();
+  const slug = String(
+    (await db.prepare('SELECT slug FROM catalog_published_product LIMIT 1').first()).slug,
+  );
+  const response = await handleCatalogPage(
+    get(`/products/${slug}`),
+    { CATALOG: db, ASSETS: assets() },
+    'n',
+  );
+  const body = await response.text();
+  assert.match(body, /limited_release/, "the merchant's own word survives");
+});
