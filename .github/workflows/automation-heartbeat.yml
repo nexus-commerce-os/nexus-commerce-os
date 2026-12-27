@@ -34,11 +34,25 @@ name: Automation heartbeat (external)
 
 on:
   schedule:
-    # Every three hours. The ingestion cycle runs twice a day, so the data
-    # freshness threshold is a day wide; three hours is for the watchdog, whose
-    # own pulse is hourly. Four emails a day during a real outage is noisy
-    # enough to act on and quiet enough not to be filtered.
-    - cron: "43 */3 * * *"
+    # ASKED HOURLY, BECAUSE ASKING EVERY THREE HOURS MEANT ASKING EVERY EIGHT.
+    #
+    # This said `43 */3 * * *` until 27 December 2026. Measured over the 20
+    # runs before that date, the ACTUAL gap between runs was a median of 8.3
+    # hours — minimum 4.6, maximum 9.8. GitHub states scheduled workflows are
+    # best-effort and delayed under load, and this is what that means in
+    # practice on this repository.
+    #
+    # The consequence was not theoretical. The watchdog was dead from 22:41 to
+    # 00:47 on 26-27 December, two hours and five minutes, and this workflow's
+    # threshold for a dead watchdog is three hours. It never saw it: the whole
+    # outage fell inside a single 6.5-hour gap between samples. A check
+    # sensitive to three hours that looks every eight is not a check.
+    #
+    # Hourly does not make GitHub punctual. It raises the number of chances,
+    # which is the only lever available here. The real fix is that a fault now
+    # leaves a DURABLE trace — an open alert row persists between samples
+    # where a freshness reading does not — and that is being done separately.
+    - cron: "43 * * * *"
   workflow_dispatch:
 
 permissions: {}
