@@ -1358,3 +1358,115 @@ that acts, and every false or unfinished message makes them slower.
 A recovery notice proves the channel can say "it is over". It does not prove
 anyone reads it; that needs the same inbox confirmation the first critical
 email got, and the next resolved episode is when that can be asked.
+
+---
+
+## INC-0017 — one apostrophe killed the only external monitor, and every gate was green
+
+**Date:** 27 December 2026 06:40 UTC – 09:10 UTC
+**Severity:** the pipeline's only check from outside Cloudflare could not start;
+no customer-facing surface affected and no wrong data served
+**Status:** fixed, tested and merged
+**Cause:** mine, in the change that fixed INC-0016
+
+### 1. What happened
+
+`automation-heartbeat.yml` ran its check as a single-quoted argument:
+
+```yaml
+BODY="$body" node --input-type=module -e '
+  ... 200 lines of JavaScript ...
+'
+```
+
+The INC-0016 fix added an explanatory comment containing the words **"the
+merchant's feed"**. An apostrophe ends a single-quoted shell string. Node
+received a program truncated mid-comment and answered:
+
+```
+file:///home/runner/work/.../[eval1]:33
+    /*
+SyntaxError: Invalid or unexpected token
+```
+
+Three apostrophes were in the block; the first one was enough.
+
+### 2. Why every gate let it through
+
+| gate | why it saw nothing |
+|---|---|
+| prettier | does not format a string inside YAML |
+| eslint / tsc | does not parse a string inside YAML |
+| CodeQL / Semgrep | does not extract a script embedded in a workflow |
+| `ci-gate` | does not run this workflow |
+| the YAML parser | the file IS valid YAML — the defect is one level down, in the shell |
+
+The program had no owner. It was JavaScript to nothing that reads JavaScript
+and a string to everything that reads the file.
+
+### 3. The verification that removed the defect before testing for it
+
+This is the part worth keeping. Before merging the INC-0016 change, the script
+WAS tested: it was extracted from the YAML into a file and run through six
+scenarios, all passing.
+
+Extracting it to a file is precisely the operation that cannot reproduce a
+shell-quoting bug. The test method eliminated the only failure mode present.
+The six scenarios were real and are still real — they just answered a question
+nobody was asking, because the script they exercised was not the string the
+runner would receive.
+
+### 4. How it was found
+
+Not by the schedule. By a manual `workflow_dispatch` fired while measuring
+something else entirely — how often GitHub actually delivers a cron event.
+Had that measurement not been running, the first sign would have been a real
+outage nobody was told about.
+
+### 5. The window, and what was and was not lost
+
+The broken version merged at 06:40 UTC and was fixed by 09:10. **No scheduled
+run hit it**, because GitHub delivered no scheduled event to this repository
+at all between 26 December 22:23 and the time of writing — ten and a half
+hours, two workflows, both `state=active`, GitHub Status reporting all systems
+operational. That is a separate finding and not a mitigation: the monitor was
+dead and the schedule was absent, and either alone would have been enough.
+
+### 6. The fix
+
+The script is a file: `tools/scripts/heartbeat-check.mjs`. The workflow runs
+it by path with no quoting anywhere. It is now formatted by prettier,
+syntax-checked, and unit-tested like any other file.
+
+`feed-sync.yml` had the same arrangement in two steps. Neither contained an
+apostrophe, so both worked — which is luck, not design, and the next
+possessive in a comment would have ended them too. Both are now
+`tools/scripts/assert-feed-cycle.cjs` and
+`tools/scripts/assert-price-history.cjs`. The guard below has no exceptions
+because there are none left to make.
+
+### 7. The guards
+
+`services/catalog/test/heartbeat-check.test.mjs`, twelve tests:
+
+- **`node --check` on the real path** — the assertion that would have failed.
+- **No workflow embeds a script in a quoted shell argument.** The defect
+  class, not the defect: it greps every workflow for `node -e '`, `python -c
+  '` and the same shape in ruby and perl. This test is what found the two
+  `feed-sync.yml` instances.
+- **The workflow runs the file these tests run** — a test passing against a
+  script the workflow does not invoke is theatre.
+- Nine behavioural scenarios run as a real process, including the 24 December
+  data as a negative control and a genuinely stopped pipeline as the positive
+  one.
+
+Four mutations were checked: reinstating an inline `node -e`, truncating the
+script, reverting to a single clock, and pointing the workflow at a different
+file each fail exactly the test written for it.
+
+### 8. The sentence to keep
+
+A test that reshapes the artefact before examining it is testing the reshaping.
+This one extracted a string into a file and then proved the file was fine —
+which it was, in both senses. **The script was never the thing that was
+broken; the quoting around it was, and nothing looked at the quoting.**

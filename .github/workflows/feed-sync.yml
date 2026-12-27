@@ -123,37 +123,7 @@ jobs:
         # job cannot mean "the process exited 0 having done nothing".
         run: |
           set -euo pipefail
-          node -e '
-            const fs = require("fs");
-            const read = (f) => fs.readFileSync(f, "utf8").split("\n")
-              .filter(Boolean).filter((l) => l.startsWith("{"))
-              .map((l) => JSON.parse(l));
-            const source = (lines) => lines.find((l) => l.event === "sync.source");
-            const finish = (lines) => lines.find((l) => l.event === "sync.finish");
-
-            const c1 = read("cycle1.log"), c2 = read("cycle2.log"), c3 = read("cycle3.log");
-            const fail = (m) => { console.error("::error::" + m); process.exitCode = 1; };
-
-            const s1 = source(c1);
-            if (!s1 || s1.outcome !== "imported") fail("cycle 1 did not import: " + JSON.stringify(s1));
-            if (s1.added !== 25) fail("cycle 1 created " + s1.added + " products, expected 25");
-
-            const s2 = source(c2);
-            if (!s2 || s2.outcome !== "unchanged") fail("cycle 2 was not refused as unchanged: " + JSON.stringify(s2));
-
-            const s3 = source(c3);
-            if (!s3 || s3.outcome !== "imported") fail("cycle 3 did not import the changed feed");
-            if (s3.updated < 25) fail("cycle 3 updated " + s3.updated + " offers, expected at least 25");
-            if (s3.added !== 1) fail("cycle 3 added " + s3.added + " products, expected 1");
-
-            for (const [name, lines] of [["1", c1], ["2", c2], ["3", c3]]) {
-              const f = finish(lines);
-              if (!f) fail("cycle " + name + " produced no sync.finish line");
-              else if (f.failed !== 0) fail("cycle " + name + " reported " + f.failed + " failed sources");
-            }
-            if (process.exitCode) throw new Error("scheduled pipeline assertions failed");
-            console.log("scheduled pipeline: 25 created, re-run refused as unchanged, 25+ updated and 1 added on change");
-          '
+          node ../../tools/scripts/assert-feed-cycle.cjs
 
       - name: Price history must have accumulated
         working-directory: services/catalog
@@ -163,20 +133,7 @@ jobs:
         # pipeline had already succeeded. Reading the database directly is
         # still right — it just has to use the schema's real names.
         run: |
-          node -e '
-            const pg = require("pg");
-            (async () => {
-              const pool = new pg.Pool({ connectionString: process.env.HONESTTOTAL_PG_DSN });
-              const offers = await pool.query("select count(*)::int n from catalog.merchant_offer");
-              const history = await pool.query("select count(*)::int n from catalog.offer_price_history");
-              const runs = await pool.query("select status, count(*)::int n from catalog.import_run group by status order by status");
-              console.log("offers:", offers.rows[0].n, "price history rows:", history.rows[0].n);
-              console.table(runs.rows);
-              await pool.end();
-              if (offers.rows[0].n !== 26) { console.error("::error::expected 26 offers, got " + offers.rows[0].n); process.exit(1); }
-              if (history.rows[0].n < 26) { console.error("::error::price history did not accumulate"); process.exit(1); }
-            })().catch((e) => { console.error(e); process.exit(1); });
-          '
+          node ../../tools/scripts/assert-price-history.cjs
 
       - name: Keep the structured logs
         if: always()
