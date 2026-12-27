@@ -25,9 +25,35 @@
  */
 
 /** What the watchdog was able to observe. */
+/*
+ * THE RUN THAT WENT BEFORE THIS ONE, read before this run overwrites it.
+ *
+ * The watchdog wrote to `catalog_watchdog_run` three times and had never once
+ * read it, so it was the only part of the pipeline with nobody watching it.
+ * On 26 December 2026 it threw on every run for two hours and the row never
+ * moved; nothing noticed, because noticing required reading the row it was
+ * failing to write.
+ */
+export interface PriorRun {
+  /** When the last run that COMPLETED finished. Null before the first. */
+  readonly completedAt: string | null;
+  /** When the last run to START began. Null on a database older than 0022. */
+  readonly startedAt: string | null;
+  /** How that run ended, as it last recorded. */
+  readonly outcome: 'started' | 'checked' | 'refused' | 'failed' | null;
+  /** Why, when it ended badly. */
+  readonly failureDetail: string | null;
+}
+
 export interface PipelineObservation {
   /** The newest SCHEDULED cycle, or null when there has never been one. */
   readonly lastScheduledCycleAt: string | null;
+  /*
+   * THE WATCHDOG'S OWN PREVIOUS RUN. Supplied by the caller, because it has
+   * to be read BEFORE this run marks itself started — after that, the row
+   * describes this run and the evidence is gone.
+   */
+  readonly priorRun: PriorRun | null;
   /** The outcome of that cycle. */
   readonly lastScheduledOutcome: 'ran' | 'paused' | 'budget_exhausted' | 'failed' | null;
   /** Enabled, unpaused sources and how many times each has failed in a row. */
@@ -187,6 +213,49 @@ export const SHRINK_AT_LEAST = 10;
 /** What is wrong right now, as judged from what could be observed. */
 export function assess(observation: PipelineObservation, now: Date): readonly AlertCondition[] {
   const conditions: AlertCondition[] = [];
+
+  /* ── the watchdog's own silence, which nobody used to notice ── */
+  const prior = observation.priorRun;
+  if (prior?.completedAt) {
+    const previous = Date.parse(prior.completedAt);
+    if (!Number.isNaN(previous)) {
+      const silent = now.getTime() - previous;
+      if (silent > WATCHDOG_SILENT_AFTER_MS) {
+        const hours = (silent / 3_600_000).toFixed(1);
+        conditions.push({
+          key: 'watchdog-silent',
+          kind: 'missed_cron',
+          severity: 'critical',
+          detail:
+            `the watchdog did not complete a run for ${hours} hours before ` +
+            `this one (last completed ${prior.completedAt}); its schedule is ` +
+            'hourly, so at least two consecutive runs produced nothing',
+        });
+      }
+    }
+  }
+
+  /*
+   * A RUN THAT STARTED AND NEVER SAID ANYTHING AGAIN.
+   *
+   * `started` means the row was never updated after the mark at the top of
+   * the run: not `checked`, not even `failed`. The code cannot reach its own
+   * failure handler when the Worker is killed outright, so this is the only
+   * shape that catches that. `failed` is reported too, because a failure
+   * nobody read is a failure that did not happen.
+   */
+  if (prior && (prior.outcome === 'started' || prior.outcome === 'failed')) {
+    conditions.push({
+      key: 'watchdog-run-died',
+      kind: 'cycle_failed',
+      severity: 'critical',
+      detail:
+        prior.outcome === 'started'
+          ? `the previous watchdog run began at ${prior.startedAt ?? 'an unrecorded time'} ` +
+            'and never finished: it was killed between its first write and its last'
+          : `the previous watchdog run failed: ${prior.failureDetail ?? 'no detail was recorded'}`,
+    });
+  }
 
   /* ── the cycle that never happened ── */
   if (observation.lastScheduledCycleAt === null) {
@@ -470,9 +539,26 @@ interface Db {
  * HOW LONG A DEPLOY MAY STAY OPEN. The deploy lock expires after 20 minutes,
  * so anything still `started` after thirty is not a deploy in progress.
  */
-export const UNFINISHED_DEPLOY_AFTER_MS = 30 * 60_000;
+export /*
+ * HOW LONG THE WATCHDOG MAY BE SILENT before its silence is itself a fault.
+ *
+ * The cron is hourly. One missed run is not proof of anything — Cloudflare
+ * states that scheduled invocation is best-effort, and a single skew would
+ * otherwise cry wolf every week. Two consecutive misses is not weather.
+ *
+ * On 26 December 2026 the gap was two hours and five minutes, and this
+ * threshold is set below it deliberately: the number is chosen so that the
+ * outage that prompted it would be caught, not so that it reads well.
+ */
+const WATCHDOG_SILENT_AFTER_MS = 135 * 60_000;
 
-export async function observe(db: Db, now: Date = new Date()): Promise<PipelineObservation> {
+const UNFINISHED_DEPLOY_AFTER_MS = 30 * 60_000;
+
+export async function observe(
+  db: Db,
+  now: Date = new Date(),
+  priorRun: PriorRun | null = null,
+): Promise<PipelineObservation> {
   const cycle = await db
     .prepare(
       `SELECT started_at, outcome FROM catalog_sync_cycle
@@ -633,6 +719,7 @@ export async function observe(db: Db, now: Date = new Date()): Promise<PipelineO
 
   return {
     lastScheduledCycleAt: cycle?.started_at ?? null,
+    priorRun,
     lastScheduledOutcome: cycle?.outcome ?? null,
     lastImport:
       imported === null
@@ -705,6 +792,43 @@ export interface AuditEvidence {
  * alive — the fault the original design was careful to avoid, and which this
  * keeps avoiding while still proving the cron fired.
  */
+/*
+ * READ THE PREVIOUS RUN, before `recordRunStarted` overwrites it.
+ *
+ * Order matters and cannot be rearranged: `recordRunStarted` sets
+ * `outcome = 'started'` for THIS run, so after it the previous run's ending
+ * is unrecoverable. The one thing it deliberately leaves alone is
+ * `last_checked_at`, which is why freshness survives into `observe`.
+ *
+ * A database older than migration 0022 has no `started_at`, so this returns
+ * what it can rather than throwing — a watchdog that refuses to run because
+ * its self-check is unavailable is worse than one that runs without it.
+ */
+export async function readPriorRun(db: Db): Promise<PriorRun | null> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT last_checked_at, started_at, outcome, failure_detail
+           FROM catalog_watchdog_run WHERE id = 1`,
+      )
+      .first<{
+        last_checked_at: string | null;
+        started_at: string | null;
+        outcome: PriorRun['outcome'];
+        failure_detail: string | null;
+      }>();
+    if (!row) return null;
+    return {
+      completedAt: row.last_checked_at ?? null,
+      startedAt: row.started_at ?? null,
+      outcome: row.outcome ?? null,
+      failureDetail: row.failure_detail ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function recordRunStarted(db: Db, now: Date): Promise<void> {
   await db
     .prepare(
@@ -796,13 +920,21 @@ export async function runWatchdog(
   extra: readonly AlertCondition[] = [],
   /* Recorded alongside the heartbeat, so a clean run proves it looked. */
   audit: AuditEvidence | null = null,
+  /*
+   * THE PREVIOUS RUN, which only the caller can supply: by the time this
+   * function is reached, `recordRunStarted` has already overwritten the row
+   * with this run. Defaulting to null keeps every existing caller working and
+   * simply declines to check — silently skipping the check is acceptable,
+   * silently reporting a healthy watchdog is not, and null does the first.
+   */
+  priorRun: PriorRun | null = null,
 ): Promise<WatchdogResult> {
   const stamp = now.toISOString();
   /*
    * The watchdog's own clock, not the wall clock: the grace period for an
    * unfinished deploy is measured from the moment this run claims to be.
    */
-  const observation = await observe(db, now);
+  const observation = await observe(db, now, priorRun);
   const conditions = [...assess(observation, now), ...extra];
 
   const stored = await db

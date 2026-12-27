@@ -217,6 +217,7 @@ export {
   observe,
   plan,
   recordHeartbeat,
+  readPriorRun,
   recordRunStarted,
   recordRunFailed,
   runWatchdog,
@@ -227,6 +228,7 @@ export {
   type AlertCondition,
   type AlertPlan,
   type PipelineObservation,
+  type PriorRun,
   type StoredAlert,
   type WatchdogResult,
 } from './automation/watchdog';

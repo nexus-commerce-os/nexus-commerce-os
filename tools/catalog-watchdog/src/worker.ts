@@ -38,7 +38,7 @@
  * no sender existed, which made it false — setting the secret would have done
  * nothing. It is true now.
  */
-import type { AuditEvidence, D1Like } from '../../../services/catalog/dist/worker.js';
+import type { AuditEvidence, D1Like, PriorRun } from '../../../services/catalog/dist/worker.js';
 import {
   alertDestinationRef,
   AUDITED_PATHS,
@@ -48,6 +48,7 @@ import {
   deliverAlerts,
   recordHeartbeat,
   recordRunFailed,
+  readPriorRun,
   recordRunStarted,
   runWatchdog,
 } from '../../../services/catalog/dist/worker.js';
@@ -100,7 +101,20 @@ export default {
      * Its own failure is logged, not thrown: if D1 is unreachable there is
      * nowhere to record anything, and the run should still try the work.
      */
+    /*
+     * Null means "not read", not "nothing was there". A failed read must not
+     * look like a clean previous run, so the self-check declines rather than
+     * reassures.
+     */
+    let priorRun: PriorRun | null = null;
     try {
+      /*
+       * READ BEFORE WRITING. `recordRunStarted` sets this run's outcome to
+       * 'started', which destroys the only record of how the previous run
+       * ended. The read has to come first or the self-check has nothing to
+       * look at.
+       */
+      priorRun = await readPriorRun(db);
       await recordRunStarted(db, new Date(event.scheduledTime));
     } catch (error) {
       log({ at, cron: event.cron, outcome: 'start-mark-failed', detail: (error as Error).message });
@@ -212,7 +226,13 @@ export default {
     }
 
     try {
-      const result = await runWatchdog(db, new Date(event.scheduledTime), claims, evidence);
+      const result = await runWatchdog(
+        db,
+        new Date(event.scheduledTime),
+        claims,
+        evidence,
+        priorRun,
+      );
       log({
         at,
         cron: event.cron,

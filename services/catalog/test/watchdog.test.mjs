@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  readPriorRun,
   MISSED_CYCLE_AFTER_HOURS,
   SHRINK_AT_LEAST,
   SHRINK_SHARE,
@@ -1050,4 +1051,153 @@ test('THE STATEMENT THE DEPLOYED WORKER SENDS STILL WORKS', async () => {
   const row = await runRow(db);
   assert.equal(row.last_checked_at, '2026-12-27T02:41:11Z', 'the old write lands');
   assert.equal(row.outcome, 'checked');
+});
+
+/* ──────────────── the watchdog's own silence, after INC-0013 ──────────────── */
+
+test('THE WATCHDOG NOTICES THAT IT ITSELF WENT QUIET', () => {
+  /*
+   * INC-0013 in full. The cron fired every hour; each run threw before the
+   * heartbeat, so the row never moved and nothing was ever raised. The gap
+   * was two hours and five minutes, and the threshold is set below that on
+   * purpose — chosen so the outage that prompted it would be caught.
+   */
+  const conditions = assess(
+    {
+      ...healthy,
+      priorRun: {
+        completedAt: hoursAgo(2.5),
+        startedAt: null,
+        outcome: 'checked',
+        failureDetail: null,
+      },
+    },
+    NOW,
+  );
+
+  const silent = conditions.find((c) => c.key === 'watchdog-silent');
+  assert.ok(silent, 'a two-and-a-half hour gap in an hourly schedule is a fault');
+  assert.equal(silent.kind, 'missed_cron');
+  assert.equal(silent.severity, 'critical');
+  assert.match(silent.detail, /two consecutive runs/);
+});
+
+test('ONE SKIPPED RUN IS WEATHER, NOT A FAULT', () => {
+  /*
+   * Cloudflare states scheduled invocation is best-effort. A watchdog that
+   * alerts on a single skew is one the founder learns to ignore, and an alert
+   * nobody reads is worse than no alert.
+   */
+  assert.deepEqual(
+    assess(
+      {
+        ...healthy,
+        priorRun: {
+          completedAt: hoursAgo(1.9),
+          startedAt: null,
+          outcome: 'checked',
+          failureDetail: null,
+        },
+      },
+      NOW,
+    ),
+    [],
+  );
+});
+
+test('A RUN THAT STARTED AND NEVER FINISHED IS REPORTED', () => {
+  /*
+   * The shape a killed Worker leaves: the start mark is the last thing
+   * written, because the code never reached its own failure handler.
+   */
+  const conditions = assess(
+    {
+      ...healthy,
+      priorRun: {
+        completedAt: hoursAgo(1),
+        startedAt: hoursAgo(1),
+        outcome: 'started',
+        failureDetail: null,
+      },
+    },
+    NOW,
+  );
+
+  const died = conditions.find((c) => c.key === 'watchdog-run-died');
+  assert.ok(died, 'a run still marked started never recorded an ending');
+  assert.equal(died.severity, 'critical');
+  assert.match(died.detail, /never finished/);
+});
+
+test('A RECORDED FAILURE IS RAISED, because a failure nobody read did not happen', () => {
+  const conditions = assess(
+    {
+      ...healthy,
+      priorRun: {
+        completedAt: hoursAgo(1),
+        startedAt: hoursAgo(1),
+        outcome: 'failed',
+        failureDetail: 'D1_ERROR: CHECK constraint failed: kind IN (...)',
+      },
+    },
+    NOW,
+  );
+
+  const died = conditions.find((c) => c.key === 'watchdog-run-died');
+  assert.ok(died, 'a failed run must reach a human, not just a column');
+  assert.match(died.detail, /CHECK constraint failed/);
+});
+
+test('A HEALTHY PREVIOUS RUN RAISES NOTHING', () => {
+  assert.deepEqual(
+    assess(
+      {
+        ...healthy,
+        priorRun: {
+          completedAt: hoursAgo(1),
+          startedAt: hoursAgo(1),
+          outcome: 'checked',
+          failureDetail: null,
+        },
+      },
+      NOW,
+    ),
+    [],
+  );
+});
+
+test('AN UNREAD PRIOR RUN DECLINES TO CHECK rather than reassuring', () => {
+  /*
+   * Null means the read failed or the column is not there yet — NOT that the
+   * previous run was fine. Silently skipping the check is acceptable;
+   * silently reporting a healthy watchdog is what INC-0013 did.
+   */
+  assert.deepEqual(assess({ ...healthy, priorRun: null }, NOW), []);
+});
+
+test('THE PREVIOUS RUN IS READ BEFORE THIS ONE OVERWRITES IT', async () => {
+  /*
+   * Order is the whole mechanism. `recordRunStarted` sets outcome to
+   * 'started' for THIS run; read afterwards, every run would look like it
+   * died, and the real evidence would be gone.
+   */
+  const db = createSqliteD1(await d1Schema());
+  await db
+    .prepare(
+      `INSERT INTO catalog_watchdog_run
+         (id, started_at, last_checked_at, finished_at, conditions_open, outcome, failure_detail)
+       VALUES (1, ?1, ?1, ?1, 0, 'failed', 'the previous run blew up')`,
+    )
+    .bind(hoursAgo(3))
+    .run();
+
+  const before = await readPriorRun(db);
+  assert.equal(before.outcome, 'failed');
+  assert.equal(before.failureDetail, 'the previous run blew up');
+
+  await recordRunStarted(db, NOW);
+
+  const after = await readPriorRun(db);
+  assert.equal(after.outcome, 'started', 'the row now describes THIS run');
+  assert.equal(after.failureDetail, null, 'and the old failure is gone — so read first');
 });
