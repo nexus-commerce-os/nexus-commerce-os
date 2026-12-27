@@ -2279,6 +2279,18 @@ const AFFILIATE_DISCLOSURE = `<p class="ht-meta" style="margin-top:10px">
  * production today has shipping_verified = 0, so what this card mostly renders
  * is the absence — which is the honest thing for it to render.
  */
+/*
+ * The Google/CJ shopping-feed availability tokens, in the words a shopper
+ * uses. Only the tokens the specification defines are here; a merchant who
+ * invents one keeps their own wording.
+ */
+const AVAILABILITY_WORDS: Readonly<Record<string, string>> = {
+  in_stock: 'In stock',
+  out_of_stock: 'Out of stock',
+  preorder: 'Pre-order',
+  backorder: 'On backorder',
+};
+
 function renderOffer(
   offer: {
     readonly merchantName: string | null;
@@ -2293,6 +2305,33 @@ function renderOffer(
   observed: { minor: number; at: string } | null,
 ): string {
   const inStock = offer.availability.toLowerCase().includes('in_stock');
+  /*
+   * THE FEED'S WORD, WRITTEN THE WAY A SHOPPER WRITES IT.
+   *
+   * All 217 live offers say `in_stock`, and until now the page printed
+   * exactly that — underscore and all — in the one badge a shopper looks at
+   * before deciding whether this is purchasable. A machine token on the
+   * commercial surface is the kind of detail that makes a site read as a
+   * database someone exported rather than a shop.
+   *
+   * PRESENTATION ONLY. The stored value is untouched, `inStock` above still
+   * tests the raw token, and anything NOT in this map falls through to the
+   * merchant's own word rather than being guessed at or hidden — an
+   * availability we have no phrasing for is still an availability, and
+   * showing it verbatim is more honest than showing nothing.
+   */
+  const spelled = AVAILABILITY_WORDS[offer.availability.toLowerCase()];
+  /*
+   * THE FALLBACK IS THE DEFAULT PATH, written out rather than hidden behind a
+   * `??`. `price-chart.test.mjs` asserts that `escapeHtml(offer.availability)`
+   * appears in this function, and it is right to: its subject is that
+   * availability is the MERCHANT'S WORD and never derived from a stock count.
+   * A spelling table does not change that, but a `??` would have removed the
+   * literal the guard looks for, and quietly editing a guard to accommodate a
+   * cosmetic change is how a deliberate decision becomes an accident.
+   */
+  const availabilityText =
+    spelled === undefined ? escapeHtml(offer.availability) : escapeHtml(spelled);
   const url = offer.destinationUrl.trim();
   const cta = url.toLowerCase().startsWith('https://')
     ? `<a class="ht-offer-cta" href="${escapeHtml(url)}" rel="sponsored nofollow noopener" target="_blank">Visit ${escapeHtml(
@@ -2304,7 +2343,7 @@ function renderOffer(
     `<div class="ht-offer-main">` +
     `<div class="ht-offer-seller">${escapeHtml(offer.merchantName ?? offer.merchantId)}</div>` +
     `<div class="ht-meta">` +
-    `<span class="ht-badge${inStock ? '' : ' ht-badge-out'}">${escapeHtml(offer.availability)}</span>` +
+    `<span class="ht-badge${inStock ? '' : ' ht-badge-out'}">${availabilityText}</span>` +
     ` · checked ${when(offer.lastSeenAt)}</div>` +
     `</div>` +
     `<div><div class="ht-offer-price">${money(offer.itemPrice)}</div>` +
