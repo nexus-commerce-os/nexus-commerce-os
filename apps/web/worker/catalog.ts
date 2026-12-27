@@ -322,7 +322,18 @@ export async function handleCatalogPage(
 
     if (isDrops) {
       const drops = await catalogue.priceDrops();
-      return page(renderDrops(drops), nonce, 200, DROPS_META);
+      /*
+       * One query for the whole page, after the drops are known: the slugs
+       * are not knowable before. A failure here costs the photographs and not
+       * the page — the drops are the point, the pictures are how they look.
+       */
+      let images: ReadonlyMap<string, string> = new Map();
+      try {
+        images = await catalogue.licensedImagesForSlugs(drops.map((drop) => drop.slug));
+      } catch {
+        images = new Map();
+      }
+      return page(renderDrops(drops, images), nonce, 200, DROPS_META);
     }
 
     if (isList) {
@@ -1189,6 +1200,7 @@ function renderDrops(
     peakObservedAt: string;
     lastObservedAt: string;
   }[],
+  images: ReadonlyMap<string, string> = new Map(),
 ): string {
   if (drops.length === 0) {
     return (
@@ -1201,10 +1213,20 @@ function renderDrops(
   const dropCards = drops
     .map((drop) => {
       const pct = Math.round(((drop.previousMinor - drop.currentMinor) / drop.previousMinor) * 100);
+      const media = productImage(images.get(drop.slug) ?? null, drop.slug, 480);
       const was = money({ amountMinor: drop.previousMinor, currency: drop.currency });
       const now = money({ amountMinor: drop.currentMinor, currency: drop.currency });
       return (
-        `<li class="ht-card">` +
+        /*
+         * The same tile the listing cards use, from the same gated source and
+         * through the same proxy. A drop with no licensed photograph renders
+         * exactly as it did before — a card with no media box, not a card
+         * with an empty one.
+         */
+        `<li class="ht-card${media === '' ? '' : ' ht-card-media'}">` +
+        (media === ''
+          ? ''
+          : `<a class="ht-shot" href="/products/${encodeURIComponent(drop.slug)}" tabindex="-1" aria-hidden="true">${media}</a>`) +
         `<a href="/products/${encodeURIComponent(drop.slug)}">${escapeHtml(drop.title)}</a>` +
         `<div class="ht-meta">${((b) => (b === null ? '' : `${escapeHtml(b)} · `))(brandFromTitle(drop.title))}` +
         /*
@@ -1538,13 +1560,26 @@ ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''
  * The media rule is scoped `:not([data-theme='light'])` so a visitor who
  * explicitly chose light is not overridden by their operating system.
  */
+/*
+ * THE PHOTO TILE STAYS LIGHT IN DARK MODE, and that is deliberate.
+ *
+ * A merchant's product photograph is shot on white and usually delivered as a
+ * PNG with a transparent background. Put one on #0a0e0c and a black pair of
+ * earbuds becomes a black rectangle — the page is darker and the product is
+ * invisible. The tile is a window onto someone else's picture, not a surface
+ * of ours, so it keeps the backdrop the picture was made for.
+ *
+ * Slightly off-white rather than #fff: at this size a pure white block beside
+ * a dark card reads as a hole punched in the page.
+ */
 const DARK_TOKENS = `--paper:#0a0e0c;--card:#111815;--ink:#e9efea;--muted:#a9b6af;--line:#1d2622;--line-strong:#2a342e;
 --accent:#2bd48f;--btn-primary-bg:#2bd48f;--accent-ink:#8ce9c4;--accent-wash:#0f241c;
 --amber:#e4a94a;--amber-ink:#e4a94a;--amber-wash:#241b0c;
 --danger:#e5695b;--danger-ink:#f2a89e;--danger-wash:#241110;
 --e1:0 1px 2px rgba(0,0,0,.5),0 2px 4px -2px rgba(0,0,0,.4);
 --e2:0 1px 2px rgba(0,0,0,.5),0 10px 24px -10px rgba(0,0,0,.7),0 24px 48px -28px rgba(0,0,0,.8);
---surface-hi:inset 0 1px 0 rgba(255,255,255,.06)`;
+--surface-hi:inset 0 1px 0 rgba(255,255,255,.06);
+--shot-bg:#eef1ec`;
 
 const DARK_TOKENS_RULE =
   `:root[data-theme='dark']{${DARK_TOKENS}}\n` +
@@ -1681,6 +1716,9 @@ const STYLE = `
 :root{
 color-scheme:light dark;
 --paper:#f5f7f4;--card:#fff;--ink:#111a16;--muted:#434e4a;--line:#dce3dd;--line-strong:#c4cdc6;
+/* The backdrop behind a product photograph. See DARK_TOKENS for why it is
+   its own token and not --paper. */
+--shot-bg:#fff;
 --accent:#0e9f6e;--btn-primary-bg:#1fbe80;--accent-ink:#0a5c41;--accent-wash:#e4f3ec;
 --amber:#b8791a;--amber-ink:#6d460b;--amber-wash:#f6ecd8;
 --danger:#b23b2e;--danger-ink:#7d2317;--danger-wash:#f4e1de;
@@ -1736,7 +1774,7 @@ button:active{transform:translateY(1px)}
  * loses an earbud. The neutral wash behind it is what makes a transparent PNG
  * and a white JPEG sit at the same weight in one grid.
  */
-.ht-shot{display:block;margin:-18px -18px 14px;border-radius:var(--r) var(--r) 0 0;overflow:hidden;background:var(--paper);border-bottom:1px solid var(--line)}
+.ht-shot{display:block;margin:-18px -18px 14px;border-radius:var(--r) var(--r) 0 0;overflow:hidden;background:var(--shot-bg);border-bottom:1px solid var(--line)}
 .ht-shot img{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:contain;padding:10px;background:transparent}
 .ht-card-media{padding-top:18px}
 /* The detail page hero: beside the heading when there is room, above it when
@@ -1744,7 +1782,7 @@ button:active{transform:translateY(1px)}
    the layout this page had before images existed. */
 .ht-head{display:grid;grid-template-columns:1fr;gap:0}
 .ht-head-media{grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:28px;align-items:start}
-.ht-hero{margin:0 0 10px;padding:14px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi)}
+.ht-hero{margin:0 0 10px;padding:14px;background:var(--shot-bg);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi)}
 .ht-hero img{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:contain}
 .ht-headtext{min-width:0}
 .ht-price{margin-top:auto;padding-top:12px;font-size:var(--fs-xl);font-variant-numeric:tabular-nums;font-weight:650;letter-spacing:-.01em}
@@ -1944,6 +1982,12 @@ export const IMAGE_HOSTS: readonly string[] = ['cdn.shopify.com'];
  * `referrerpolicy="no-referrer"` because the merchant's CDN has no business
  * learning which of our pages a visitor is reading.
  */
+/*
+ * Kept in step with SIZES in worker/image.ts by a test: a width this file
+ * emits and that file refuses is a 404 where a photograph should be.
+ */
+const IMAGE_VARIANTS: readonly number[] = [240, 480, 960];
+
 function productImage(url: string | null, slug: string, sizePx: number): string {
   if (url === null || url === '') return '';
   /*
@@ -1966,8 +2010,21 @@ function productImage(url: string | null, slug: string, sizePx: number): string 
    * either: an image below the fold is never requested, and every proxied
    * image is one Worker request against an account-wide 100,000 a day.
    */
+  /*
+   * THE WIDTH IS ASKED FOR, not accepted. The merchant's CDN renders a
+   * smaller copy when the address says so — 27,976 bytes at width=400 against
+   * 313,853 at full size, measured on a real catalogue image — and a card
+   * tile is about 200 CSS pixels. Without this a listing of 48 cards shipped
+   * roughly fifteen megabytes of photographs to fill tiles a thumbnail would
+   * have filled.
+   *
+   * The value is one of the proxy's three allowed sizes, chosen as the
+   * smallest that is at least as large as the box it has to fill, so a
+   * high-density screen still has pixels to use.
+   */
+  const variant = IMAGE_VARIANTS.find((size) => size >= sizePx) ?? IMAGE_VARIANTS.at(-1);
   return (
-    `<img src="/img/${encodeURIComponent(slug)}" alt="" loading="lazy" decoding="async" ` +
+    `<img src="/img/${encodeURIComponent(slug)}?w=${variant}" alt="" loading="lazy" decoding="async" ` +
     `width="${sizePx}" height="${sizePx}">`
   );
 }

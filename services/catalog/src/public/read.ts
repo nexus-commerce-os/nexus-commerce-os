@@ -978,6 +978,61 @@ export class PublicCatalogue {
   }
 
   /**
+   * THE SAME GATE, FOR A PAGE THAT KNOWS SLUGS AND NOT PRODUCT IDS.
+   *
+   * /price-drops is built from `priceDrops()`, whose rows carry a slug and no
+   * product id, so it could not use `licensedImages` and rendered the only
+   * cards on the site with no photograph. Rather than widen that row shape —
+   * which would put an image URL into a price-history result, where it has no
+   * business being — this asks the same question keyed the way that page can
+   * answer it.
+   *
+   * THE PREDICATE IS COPIED, NOT RELAXED. Every condition in `licensedImages`
+   * is here: live generation, active offer, approved merchant, an `eligible`
+   * permission row with `images_permitted = 1`, and an https address. A second
+   * reader of licensed images is a second place the licence could be let go
+   * of, so there is a test that holds the two to the same answer.
+   */
+  async licensedImagesForSlugs(slugs: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const found = new Map<string, string>();
+    if (slugs.length === 0) return found;
+    const live = await this.liveGeneration();
+    if (live === null) return found;
+
+    /* Chunked: D1 refuses a statement with more than 100 bound parameters,
+     * and each chunk binds its slugs plus the two generation bounds. */
+    for (let at = 0; at < slugs.length; at += 50) {
+      const chunk = slugs.slice(at, at + 50);
+      const holes = chunk.map(() => '?').join(', ');
+      const rows = await this.db
+        .prepare(
+          `SELECT p.slug AS slug, MIN(o.image_url) AS image_url
+             FROM catalog_published_product AS p
+             JOIN catalog_product_offer AS po ON po.product_id = p.product_id
+             JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
+             JOIN catalog_merchant AS m ON m.id = o.merchant_id
+             JOIN catalog_source_permission AS sp ON sp.id = m.id
+            WHERE p.slug IN (${holes})
+              AND ${LIVE_WINDOW}
+              AND o.state = 'active'
+              AND m.relationship = 'approved'
+              AND sp.verdict = 'eligible'
+              AND sp.images_permitted = 1
+              AND o.image_url IS NOT NULL
+              AND o.image_url LIKE 'https://%'
+            GROUP BY p.slug`,
+        )
+        .bind(...chunk, live, live)
+        .all<{ slug: string; image_url: string | null }>();
+      for (const row of rows.results) {
+        if (row.image_url === null) continue;
+        found.set(String(row.slug), String(row.image_url));
+      }
+    }
+    return found;
+  }
+
+  /**
    * ONE PRODUCT PHOTOGRAPH PER PRODUCT, AND ONLY WHERE WE ARE LICENSED.
    *
    * THE GATE IS THIS QUERY. Three conditions have to hold together before a
