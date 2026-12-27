@@ -120,11 +120,19 @@ function stubCaches() {
   const store = new Map();
   globalThis.caches = {
     default: {
+      /*
+       * KEYED BY PATH AND QUERY, the way `caches.default` keys. Keying on the
+       * path alone made this stub answer any width with whichever was fetched
+       * first, which is precisely the bug a size-aware cache key exists to
+       * prevent — the harness would have hidden it.
+       */
       async match(key) {
-        return store.get(new URL(key.url).pathname);
+        const url = new URL(key.url);
+        return store.get(url.pathname + url.search);
       },
       async put(key, response) {
-        store.set(new URL(key.url).pathname, response);
+        const url = new URL(key.url);
+        store.set(url.pathname + url.search, response);
       },
     },
   };
@@ -206,7 +214,23 @@ test('ONLY eligible + 1 SERVES THE PHOTOGRAPH', async () => {
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type'), 'image/png');
   assert.equal(asked.length, 1, 'exactly one request to the origin');
-  assert.equal(asked[0].url, PHOTO, 'and it is the URL the feed gave, unaltered');
+  /*
+   * THE DESTINATION IS STILL THE FEED'S, and the only thing added to it is a
+   * width. This used to read `asked[0].url === PHOTO`. A rendition parameter
+   * made that literally false while the guarantee behind it — the proxy
+   * fetches where the importer said and nowhere else — is unchanged, so the
+   * assertion is now written to say that, in a form a width cannot satisfy by
+   * accident.
+   */
+  const sent = new URL(asked[0].url);
+  const feed = new URL(PHOTO);
+  assert.equal(sent.origin, feed.origin, 'the origin is the feed’s');
+  assert.equal(sent.pathname, feed.pathname, 'the path is the feed’s');
+  for (const [name, value] of feed.searchParams) {
+    assert.equal(sent.searchParams.get(name), value, `the feed’s ${name} must survive`);
+  }
+  const added = [...sent.searchParams.keys()].filter((name) => !feed.searchParams.has(name));
+  assert.deepEqual(added, ['width'], 'a width is the only thing this proxy may add');
 });
 
 test('AN UNPUBLISHED SLUG HAS NO IMAGE, however well-permitted the merchant', async () => {
@@ -410,12 +434,19 @@ test('A SERVED IMAGE IS CACHED, AND A CACHE HIT MAKES NO SUBREQUEST', async () =
   assert.equal(asked.length, 1, 'the second read came from the cache, not from the merchant');
 });
 
-test('THE BROWSER IS TOLD TO KEEP IT FOR A YEAR', async () => {
+test('THE IMAGE IS CACHED, BUT NOT FOR LONGER THAN THE LICENCE', async () => {
   /*
-   * This is the free-tier arithmetic, not a performance nicety. Every
+   * Caching is the free-tier arithmetic, not a performance nicety: every
    * proxied image is one Worker request against an account-wide 100,000 a
-   * day, so a returning visitor who re-requests every picture would cost as
-   * much as a new one.
+   * day, so a returning visitor who re-requests every picture costs as much
+   * as a new one.
+   *
+   * BUT IT USED TO BE A YEAR, AND `immutable`. The permission that makes
+   * these bytes publishable is a contract, and a contract can be withdrawn.
+   * The HTML reacts at once — `licensedImages` gates every page render — so
+   * what a year of `immutable` kept alive was the direct /img/<slug> address:
+   * a copy already in a reader's browser, told never to revalidate. A day
+   * bounds that to a day.
    */
   const db = await publishedWith(PHOTO);
   await permit(db);
@@ -423,8 +454,90 @@ test('THE BROWSER IS TOLD TO KEEP IT FOR A YEAR', async () => {
   stubFetch(() => png());
   const response = await handleProductImage(get(`/img/${await slugOf(db)}`), { CATALOG: db });
   const control = response.headers.get('cache-control') ?? '';
-  assert.match(control, /max-age=31536000/);
-  assert.match(control, /immutable/);
+
+  assert.doesNotMatch(control, /immutable/, 'immutable outlives the permission that justified it');
+  const maxAge = Number(/max-age=(\d+)/.exec(control)?.[1]);
+  assert.ok(Number.isFinite(maxAge), 'the response must still say how long it may be kept');
+  assert.ok(maxAge > 0, 'and it must still be cached — the quota depends on it');
+  assert.ok(maxAge <= 86400, `a licensed image may not be cached for ${maxAge}s`);
+});
+
+test('THE WIDTH THE PAGE ASKS FOR IS THE WIDTH THE MERCHANT IS ASKED FOR', async () => {
+  /*
+   * Measured on a real catalogue image: 313,853 bytes at full size, 27,976 at
+   * width=400, 9,124 at width=200. A card tile is about 200 CSS pixels, so a
+   * listing of 48 cards was shipping roughly fifteen megabytes of photograph
+   * to fill thumbnails.
+   */
+  const db = await publishedWith(PHOTO);
+  await permit(db);
+  stubCaches();
+  const asked = stubFetch(() => png());
+  const slug = await slugOf(db);
+
+  const response = await handleProductImage(get(`/img/${slug}?w=240`), { CATALOG: db });
+  assert.equal(response.status, 200);
+  assert.equal(new URL(asked[0].url).searchParams.get('width'), '240');
+  /*
+   * The merchant's own `?v=` cache-buster must survive. An earlier attempt
+   * appended `?width=` to a URL that already had a query, producing an
+   * address the CDN ignored while appearing to ask for a thumbnail — it
+   * returned the full 313,853 bytes.
+   */
+  assert.equal(new URL(asked[0].url).searchParams.get('v'), new URL(PHOTO).searchParams.get('v'));
+});
+
+test('A WIDTH THIS SITE DOES NOT USE IS REFUSED, NOT ROUNDED', async () => {
+  /*
+   * Rounding an arbitrary width to the nearest allowed one would make this an
+   * open resizing service, and every distinct width is a cache entry — so it
+   * would also be a free way to evict ours.
+   */
+  const db = await publishedWith(PHOTO);
+  await permit(db);
+  stubCaches();
+  const asked = stubFetch(() => png());
+  const slug = await slugOf(db);
+
+  for (const w of ['1', '4000', '481', 'abc', '-480', '480.5', '']) {
+    const response = await handleProductImage(get(`/img/${slug}?w=${encodeURIComponent(w)}`), {
+      CATALOG: db,
+    });
+    assert.equal(response.status, 404, `w=${w} must be refused`);
+  }
+  assert.equal(asked.length, 0, 'a refused width must never reach the merchant');
+});
+
+test('NO WIDTH MEANS THE DEFAULT, so a hand-typed address still works', async () => {
+  const db = await publishedWith(PHOTO);
+  await permit(db);
+  stubCaches();
+  const asked = stubFetch(() => png());
+  const response = await handleProductImage(get(`/img/${await slugOf(db)}`), { CATALOG: db });
+  assert.equal(response.status, 200);
+  assert.equal(new URL(asked[0].url).searchParams.get('width'), '480');
+});
+
+test('ONE SIZE IS NEVER SERVED IN PLACE OF ANOTHER', async () => {
+  const db = await publishedWith(PHOTO);
+  await permit(db);
+  const store = stubCaches();
+  const asked = stubFetch(() => png());
+  const slug = await slugOf(db);
+
+  await handleProductImage(get(`/img/${slug}?w=240`), { CATALOG: db });
+  await handleProductImage(get(`/img/${slug}?w=960`), { CATALOG: db });
+
+  assert.equal(
+    asked.length,
+    2,
+    'the second size must be fetched, not taken from the first’s cache',
+  );
+  assert.equal(store.size, 2, 'each size is its own cache entry');
+  assert.deepEqual(asked.map((call) => new URL(call.url).searchParams.get('width')).sort(), [
+    '240',
+    '960',
+  ]);
 });
 
 test('A 404 IS CACHED FOR MINUTES, NOT FOR A YEAR', async () => {

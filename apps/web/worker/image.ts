@@ -83,7 +83,41 @@ const IMAGE_TYPES: readonly string[] = [
  * exceeded, reset at midnight UTC), so a page of cards costs one request per
  * image the first time a visitor sees it and zero every time after.
  */
-const BROWSER_CACHE = 'public, max-age=31536000, immutable';
+/*
+ * A DAY, NOT A YEAR, AND NOT `immutable`.
+ *
+ * The permission that makes these bytes publishable is a contract, and a
+ * contract can be withdrawn. The HTML reacts at once — `licensedImages` gates
+ * every page render, so the moment the permission row stops saying
+ * `eligible`+1 no page emits an <img> again. What a year of `immutable` would
+ * have kept alive is the direct `/img/<slug>` address: a copy already in a
+ * reader's browser, which `immutable` tells it never to revalidate.
+ *
+ * A day bounds that to a day. It is the difference between "we stopped
+ * publishing it" and "we stopped publishing it and some browsers kept showing
+ * it until 2027".
+ *
+ * The cost is one conditional request per image per day per reader, which the
+ * merchant's CDN answers cheaply, against a licence risk that does not expire
+ * on its own.
+ */
+const BROWSER_CACHE = 'public, max-age=86400';
+
+/*
+ * THE SIZES THIS SITE ASKS FOR, and nothing else.
+ *
+ * The merchant's CDN renders a smaller copy on request — measured on a real
+ * catalogue image: 313,853 bytes at full size, 27,976 at width=400, 9,124 at
+ * width=200. A card tile is about 200 CSS pixels, so shipping the 2400px
+ * original to fill it wastes roughly eleven times the bytes.
+ *
+ * AN ALLOWLIST RATHER THAN A NUMBER FROM THE QUERY STRING. An arbitrary width
+ * would make this an open resizing service for anyone who can write a URL, and
+ * every distinct width is a separate cache entry, so it would also be a free
+ * way to evict ours. Three sizes cover the two places images appear.
+ */
+const SIZES: readonly number[] = [240, 480, 960];
+const DEFAULT_SIZE = 480;
 
 /**
  * Serve `/img/<slug>`, or null when the path is not an image path.
@@ -108,6 +142,18 @@ export async function handleProductImage(
     });
   }
 
+  /*
+   * REFUSED RATHER THAN ROUNDED. A width outside the allowlist is answered
+   * 404 instead of being quietly served at the default: rounding would let
+   * any number of distinct URLs map onto one cached object, which is a way to
+   * make this page look broken to a reader and a way to spend our subrequests
+   * for whoever asks. A missing `w` is not an error — it is the default size,
+   * so a hand-typed /img/<slug> still works.
+   */
+  const asked = url.searchParams.get('w');
+  const width = asked === null ? DEFAULT_SIZE : Number(asked);
+  if (!SIZES.includes(width)) return missing();
+
   const slug = decodeURIComponent(url.pathname.slice('/img/'.length)).replace(/\/+$/, '');
   if (slug === '' || slug.length > 200) return missing();
   if (env.CATALOG === undefined) return missing();
@@ -121,10 +167,16 @@ export async function handleProductImage(
    * count, so the 100,000/day budget is spent either way. The saving is
    * latency and the merchant's bandwidth, not our quota.
    */
+  /*
+   * The width is part of the identity of the thing being cached. Without it
+   * in the key, whichever size was fetched first would be served to every
+   * other size for a day.
+   */
   const cache = caches.default;
-  const cacheKey = new Request(new URL(`/img/${encodeURIComponent(slug)}`, url.origin).toString(), {
-    method: 'GET',
-  });
+  const cacheKey = new Request(
+    new URL(`/img/${encodeURIComponent(slug)}?w=${width}`, url.origin).toString(),
+    { method: 'GET' },
+  );
   const cached = await cache.match(cacheKey);
   if (cached !== undefined) return cached;
 
@@ -164,6 +216,14 @@ export async function handleProductImage(
   }
   if (origin.protocol !== 'https:') return missing();
   if (!IMAGE_HOSTS.includes(origin.hostname)) return missing();
+
+  /*
+   * `set`, not string concatenation: these addresses already carry a `?v=`
+   * cache-busting parameter of the merchant's own, and appending a second `?`
+   * produces a URL their CDN ignores — which is how this was first measured
+   * returning the full-size image while appearing to ask for a small one.
+   */
+  origin.searchParams.set('width', String(width));
 
   let upstream: Response;
   try {
