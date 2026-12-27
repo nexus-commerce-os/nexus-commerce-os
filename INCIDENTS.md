@@ -1192,3 +1192,40 @@ A GraphQL selection set is a contract with someone else's schema. It cannot be
 checked by compiling, and the only error surfaced is the first — so verify
 every field against the published reference before deploying, not one error per
 cycle. The test added here fails if either dead field returns.
+
+---
+
+## INC-0015 — the same require cycle, in the lineage that runs the feed
+
+**Date:** latent for months; found 27 December 2026 ~07:10 UTC
+**Severity:** the production feed cycle could throw a TypeError instead of handling a duplicate
+**Status:** fixed, with the same guard
+
+**1. What happened.** INC-0012 in the `release/product-catalog` lineage traced a flaky CI failure to
+`src/sync/import-feed.ts` importing six names from `src/index.ts`, the package barrel that
+re-exports import-feed itself. The two lineages keep separate copies of `services/catalog`, so the
+fix there fixed nothing here. Compiling this lineage and grepping the output found
+`dist/sync/import-feed.js` requiring `../index` exactly as the other one had.
+
+**2. Impact.** Larger than where it was found, and that is the reason for a separate entry. The web
+lineage builds a read path. This lineage builds `catalog-runner`, and `importFeedArchive` is the
+function the production Worker executes on every feed cycle. With `DuplicateApplyError` undefined,
+a duplicate import — the case the catch block exists for — raises `TypeError: Right-hand side of
+'instanceof' is not an object` instead of being recorded as a duplicate. The cycle would fail, and
+the failure would be a type error in the handler rather than the condition it was written for.
+
+**3. Detection.** By asking whether the other lineage had the same arrangement, after fixing
+INC-0012. Not by a test, not by CI: this lineage's suite was green, 650 tests, and stayed green
+through the fix. The cycle is a hazard, not an error, and nothing here had yet been unlucky.
+
+**4. Root cause.** Identical to INC-0012. Two copies of one package, one defect, fixed once.
+
+**5. The fix.** `import-feed.ts` imports from `../catalog-guard`, `../freshness` and
+`../feed/cj-shopping-feed`. The compiled module no longer requires `../index`.
+
+**6. The guard.** `test/no-import-cycle.test.mjs`, the same file, now in both lineages. It reads
+compiled output because `import type` is erased and never creates a cycle.
+
+**7. What this says about the split.** A defect found in one lineage is not fixed in the other, and
+nothing tells you to look. This one was found by asking. The next one will be too, unless asking
+becomes something other than a habit.
