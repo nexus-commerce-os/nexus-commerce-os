@@ -26,6 +26,7 @@ import {
 } from '../src/lib/waitlist-contract';
 import { handleCatalogApi, handleCatalogPage } from './catalog';
 import { handleSitemap } from './sitemap';
+import { handleProductImage } from './image';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -189,6 +190,25 @@ function documentHeaders(nonce: string): Record<string, string> {
        * reason: the nonce exists to avoid it. The guard was right.
        */
       `style-src 'self' 'nonce-${nonce}'; ` +
+      /*
+       * IMG-SRC STAYS 'self', AND THAT IS THE POINT OF THE PROXY.
+       *
+       * The product photographs are the merchant's and they live on the
+       * merchant's CDN, but the visitor's browser never asks that CDN for
+       * them — it asks us, at /img/<product>, and our Worker fetches the
+       * bytes server-side. So the CDN learns our Worker's address and never
+       * the visitor's.
+       *
+       * This is what keeps the privacy notice literally true. It says, in
+       * those words, "no third-party embeds", and invites the reader to
+       * check — and a CSP naming somebody else's hostname is exactly how a
+       * reader would catch us out. Hotlinking would have been less work and
+       * would have made that sentence false.
+       *
+       * The host allowlist the proxy fetches FROM is IMAGE_HOSTS in
+       * worker/catalog.ts. It is not in this policy because no browser ever
+       * contacts it.
+       */
       "img-src 'self' data:; font-src 'self'; " +
       "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; " +
       "base-uri 'none'; object-src 'none'; upgrade-insecure-requests",
@@ -471,6 +491,15 @@ export default {
      * the value the document's CSP grants.
      */
     const nonce = makeNonce();
+
+    /*
+     * The image proxy, before the page routes. It owns only /img/ and
+     * returns null for everything else, so order costs nothing here — it is
+     * first because it is the cheapest check and because an image request
+     * should never touch the page renderer.
+     */
+    const image = await handleProductImage(request, env);
+    if (image !== null) return image;
 
     const sitemap = await handleSitemap(request, env);
     if (sitemap !== null) return withDocumentSecurity(sitemap, nonce);

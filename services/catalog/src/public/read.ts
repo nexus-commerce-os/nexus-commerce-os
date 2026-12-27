@@ -137,6 +137,19 @@ export interface PublishedProduct {
    * null where those offers disagree about the currency — there is no
    * authorised exchange rate in this system, so there is no lowest.
    */
+  /**
+   * A PRODUCT PHOTOGRAPH WE ARE ACTUALLY LICENSED TO SHOW, or null.
+   *
+   * Null is the default and the safe state. 216 of 217 active offers carry
+   * an image URL and this field stays null for every one of them until the
+   * merchant's row in `catalog_source_permission` says `eligible` with
+   * `images_permitted = 1` — a verdict written from the advertiser's own
+   * contract, not from the fact that a URL responds.
+   *
+   * The gate is in the SQL and not in the renderer, so there is no code path
+   * that can show an unlicensed image by forgetting to check.
+   */
+  readonly imageUrl: string | null;
   readonly fromItemPrice: Money | null;
   readonly offerCount: number;
 }
@@ -412,10 +425,20 @@ export class PublicCatalogue {
     const itemPrices = await this.lowestItemPrices(
       rows.results.map((row) => String(row.product_id)),
     );
+    /*
+     * The same one-query-per-page shape, for the same reason: D1 bills rows
+     * read, and a per-card lookup turns a 48-card listing into 48 extra
+     * statements.
+     */
+    const images = await this.licensedImages(rows.results.map((row) => String(row.product_id)));
 
     return {
       items: rows.results.map((row) =>
-        toPublished(row, itemPrices.get(String(row.product_id)) ?? null),
+        toPublished(
+          row,
+          itemPrices.get(String(row.product_id)) ?? null,
+          images.get(String(row.product_id)) ?? null,
+        ),
       ),
       total: exactInteger(counted?.n ?? 0, 'total'),
       limit,
@@ -884,6 +907,111 @@ export class PublicCatalogue {
    * alternative is reading every offer of every listed product into the
    * Worker to take a minimum.
    */
+  /**
+   * The licensed image URL for one PUBLISHED slug, for the image proxy.
+   *
+   * THE PROXY HAS NO OTHER WAY TO LEARN A URL. It is handed a slug off the
+   * request path and nothing else; the address it will fetch comes from here,
+   * from this database, through the same permission gate the pages use. A
+   * visitor cannot name a destination, which is the whole of the SSRF
+   * defence — there is no attacker-controlled URL anywhere in the path, so
+   * there is nothing to validate against an internal-address blocklist.
+   *
+   * Null is returned for a slug that is not published, for a published
+   * product with no active offer, and for an offer whose merchant has no
+   * `eligible` permission row. The caller cannot tell those apart and does
+   * not need to: all three mean "no image", and distinguishing them would
+   * answer questions about unpublished data.
+   */
+  async licensedImageForSlug(slug: string): Promise<string | null> {
+    const live = await this.liveGeneration();
+    if (live === null) return null;
+    const row = await this.db
+      .prepare(
+        `SELECT MIN(o.image_url) AS image_url
+           FROM catalog_published_product AS p
+           JOIN catalog_product_offer AS po ON po.product_id = p.product_id
+           JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
+           JOIN catalog_merchant AS m ON m.id = o.merchant_id
+           JOIN catalog_source_permission AS sp ON sp.id = m.id
+          WHERE p.slug = ?
+            AND ${LIVE_WINDOW}
+            AND o.state = 'active'
+            AND m.relationship = 'approved'
+            AND sp.verdict = 'eligible'
+            AND sp.images_permitted = 1
+            AND o.image_url IS NOT NULL
+            AND o.image_url LIKE 'https://%'`,
+      )
+      .bind(slug, live, live)
+      .first<{ image_url: string | null }>();
+    const url = row?.image_url;
+    return url === null || url === undefined ? null : String(url);
+  }
+
+  /**
+   * ONE PRODUCT PHOTOGRAPH PER PRODUCT, AND ONLY WHERE WE ARE LICENSED.
+   *
+   * THE GATE IS THIS QUERY. Three conditions have to hold together before a
+   * URL leaves this method, and all three are in the SQL rather than in the
+   * caller, so a renderer cannot show an unlicensed image by forgetting to
+   * check:
+   *
+   *   · the offer is active and its merchant relationship is `approved` —
+   *     the same pair every price on this site is already gated on;
+   *   · the merchant has a row in `catalog_source_permission` whose verdict
+   *     is `eligible` AND whose `images_permitted` is 1. That row is written
+   *     from the advertiser's own contract by the runner, never by hand, and
+   *     its default is 0. A merchant with NO row gets nothing, because the
+   *     absence of an audit is not the result of one;
+   *   · the URL is https. Not a cosmetic check: an http image on an https
+   *     page is a mixed-content block in every browser, so the visitor would
+   *     see a broken frame rather than no frame.
+   *
+   * WHY `MIN(image_url)` AND NOT THE NEWEST. Every offer joined to a product
+   * is an offer OF that product, so any of their images depicts the right
+   * thing and there is no "more correct" one. What matters instead is that
+   * the same product shows the same picture on every page and on every
+   * render, and `MIN` of a text column is the cheapest thing that is stable.
+   * Ordering by `last_seen_at` would make the picture change whenever a feed
+   * touched a sibling offer, for no gain a visitor could name.
+   */
+  private async licensedImages(
+    productIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const images = new Map<string, string>();
+    if (productIds.length === 0) return images;
+
+    /* Chunked at 50, for the 100-bind-parameter ceiling measured on D1. */
+    for (let start = 0; start < productIds.length; start += 50) {
+      const chunk = productIds.slice(start, start + 50);
+      const rows = await this.db
+        .prepare(
+          `SELECT po.product_id AS product_id, MIN(o.image_url) AS image_url
+             FROM catalog_product_offer AS po
+             JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
+             JOIN catalog_merchant AS m ON m.id = o.merchant_id
+             JOIN catalog_source_permission AS sp ON sp.id = m.id
+            WHERE po.product_id IN (${chunk.map(() => '?').join(',')})
+              AND o.state = 'active'
+              AND m.relationship = 'approved'
+              AND sp.verdict = 'eligible'
+              AND sp.images_permitted = 1
+              AND o.image_url IS NOT NULL
+              AND o.image_url LIKE 'https://%'
+            GROUP BY po.product_id`,
+        )
+        .bind(...chunk)
+        .all<Record<string, unknown>>();
+
+      for (const row of rows.results) {
+        if (row.image_url === null || row.image_url === undefined) continue;
+        images.set(String(row.product_id), String(row.image_url));
+      }
+    }
+    return images;
+  }
+
   private async lowestItemPrices(
     productIds: readonly string[],
   ): Promise<ReadonlyMap<string, Money>> {
@@ -1031,8 +1159,10 @@ export class PublicCatalogue {
      */
     const publicOffers = offers.results.map(toPublicOffer);
 
+    const images = await this.licensedImages([productId]);
+
     return {
-      ...toPublished(row, lowestItemPrice(publicOffers)),
+      ...toPublished(row, lowestItemPrice(publicOffers), images.get(productId) ?? null),
       offers: publicOffers,
       specifications: specifications.results.map((spec) => ({
         label: String(spec.label),
@@ -1306,7 +1436,11 @@ function normaliseQuery(value: string): string {
  * the item price is read from the offers that are live right now, so that a
  * card and the product page it links to cannot quote different figures.
  */
-function toPublished(row: Record<string, unknown>, fromItemPrice: Money | null): PublishedProduct {
+function toPublished(
+  row: Record<string, unknown>,
+  fromItemPrice: Money | null,
+  imageUrl: string | null = null,
+): PublishedProduct {
   const minor = row.from_price_minor;
   return {
     productId: String(row.product_id),
@@ -1326,6 +1460,7 @@ function toPublished(row: Record<string, unknown>, fromItemPrice: Money | null):
             currency: String(row.from_currency),
           },
     fromItemPrice,
+    imageUrl,
     offerCount: exactInteger(row.offer_count ?? 0, 'offer_count'),
   };
 }
