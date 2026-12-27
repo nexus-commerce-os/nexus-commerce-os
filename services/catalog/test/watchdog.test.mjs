@@ -1201,3 +1201,62 @@ test('THE PREVIOUS RUN IS READ BEFORE THIS ONE OVERWRITES IT', async () => {
   assert.equal(after.outcome, 'started', 'the row now describes THIS run');
   assert.equal(after.failureDetail, null, 'and the old failure is gone — so read first');
 });
+
+test('THE DEPLOY WINDOW SURVIVES EVEN WITH THE ROW ALREADY THERE', async () => {
+  /*
+   * The stronger form of the NOT NULL check, under production's exact
+   * precondition. Production had a row, so the upsert takes the
+   * ON CONFLICT DO UPDATE path — which looks like it would never evaluate a
+   * NOT NULL on a column the statement does not name.
+   *
+   * It does. SQLite checks the constraint during the insert ATTEMPT, before
+   * the conflict redirects. Measured on 27 December 2026 against the rejected
+   * draft with the row present:
+   *
+   *     NOT NULL constraint failed: catalog_watchdog_run.started_at
+   *
+   * So the draft would have broken the live Worker in the same runWatchdog
+   * call INC-0013 died in, in the same hourly loop, while fixing it. The
+   * weaker fresh-table test could have passed while this one failed, which is
+   * why both are here.
+   */
+  const db = createSqliteD1(await d1Schema());
+  await db
+    .prepare(
+      `INSERT INTO catalog_watchdog_run
+         (id, started_at, last_checked_at, finished_at, conditions_open, outcome)
+       VALUES (1, ?1, ?1, ?1, 1, 'checked')`,
+    )
+    .bind('2026-12-27T02:41:11.000Z')
+    .run();
+
+  /* verbatim the statement the pre-0022 Worker sends: it names no started_at */
+  await db
+    .prepare(
+      `INSERT INTO catalog_watchdog_run
+         (id, last_checked_at, conditions_open, outcome, audit_outcome, audit_pages, audit_contradictions)
+       VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT (id) DO UPDATE SET
+         last_checked_at = excluded.last_checked_at,
+         conditions_open = excluded.conditions_open,
+         outcome = excluded.outcome`,
+    )
+    .bind('2026-12-27T03:41:11.000Z', 1, 'checked', 'audited', 4, 0)
+    .run();
+
+  const row = await db
+    .prepare('SELECT started_at, last_checked_at FROM catalog_watchdog_run WHERE id = 1')
+    .first();
+
+  /* What production actually showed at 03:43 UTC: freshness moved, the rest did not. */
+  assert.equal(
+    row.last_checked_at,
+    '2026-12-27T03:41:11.000Z',
+    'the old code still records freshness',
+  );
+  assert.equal(
+    row.started_at,
+    '2026-12-27T02:41:11.000Z',
+    'and leaves the columns it does not know about',
+  );
+});
