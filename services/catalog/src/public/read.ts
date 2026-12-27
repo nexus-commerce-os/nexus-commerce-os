@@ -1084,6 +1084,9 @@ export class PublicCatalogue {
     newestVerifiedAt: string | null;
     watchdogCheckedAt: string | null;
     watchdogOutcome: string | null;
+    openAlerts: number;
+    openCriticalAlerts: number;
+    incidentsLastDay: number;
   }> {
     /*
      * The pulse is one more row read, and the rendered product list does not
@@ -1094,7 +1097,13 @@ export class PublicCatalogue {
      */
     const watchdog =
       options?.withWatchdog === false
-        ? { watchdogCheckedAt: null, watchdogOutcome: null }
+        ? {
+            watchdogCheckedAt: null,
+            watchdogOutcome: null,
+            openAlerts: 0,
+            openCriticalAlerts: 0,
+            incidentsLastDay: 0,
+          }
         : await this.watchdogPulse();
     const live = await this.liveGeneration();
     if (live === null) {
@@ -1159,12 +1168,70 @@ export class PublicCatalogue {
   private async watchdogPulse(): Promise<{
     watchdogCheckedAt: string | null;
     watchdogOutcome: string | null;
+    openAlerts: number;
+    openCriticalAlerts: number;
+    incidentsLastDay: number;
   }> {
+    /*
+     * OPEN ALERTS, because a freshness reading does not survive the gap
+     * between two samples and an open row does.
+     *
+     * The external observer is a GitHub Actions cron. Its schedule says every
+     * hour; measured over its own run history on 27 December 2026 the real
+     * gap was a median of 8.3 hours. The watchdog outage of 26-27 December
+     * lasted two hours and five minutes and fell entirely between two
+     * samples, so a check reading only `watchdogCheckedAt` could not have
+     * seen it and did not.
+     *
+     * An open alert is different in kind: it stays open until something
+     * resolves it, so a sample taken six hours late still finds it. That is
+     * what makes a rarely-sampled observer able to see a short fault.
+     *
+     * COUNTS ONLY. Not keys, not details, not the merchant or product a fault
+     * concerns. "Two faults are open, one critical" tells an outsider the
+     * site has a problem and nothing whatever about what it is, which is the
+     * amount an external monitor needs and the most a public endpoint should
+     * give. This stays a read: nothing here writes, and nothing here triggers
+     * an alert.
+     */
+    /*
+     * INCIDENTS IN THE LAST DAY, RESOLVED ONES INCLUDED.
+     *
+     * An open count still cannot see a fault that opened AND closed between
+     * two samples, and that is the common case: the watchdog outage of 26-27
+     * December lasted 2h05m while the observer's real gap is a median of 8.3
+     * hours. By the time anything looked it would have been resolved and the
+     * open count back to zero.
+     *
+     * The alert table keeps resolved rows deliberately — "how long did it
+     * last" is the question asked immediately afterwards, and a deleted row
+     * cannot answer it. Counting the last day's rows is what turns that
+     * durability into something an outsider can see.
+     *
+     * ISO-8601 strings compare lexicographically, so the plain string
+     * comparison is correct rather than a shortcut.
+     */
     const row = await this.db
-      .prepare(`SELECT last_checked_at, outcome FROM catalog_watchdog_run WHERE id = 1`)
+      .prepare(
+        `SELECT
+           (SELECT last_checked_at FROM catalog_watchdog_run WHERE id = 1) AS last_checked_at,
+           (SELECT outcome FROM catalog_watchdog_run WHERE id = 1) AS outcome,
+           (SELECT COUNT(*) FROM catalog_alert WHERE resolved_at IS NULL) AS open_alerts,
+           (SELECT COUNT(*) FROM catalog_alert
+             WHERE resolved_at IS NULL AND severity = 'critical') AS open_critical,
+           (SELECT COUNT(*) FROM catalog_alert
+             WHERE last_seen_at >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-1 day'))
+             AS recent_incidents`,
+      )
       .first<Record<string, unknown>>();
     if (row === null || row === undefined) {
-      return { watchdogCheckedAt: null, watchdogOutcome: null };
+      return {
+        watchdogCheckedAt: null,
+        watchdogOutcome: null,
+        openAlerts: 0,
+        openCriticalAlerts: 0,
+        incidentsLastDay: 0,
+      };
     }
     return {
       watchdogCheckedAt:
@@ -1173,6 +1240,9 @@ export class PublicCatalogue {
           : String(row.last_checked_at),
       watchdogOutcome:
         row.outcome === null || row.outcome === undefined ? null : String(row.outcome),
+      openAlerts: exactInteger(row.open_alerts ?? 0, 'openAlerts'),
+      openCriticalAlerts: exactInteger(row.open_critical ?? 0, 'openCriticalAlerts'),
+      incidentsLastDay: exactInteger(row.recent_incidents ?? 0, 'incidentsLastDay'),
     };
   }
 }
