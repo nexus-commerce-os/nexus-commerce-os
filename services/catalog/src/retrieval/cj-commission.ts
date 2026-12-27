@@ -54,6 +54,14 @@ import { USER_AGENT } from './cj-feed';
  */
 export const CJ_COMMISSION_URL = 'https://commissions.api.cj.com/query';
 
+/*
+ * The currency of `saleAmountUsd` and `pubCommissionAmountUsd`. It is a
+ * constant because the field names are the statement; CJ returns no currency
+ * attribute to read. Written out rather than inlined so the reason travels
+ * with the value.
+ */
+export const USD_BY_FIELD_DEFINITION = 'USD';
+
 /** A money amount as CJ states it: minor units are not assumed. */
 export interface CommissionAmount {
   readonly amount: number;
@@ -214,10 +222,8 @@ export function commissionQuery(publisherCid: string, from: string, to: string):
     count
     payloadComplete
     records {
-      saleAmountPubCurrency
-      pubCommissionAmountPubCurrency
-      pubCommissionCurrency
-      actionStatus
+      saleAmountUsd
+      pubCommissionAmountUsd
     }
   }
 }`;
@@ -397,9 +403,8 @@ export async function fetchCommissionReport(query: CommissionQuery): Promise<Com
   const currencies = new Set<string>();
 
   for (const entry of records as ReadonlyArray<Record<string, unknown>>) {
-    const sale = parseAmount(entry.saleAmountPubCurrency);
-    const commission = parseAmount(entry.pubCommissionAmountPubCurrency);
-    const currency = entry.pubCommissionCurrency;
+    const sale = parseAmount(entry.saleAmountUsd);
+    const commission = parseAmount(entry.pubCommissionAmountUsd);
 
     if (sale === null || commission === null) {
       return {
@@ -408,17 +413,31 @@ export async function fetchCommissionReport(query: CommissionQuery): Promise<Com
         ...bounds,
       };
     }
-    if (typeof currency !== 'string' || currency.trim() === '') {
-      return {
-        state: 'unknown',
-        reason: 'a commission record carried no currency',
-        ...bounds,
-      };
-    }
 
     saleTotal += sale;
     commissionTotal += commission;
-    currencies.add(currency.trim().toUpperCase());
+    /*
+     * THE CURRENCY COMES FROM THE FIELD NAME, not from a field.
+     *
+     * `PublisherCommission` has no currency attribute. It was asked for one —
+     * `pubCommissionCurrency` — which does not exist, and CJ said so on
+     * 27 December 2026 02:17 UTC:
+     *
+     *     Cannot query field 'pubCommissionCurrency' on type
+     *     'PublisherCommission'.
+     *
+     * What it does have is each amount twice: once in the publisher's
+     * currency (`saleAmountPubCurrency`, `pubCommissionAmountPubCurrency`,
+     * which name no currency anywhere) and once converted
+     * (`saleAmountUsd`, `pubCommissionAmountUsd`). Only the second pair
+     * states what it is, so only the second pair can be reported honestly.
+     *
+     * The check this replaces refused to sum a window that mixed currencies.
+     * That protection is not lost, it is made unnecessary: these fields are
+     * USD by their own definition, so there is nothing to mix. An absent or
+     * unparseable amount still fails above.
+     */
+    currencies.add(USD_BY_FIELD_DEFINITION);
   }
 
   /*

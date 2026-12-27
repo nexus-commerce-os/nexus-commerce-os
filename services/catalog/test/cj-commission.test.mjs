@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  USD_BY_FIELD_DEFINITION,
   CJ_COMMISSION_URL,
   commissionQuery,
   describeCommissionReport,
@@ -129,10 +130,8 @@ test('AN INCOMPLETE PAYLOAD IS NOT A TOTAL', async () => {
     commissions(
       [
         {
-          saleAmountPubCurrency: '100.00',
-          pubCommissionAmountPubCurrency: '5.00',
-          pubCommissionCurrency: 'USD',
-          actionStatus: 'locked',
+          saleAmountUsd: '100.00',
+          pubCommissionAmountUsd: '5.00',
         },
       ],
       false,
@@ -185,9 +184,8 @@ test('an amount that is not a number refuses rather than counting as nothing', a
   const { fetchImpl } = answering(
     commissions([
       {
-        saleAmountPubCurrency: 'pending',
-        pubCommissionAmountPubCurrency: '5.00',
-        pubCommissionCurrency: 'USD',
+        saleAmountUsd: 'pending',
+        pubCommissionAmountUsd: '5.00',
       },
     ]),
   );
@@ -197,27 +195,56 @@ test('an amount that is not a number refuses rather than counting as nothing', a
   assert.match(report.reason, /not a number/);
 });
 
-test('MIXED CURRENCIES ARE NOT SUMMED into a plausible total', async () => {
+test('THE QUERY ASKS ONLY FOR FIELDS CJ DOCUMENTS', () => {
+  /*
+   * THE REGRESSION GUARD FOR 27 DECEMBER 2026.
+   *
+   * The query asked for `pubCommissionCurrency`, which does not exist on
+   * `PublisherCommission`, and CJ answered:
+   *
+   *     Cannot query field 'pubCommissionCurrency' on type
+   *     'PublisherCommission'.
+   *
+   * It also asked for `actionStatus`, which is not a field either — CJ's
+   * reference lists `actionStatuses` as an ARGUMENT to the query, and
+   * `reviewedStatus` as the record attribute. GraphQL stopped at the first
+   * invalid field, so the second would have surfaced only after fixing the
+   * first: two cycles burned instead of one.
+   *
+   * Field names verified against the Commission Detail API Reference at
+   * developers.cj.com on 27 December 2026.
+   */
+  const query = commissionQuery('8038031', '2026-12-01', '2026-12-27');
+
+  for (const absent of ['pubCommissionCurrency', 'actionStatus']) {
+    assert.ok(!query.includes(absent), `${absent} is not a field on PublisherCommission`);
+  }
+  for (const present of ['saleAmountUsd', 'pubCommissionAmountUsd']) {
+    assert.ok(query.includes(present), `${present} is documented and carries its own currency`);
+  }
+});
+
+test('THE REPORTED CURRENCY COMES FROM THE FIELD NAME, not from CJ', async () => {
+  /*
+   * `PublisherCommission` returns no currency attribute at all. The amounts
+   * arrive twice: once in the publisher's currency, naming no currency
+   * anywhere, and once converted. Only the converted pair states what it is,
+   * so only it can be reported honestly.
+   */
   const { fetchImpl } = answering(
     commissions([
-      {
-        saleAmountPubCurrency: '100.00',
-        pubCommissionAmountPubCurrency: '5.00',
-        pubCommissionCurrency: 'USD',
-      },
-      {
-        saleAmountPubCurrency: '90.00',
-        pubCommissionAmountPubCurrency: '4.50',
-        pubCommissionCurrency: 'EUR',
-      },
+      { saleAmountUsd: '100.00', pubCommissionAmountUsd: '5.00' },
+      { saleAmountUsd: '90.00', pubCommissionAmountUsd: '4.50' },
     ]),
   );
   const report = await fetchCommissionReport({ ...BASE, fetchImpl });
 
-  assert.equal(report.state, 'unknown');
-  assert.match(report.reason, /mixes currencies \(EUR, USD\)/);
+  assert.equal(report.state, 'known');
+  assert.equal(report.totals.saleAmount.currency, USD_BY_FIELD_DEFINITION);
+  assert.equal(report.totals.commissionAmount.currency, 'USD');
+  assert.equal(report.totals.saleAmount.amount, 190);
+  assert.equal(report.totals.commissionAmount.amount, 9.5);
 });
-
 test('a backwards or malformed window is refused before CJ is called', async () => {
   let called = false;
   const fetchImpl = async () => {
@@ -246,16 +273,9 @@ test('a backwards or malformed window is refused before CJ is called', async () 
 test('amounts CJ sends as strings are summed, and the window is echoed back', async () => {
   const { fetchImpl, calls } = answering(
     commissions([
-      {
-        saleAmountPubCurrency: '109.99',
-        pubCommissionAmountPubCurrency: '5.50',
-        pubCommissionCurrency: 'usd',
-      },
-      {
-        saleAmountPubCurrency: 59.99,
-        pubCommissionAmountPubCurrency: 3,
-        pubCommissionCurrency: 'USD',
-      },
+      /* CJ sends decimals as strings; one record here arrives as numbers. */
+      { saleAmountUsd: '109.99', pubCommissionAmountUsd: '5.50' },
+      { saleAmountUsd: 59.99, pubCommissionAmountUsd: 3 },
     ]),
   );
   const report = await fetchCommissionReport({
