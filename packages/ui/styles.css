@@ -1,24 +1,24 @@
 :root {
-  --paper: #f5f7f4;
+  --paper: #fafaf5;
   --card: #ffffff;
-  --ink: #111a16;
+  --ink: #14201d;
   /* Darkened from #586460. Secondary text is most of the reading on this
      site — ledes, notes, source lines, list items — and at the old value it
      measured 5.6-6.2:1: AA, but under the 7:1 bar this project sets itself.
      Every --muted-derived element now clears AAA in both themes. The cost is
      slightly less separation from --ink; the gain is that the text carrying
      the argument is legible to more people. */
-  --muted: #434e4a;
-  --line: #dce3dd;
-  --line-strong: #c4cdc6;
-  --accent: #0e9f6e;
+  --muted: #4a5a54;
+  --line: #e2e8e2;
+  --line-strong: #c9d4cd;
+  --accent: #079669;
   /* Dedicated fill for the primary button ONLY. --accent is the brand green
      and stays untouched; as a button fill behind near-black label text it
      measured 5.58:1 — AA, under the 7:1 this project holds itself to. This
      token is the same hue, lifted until the label clears AAA. */
-  --btn-primary-bg: #1fbe80;
-  --accent-ink: #0a5c41;
-  --accent-wash: #e4f3ec;
+  --btn-primary-bg: #079669;
+  --accent-ink: #065c44;
+  --accent-wash: #e4f2eb;
   --amber: #b8791a;
   /* Darkened from #8a5a10, which measured 5.04:1 as pill text on
      --amber-wash — AA, not the AAA this project holds itself to. This
@@ -72,16 +72,16 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #0a0e0c;
-    --card: #111815;
-    --ink: #e9efea;
-    --muted: #a9b6af;
-    --line: #1d2622;
-    --line-strong: #2a342e;
-    --accent: #2bd48f;
-    --btn-primary-bg: #2bd48f;
-    --accent-ink: #8ce9c4;
-    --accent-wash: #0f241c;
+    --paper: #092c25;
+    --card: #0e3a30;
+    --ink: #e4f2eb;
+    --muted: #9cbdb0;
+    --line: #14473b;
+    --line-strong: #1c5a4a;
+    --accent: #2fd39a;
+    --btn-primary-bg: #2fd39a;
+    --accent-ink: #9fe9cc;
+    --accent-wash: #0c3a2e;
     --amber: #e4a94a;
     --amber-ink: #e4a94a;
     --amber-wash: #241b0c;
@@ -102,26 +102,26 @@
   }
 }
 :root[data-theme='light'] {
-  --paper: #f5f7f4;
+  --paper: #fafaf5;
   --card: #ffffff;
-  --ink: #111a16;
+  --ink: #14201d;
   /* Darkened from #586460. Secondary text is most of the reading on this
      site — ledes, notes, source lines, list items — and at the old value it
      measured 5.6-6.2:1: AA, but under the 7:1 bar this project sets itself.
      Every --muted-derived element now clears AAA in both themes. The cost is
      slightly less separation from --ink; the gain is that the text carrying
      the argument is legible to more people. */
-  --muted: #434e4a;
-  --line: #dce3dd;
-  --line-strong: #c4cdc6;
-  --accent: #0e9f6e;
+  --muted: #4a5a54;
+  --line: #e2e8e2;
+  --line-strong: #c9d4cd;
+  --accent: #079669;
   /* Dedicated fill for the primary button ONLY. --accent is the brand green
      and stays untouched; as a button fill behind near-black label text it
      measured 5.58:1 — AA, under the 7:1 this project holds itself to. This
      token is the same hue, lifted until the label clears AAA. */
-  --btn-primary-bg: #1fbe80;
-  --accent-ink: #0a5c41;
-  --accent-wash: #e4f3ec;
+  --btn-primary-bg: #079669;
+  --accent-ink: #065c44;
+  --accent-wash: #e4f2eb;
   --amber: #b8791a;
   /* Darkened from #8a5a10, which measured 5.04:1 as pill text on
      --amber-wash — AA, not the AAA this project holds itself to. This
@@ -153,16 +153,16 @@
   --shadow: var(--e2);
 }
 :root[data-theme='dark'] {
-  --paper: #0a0e0c;
-  --card: #111815;
-  --ink: #e9efea;
-  --muted: #a9b6af;
-  --line: #1d2622;
-  --line-strong: #2a342e;
-  --accent: #2bd48f;
-  --btn-primary-bg: #2bd48f;
-  --accent-ink: #8ce9c4;
-  --accent-wash: #0f241c;
+  --paper: #092c25;
+  --card: #0e3a30;
+  --ink: #e4f2eb;
+  --muted: #9cbdb0;
+  --line: #14473b;
+  --line-strong: #1c5a4a;
+  --accent: #2fd39a;
+  --btn-primary-bg: #2fd39a;
+  --accent-ink: #9fe9cc;
+  --accent-wash: #0c3a2e;
   --amber: #e4a94a;
   --amber-ink: #e4a94a;
   --amber-wash: #241b0c;
@@ -1068,7 +1068,7 @@ section {
 .term .cta-line {
   display: inline-block;
   margin-top: 8px;
-  color: #2bd48f;
+  color: #2fd39a;
   border: 1px solid #23433a;
   border-radius: 8px;
   padding: 5px 12px;
@@ -2641,7 +2641,7 @@ summary:hover {
   /* The panel is dark in BOTH themes, so it needs the dark-surface accent
      rather than var(--accent) — which in light theme resolves to the darker
      green meant for white backgrounds and measured 5.23:1 here. */
-  color: #2bd48f;
+  color: #2fd39a;
   font-weight: 700;
 }
 .ex-unknown {
@@ -2661,7 +2661,7 @@ summary:hover {
   /* Same reason as .ex-win: this badge always sits on the dark panel, so it
      takes the dark-surface accent. var(--accent) in light theme gave 5.58:1
      against the badge's own ink. */
-  background: #2bd48f;
+  background: #2fd39a;
   color: #04140d;
 }
 .ex-badge.out {
@@ -3083,7 +3083,7 @@ summary:hover {
   font-weight: 650;
   text-decoration: none;
   color: #06281c;
-  background: #2bd48f;
+  background: #2fd39a;
 }
 .dp-cta:hover {
   background: #44e0a1;
