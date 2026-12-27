@@ -1167,3 +1167,63 @@ test('THE SUMMARY QUERY IS NOT SILENTLY TRUNCATED BY A BACKTICK', async () => {
     assert.ok(field in summary, `${field} is missing — the SELECT may be truncated`);
   }
 });
+
+test('A HEALTHY CHECK THAT CHANGED NOTHING STILL MOVES THE CHECKED CLOCK', async () => {
+  /*
+   * The 24 December false alarm, as a test.
+   *
+   * `data_verified_at` only advances when a publication happens, and a
+   * publication only happens when the merchant's feed differs. Measured over
+   * 21-27 December 2026 this merchant changed about once a day while the
+   * runner checked twice, and on 24 December it did not change at all: the
+   * verified clock stood still for 36 HOURS while the pipeline ran four
+   * times without fault. The external heartbeat's limit is 26 hours. It
+   * failed, and emailed, about nothing.
+   */
+  const { db, catalogue } = await world({ products: 2 });
+
+  const before = await catalogue.summary();
+  const published = before.newestVerifiedAt;
+
+  await db
+    .prepare(
+      `INSERT INTO catalog_sync_cycle (id, started_at, finished_at, trigger, outcome, detail)
+       VALUES ('c-late', '2026-12-27T02:17:12.000Z', '2026-12-27T02:17:40.000Z',
+               'scheduled', 'ran', 'publication skipped: catalogue_unchanged')`,
+    )
+    .run();
+
+  const after = await catalogue.summary();
+  assert.equal(after.newestVerifiedAt, published, 'nothing was republished, so this must not move');
+  assert.equal(
+    after.catalogueCheckedAt,
+    '2026-12-27T02:17:12.000Z',
+    'but the check happened, and that is what a freshness monitor needs',
+  );
+});
+
+test('A FAILED CYCLE DOES NOT COUNT AS A CHECK', async () => {
+  /*
+   * The same bug in the opposite direction, and the worse one: a run that
+   * failed advancing the clock would read as health, and the monitor would
+   * go quiet exactly when it should not.
+   */
+  const { db, catalogue } = await world({ products: 2 });
+
+  for (const [id, outcome] of [
+    ['c-fail', 'failed'],
+    ['c-pause', 'paused'],
+    ['c-broke', 'budget_exhausted'],
+  ]) {
+    await db
+      .prepare(
+        `INSERT INTO catalog_sync_cycle (id, started_at, finished_at, trigger, outcome, detail)
+         VALUES (?, '2026-12-27T14:17:12.000Z', '2026-12-27T14:17:20.000Z', 'scheduled', ?, 'x')`,
+      )
+      .bind(id, outcome)
+      .run();
+  }
+
+  const summary = await catalogue.summary();
+  assert.equal(summary.catalogueCheckedAt, null, 'a run that did not succeed is not a check');
+});

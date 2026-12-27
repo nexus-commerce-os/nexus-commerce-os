@@ -1082,6 +1082,7 @@ export class PublicCatalogue {
     categories: number;
     brands: number;
     newestVerifiedAt: string | null;
+    catalogueCheckedAt: string | null;
     watchdogCheckedAt: string | null;
     watchdogOutcome: string | null;
     openAlerts: number;
@@ -1113,6 +1114,7 @@ export class PublicCatalogue {
         categories: 0,
         brands: 0,
         newestVerifiedAt: null,
+        catalogueCheckedAt: null,
         // The pulse is reported even with no live catalogue. An empty
         // catalogue is a legitimate state; it is not a reason to also go
         // quiet about whether anything is still watching.
@@ -1134,12 +1136,39 @@ export class PublicCatalogue {
      * soundcore, eufy and Nebula cards is a plain contradiction on one
      * screen.
      */
+    /*
+     * WHEN THE CATALOGUE WAS LAST CHECKED, which is not when it last CHANGED.
+     *
+     * `data_verified_at` only advances when a publication happens, and a
+     * publication only happens when the merchant's feed actually differs.
+     * The runner checks twice a day; this merchant changes about once. So the
+     * field named "verified" sits still through a perfectly healthy check,
+     * and an observer reading it for freshness is reading the merchant's
+     * publishing habits, not ours.
+     *
+     * Measured over 21-27 December 2026: the 02:17 cycle ran every day and
+     * skipped publication on six of seven. On 24 December the 14:17 cycle
+     * skipped too, so `newestVerifiedAt` stood still for 36 HOURS while the
+     * pipeline ran four times without fault. The external heartbeat's limit
+     * is 26 hours, and it duly failed and emailed — about nothing.
+     *
+     * That is the cost of conflating the two: a monitor that cries wolf gets
+     * muted, and then it is no longer a monitor. So both are published, and
+     * each can be given the threshold it deserves — hours for "did our
+     * pipeline run", days for "has their feed gone quiet".
+     *
+     * Only 'ran' counts. A cycle can also be 'paused', 'budget_exhausted' or
+     * 'failed', and a failed run that still advanced the clock would be the
+     * same bug in the opposite direction: silence read as health.
+     */
     const row = await this.db
       .prepare(
         `SELECT COUNT(*) AS products,
                 COUNT(DISTINCT ${EFFECTIVE_CATEGORY('p')}) AS categories,
                 COUNT(DISTINCT p.brand) AS brands,
-                MAX(p.data_verified_at) AS newest
+                MAX(p.data_verified_at) AS newest,
+                (SELECT MAX(started_at) FROM catalog_sync_cycle
+                  WHERE outcome = 'ran') AS checked
            FROM catalog_published_product AS p
            ${CATEGORY_OVERRIDE_JOIN('p')}
           WHERE ${LIVE_WINDOW}`,
@@ -1153,6 +1182,8 @@ export class PublicCatalogue {
       brands: exactInteger(row?.brands ?? 0, 'brands'),
       newestVerifiedAt:
         row?.newest === null || row?.newest === undefined ? null : String(row.newest),
+      catalogueCheckedAt:
+        row?.checked === null || row?.checked === undefined ? null : String(row.checked),
       ...watchdog,
     };
   }
