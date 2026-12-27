@@ -1106,3 +1106,66 @@ have broken the LIVE Worker during the window between applying the migration
 and deploying the code — repeating this outage while fixing it. Applying a
 migration before its code is correct, and it means every migration must be
 readable by the code **already running**.
+
+## INC-0014 — the commission query named two fields CJ does not have
+
+**Date:** discovered 27 December 2026 02:17 UTC, the first cycle after the host
+was corrected
+**Severity:** no commission figure has ever been read; nothing wrong was
+published, and no zero was ever fabricated
+**Status:** fixed against the published schema; awaiting the next cycle
+
+### 1. What the first correct request got back
+
+INC-0011 fixed the host — the query had been going to the product-feed API.
+The 02:17 cycle was the first to reach `commissions.api.cj.com`, and the answer
+changed from an unparseable body to a real GraphQL validation error:
+
+```
+CJ answered HTTP 400: Cannot query field 'pubCommissionCurrency'
+on type 'PublisherCommission'.
+```
+
+That is progress with a precise shape: the endpoint is right, the token
+authenticates — an unauthorised call returns 401 or 403, not a schema error —
+and only the selection set is wrong.
+
+### 2. Two wrong fields, not one
+
+Checked against the Commission Detail API Reference on developers.cj.com:
+
+| asked for | reality |
+|---|---|
+| `pubCommissionCurrency` | **absent from the schema entirely** |
+| `actionStatus` | not a record field; `actionStatuses` is an ARGUMENT to the query, and the record attribute is `reviewedStatus` |
+| `saleAmountPubCurrency`, `pubCommissionAmountPubCurrency` | real, but name no currency anywhere |
+| `saleAmountUsd`, `pubCommissionAmountUsd` | real, and state their own currency |
+
+GraphQL stopped at the first invalid field, so the second would only have
+surfaced after a fix and another twelve-hour wait. `actionStatus` was never
+read by the folding code — it was dead weight in the selection set.
+
+### 3. Why the currency is now a constant
+
+`PublisherCommission` has no currency attribute to read. CJ returns each amount
+twice: once in the publisher's currency, naming no currency, and once
+converted. Only the converted pair states what it is, so only it can be
+reported honestly.
+
+The check this replaces refused to sum a window that mixed currencies. That
+protection is not lost, it is made unnecessary — these fields are USD by their
+own definition. An absent or unparseable amount still fails as before.
+
+### 4. The docs could not be read the easy way
+
+`developers.cj.com` serves a JavaScript shell: fetching it returns the 19
+characters "CJ Developer Portal" and nothing else. A delegated fetch reported
+exactly that and declined to guess field names, which was the right answer.
+The reference was read in a real browser instead, where it renders.
+
+### 5. The rule
+
+A GraphQL selection set is a contract with someone else's schema. It cannot be
+checked by compiling, and the only error surfaced is the first — so verify
+every field against the published reference before deploying, not one error per
+cycle. The test added here fails if either dead field returns.

@@ -13,6 +13,7 @@ export type {
 } from './automation/content-audit.js';
 export {
   CJ_COMMISSION_URL,
+  USD_BY_FIELD_DEFINITION,
   recordCommissionReportSql,
   redactSecrets,
   refusalDetail,
