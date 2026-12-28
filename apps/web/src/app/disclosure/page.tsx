@@ -275,7 +275,7 @@ export default function DisclosurePage() {
         </section>
       </main>
 
-      <SiteFooter note={<>No active partnerships · no live data · stated plainly</>} />
+      <SiteFooter note={<>One affiliate partnership · commission reporting not connected</>} />
     </>
   );
 }

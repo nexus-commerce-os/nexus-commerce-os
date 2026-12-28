@@ -1679,7 +1679,21 @@ const DARK_TOKENS = `--paper:#092c25;--card:#0e3a30;--ink:#e4f2eb;--muted:#9cbdb
 --e1:0 1px 2px rgba(0,0,0,.5),0 2px 4px -2px rgba(0,0,0,.4);
 --e2:0 1px 2px rgba(0,0,0,.5),0 10px 24px -10px rgba(0,0,0,.7),0 24px 48px -28px rgba(0,0,0,.8);
 --surface-hi:inset 0 1px 0 rgba(255,255,255,.06);
---shot-bg:#f3f7f3`;
+/*
+ * THE PRODUCT TILE STAYS PURE WHITE IN DARK MODE, and that is not an
+ * oversight. It was #f3f7f3, a pale mint that sat better against the jade
+ * page — until a merchant photograph with an opaque white background
+ * landed next to two with transparency. The transparent ones took the
+ * mint; the opaque one drew its own white rectangle inside the tile, so
+ * one of three thumbnails had a visible box around it.
+ *
+ * We do not control which images carry an alpha channel, and we may not
+ * edit a licensed photograph to find out. Matching the tile to the
+ * background these photographs are actually shot on is the only version
+ * that looks deliberate for every image in the feed rather than for the
+ * ones that happen to be cut out.
+ */
+--shot-bg:#ffffff`;
 
 const DARK_TOKENS_RULE =
   `:root[data-theme='dark']{${DARK_TOKENS}}\n` +
@@ -1749,44 +1763,56 @@ function pathOfCanonical(canonical: string): string {
   }
 }
 
-function navLinks(canonical: string): string {
-  const path = pathOfCanonical(canonical);
-  const items: readonly { href: string; label: string }[] = [
-    { href: '/', label: 'Home' },
-    { href: '/products', label: 'Products' },
-    { href: '/categories', label: 'Categories' },
-    { href: '/price-drops', label: 'Price drops' },
-    { href: '/how-we-rank', label: 'How we rank' },
-  ];
-  return items
-    .map((item) => {
-      const current =
-        item.href === '/' ? path === '/' : path === item.href || path.startsWith(`${item.href}/`);
-      return `<a href="${item.href}"${current ? ' aria-current="page"' : ''}>${item.label}</a>`;
-    })
-    .join('');
+/*
+ * EVERY DESTINATION, DECLARED ONCE.
+ *
+ * `bar` marks the ones the mobile bottom bar carries. That single flag
+ * drives both navigations, which is the point: on a phone the top nav used
+ * to keep its first three links while the bottom bar showed four, so Home,
+ * Products and Categories were on screen twice at once in two different
+ * visual languages. Hiding the first three by position would have fixed
+ * the symptom and drifted the moment either list changed — add a fifth
+ * destination to the bar and the top nav would start repeating it again,
+ * silently. Deriving it from the flag means the top nav stops repeating
+ * whatever the bar is actually carrying, today and after the next edit.
+ */
+const DESTINATIONS: readonly {
+  href: string;
+  label: string;
+  bar?: { label: string; mark: string };
+}[] = [
+  { href: '/', label: 'Home', bar: { label: 'Home', mark: '⌂' } },
+  { href: '/products', label: 'Products', bar: { label: 'Browse', mark: '▦' } },
+  { href: '/categories', label: 'Categories', bar: { label: 'Categories', mark: '☰' } },
+  { href: '/price-drops', label: 'Price drops', bar: { label: 'Drops', mark: '↓' } },
+  { href: '/how-we-rank', label: 'How we rank' },
+];
+
+/* One current-page rule, so the two bars can never disagree about where
+ * the visitor is. */
+function isCurrent(path: string, href: string): boolean {
+  return href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`);
 }
 
-/*
- * The mobile bottom bar: the same four destinations the brief names, drawn
- * from the same current-page rule as the top nav so the two can never
- * disagree about where the visitor is.
- */
+function navLinks(canonical: string): string {
+  const path = pathOfCanonical(canonical);
+  return DESTINATIONS.map((item) => {
+    const current = isCurrent(path, item.href) ? ' aria-current="page"' : '';
+    /* Read by the stylesheet at the width where the bottom bar appears. */
+    const dup = item.bar === undefined ? '' : ' data-bar="1"';
+    return `<a href="${item.href}"${current}${dup}>${item.label}</a>`;
+  }).join('');
+}
+
 function bottomNav(canonical: string): string {
   const path = pathOfCanonical(canonical);
-  const items: readonly { href: string; label: string; mark: string }[] = [
-    { href: '/', label: 'Home', mark: '⌂' },
-    { href: '/products', label: 'Browse', mark: '▦' },
-    { href: '/categories', label: 'Categories', mark: '☰' },
-    { href: '/price-drops', label: 'Drops', mark: '↓' },
-  ];
-  return items
+  return DESTINATIONS.filter((item) => item.bar !== undefined)
     .map((item) => {
-      const current =
-        item.href === '/' ? path === '/' : path === item.href || path.startsWith(`${item.href}/`);
+      const bar = item.bar as { label: string; mark: string };
+      const current = isCurrent(path, item.href) ? ' aria-current="page"' : '';
       return (
-        `<a href="${item.href}"${current ? ' aria-current="page"' : ''}>` +
-        `<b aria-hidden="true">${item.mark}</b>${item.label}</a>`
+        `<a href="${item.href}"${current}>` +
+        `<b aria-hidden="true">${bar.mark}</b>${bar.label}</a>`
       );
     })
     .join('');
@@ -1871,7 +1897,7 @@ button:active{transform:translateY(1px)}
  * row you swipe. Stacking a desktop hero on a phone buries the first product
  * under a screen and a half of words.
  */
-.ht-stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:clamp(22px,3.5vw,52px);align-items:center;padding:clamp(18px,2.6vw,34px) 0 clamp(18px,2.4vw,30px)}
+.ht-stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:clamp(22px,3.5vw,52px);align-items:start;padding:clamp(12px,1.7vw,22px) 0 clamp(14px,1.8vw,24px)}
 .ht-stage-say{min-width:0}
 .ht-kicker{font-size:var(--fs-2xs);letter-spacing:.14em;text-transform:uppercase;color:var(--accent-ink);font-weight:650;margin:0 0 11px}
 .ht-stage h1{font-size:clamp(2rem,3.9vw,3.1rem);line-height:1.05;letter-spacing:-.034em;margin:0 0 14px;font-weight:720}
@@ -1884,7 +1910,7 @@ button:active{transform:translateY(1px)}
 .ht-assure li::before{content:"";position:absolute;left:1px;top:.34em;width:11px;height:6px;border-left:2px solid var(--accent);border-bottom:2px solid var(--accent);transform:rotate(-45deg)}
 .ht-stage-show{display:grid;gap:12px;min-width:0}
 .ht-stage-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;list-style:none;padding:0;margin:0}
-.ht-thumb{display:block;aspect-ratio:1/1;border-radius:calc(var(--r) - 4px);overflow:hidden;background:var(--shot-bg);border:1px solid var(--line);box-shadow:var(--e1);transition:transform var(--speed),box-shadow var(--speed)}
+.ht-thumb{display:block;aspect-ratio:4/3;border-radius:calc(var(--r) - 4px);overflow:hidden;background:var(--shot-bg);border:1px solid var(--line);box-shadow:var(--e1);transition:transform var(--speed),box-shadow var(--speed)}
 .ht-thumb:hover{transform:translateY(-2px);box-shadow:var(--e2)}
 .ht-thumb img{width:100%;height:100%;object-fit:contain;padding:11%}
 .ht-tile-lead .ht-tile-shot{aspect-ratio:16/11}
@@ -1922,10 +1948,11 @@ button:active{transform:translateY(1px)}
 .ht-tile-say .ht-pricenote{color:var(--muted);text-transform:none;letter-spacing:0}
 .ht-tile-say .ht-unknown{color:var(--amber-ink)}
 .ht-tile-cut{position:absolute;top:10px;left:10px;z-index:1}
-.ht-stats{display:flex;flex-wrap:wrap;gap:6px 20px;padding:12px 16px;margin:20px 0 0;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi);font-size:var(--fs-sm);color:var(--muted)}
+.ht-stats{display:flex;flex-wrap:wrap;gap:6px 18px;padding:11px 15px;margin:18px 0 0;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi);font-size:var(--fs-sm);color:var(--muted)}
 .ht-stats strong{color:var(--ink);font-variant-numeric:tabular-nums;font-weight:680}
-.ht-sec{margin:clamp(30px,3.6vw,46px) 0 0}
-.ht-sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;margin:0 0 20px}
+.ht-stats>span{white-space:nowrap}
+.ht-sec{margin:clamp(24px,2.7vw,36px) 0 0}
+.ht-sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;margin:0 0 16px}
 .ht-sec-head h2{margin:0 0 4px}
 .ht-sec-head .ht-lede{margin:0;font-size:var(--fs-ms)}
 .ht-more{font-size:var(--fs-sm);font-weight:620;color:var(--accent-ink);text-decoration:none;white-space:nowrap;padding:7px 14px;border:1px solid var(--line);border-radius:999px;background:var(--card);transition:border-color var(--speed),box-shadow var(--speed)}
@@ -1954,7 +1981,7 @@ button:active{transform:translateY(1px)}
  */
 .ht-drop-feature{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;align-items:start}
 .ht-drop-lead .ht-grid{grid-template-columns:1fr}
-.ht-drop-lead .ht-shot{aspect-ratio:5/4}
+.ht-drop-lead .ht-shot{aspect-ratio:16/10;max-height:250px}
 .ht-drop-rest .ht-grid{grid-template-columns:1fr;gap:10px}
 /*
  * THE ROWS ARE DECLARED, not left implicit. A grid-row of 1 / -1 counts to the
@@ -1970,7 +1997,7 @@ button:active{transform:translateY(1px)}
 .ht-drop-rest .ht-card>a:not(.ht-shot){font-size:var(--fs-sm);min-height:0;margin-bottom:3px}
 .ht-drop-rest .ht-meta{font-size:var(--fs-2xs)}
 .ht-drop-rest .ht-price{margin-top:3px;padding-top:0;font-size:var(--fs-ms)}
-.ht-drop-rest .ht-pricenote{display:none}
+.ht-drop-rest .ht-pricenote{display:inline;margin:0 0 0 7px;font-size:var(--fs-2xs);text-transform:none;letter-spacing:.01em}
 .ht-rank{border-top:1px solid var(--line);margin-top:clamp(38px,5vw,64px);padding-top:28px}
 .ht-rank ul{list-style:none;padding:0;margin:0;display:grid;gap:.6rem}
 .ht-rank li{padding-left:1.25rem;position:relative;color:var(--muted);line-height:1.5}
@@ -2089,7 +2116,7 @@ border-radius:999px;text-decoration:none;color:var(--ink);background:var(--card)
 .ht-hero{max-width:420px;margin-inline:auto}
 .ht-top{position:static}
 .ht-nav a{padding:6px 9px;font-size:var(--fs-sm)}
-.ht-nav a:nth-of-type(n+4){display:none}
+.ht-nav a[data-bar]{display:none}
 /*
  * A PHONE IS NOT A NARROW DESKTOP. The hero keeps one wide product instead
  * of three cramped ones, and the category grid becomes a row you swipe —
@@ -2112,6 +2139,7 @@ border-radius:999px;text-decoration:none;color:var(--ink);background:var(--card)
  * in a column flex box that centres every child horizontally — which is how
  * the headline ended up centred on a phone and the lede beside it did not.
  */
+.ht-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 .ht-stage{display:flex;flex-direction:column;align-items:stretch}
 .ht-stage-say{display:contents}
 /* The button fits beside the field at 390px once the field stops asking for 240. */
@@ -2142,7 +2170,7 @@ border-radius:999px;text-decoration:none;color:var(--ink);background:var(--card)
 .ht-bottom b{font-size:var(--fs-ms);font-weight:400;line-height:1}
 .ht-main{padding-bottom:84px}
 }
-@media (max-width:420px){h1{font-size:var(--fs-3xl)}.ht-main{padding:20px 16px 90px}.ht-grid{grid-template-columns:1fr 1fr;gap:12px}.ht-card{padding:12px}.ht-shot{margin:-12px -12px 10px}.ht-cats li{flex:0 0 58%}.ht-price{font-size:var(--fs-lg)}}
+@media (max-width:420px){h1{font-size:var(--fs-3xl)}.ht-main{padding:20px 16px 90px}.ht-grid{gap:12px}.ht-card{padding:12px}.ht-shot{margin:-12px -12px 10px}.ht-cats li{flex:0 0 58%}.ht-price{font-size:var(--fs-lg)}}
 `;
 
 /*
@@ -2563,10 +2591,7 @@ function renderHome(input: {
       <li>Shipping stated, or marked unknown</li>
       <li>Commission never moves a product up</li>
     </ul>
-    <p class="ht-stats"><strong>${summary.products}</strong> products ·
-      <strong>${summary.categories}</strong> categories ·
-      <strong>${summary.brands}</strong> merchant${summary.brands === 1 ? '' : 's'} ·
-      ${escapeHtml(verified)}</p>
+    <p class="ht-stats"><span><strong>${summary.products}</strong> products</span><span><strong>${summary.categories}</strong> categories</span><span><strong>${summary.brands}</strong> merchant${summary.brands === 1 ? '' : 's'}</span><span>${escapeHtml(verified)}</span></p>
   </div>
   ${heroStage(heroItems, drops)}
 </section>

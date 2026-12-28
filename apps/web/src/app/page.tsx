@@ -487,17 +487,21 @@ export default function NexusLanding() {
                     </div>
 
                     {/*
-                     * The rules, unchanged. They were true beside an
-                     * illustration and they are true beside real rows — and
-                     * the third is why a price here can say "shipping not
-                     * stated" rather than a total we cannot stand behind.
+                     * These are the rules the catalogue actually enforces,
+                     * in the catalogue's own words. The old second line said
+                     * "price and shipping normalised", which this site cannot
+                     * claim: shipping is unknown for every offer in the feed,
+                     * and normalising a figure we were never given is exactly
+                     * the invented total every other page here refuses to
+                     * show. A rule nobody enforces is not a rule.
                      */}
                     <div className="dp-scan">
                       <div className="dp-stores-h">Ranking rules</div>
                       <ul className="dp-rules">
-                        <li>Price and shipping normalised</li>
-                        <li>Commission not in the input</li>
-                        <li>Unverified offers excluded</li>
+                        <li>The price is the one the merchant published</li>
+                        <li>Shipping counts only where it is stated</li>
+                        <li>Commission is not an input to ranking</li>
+                        <li>An offer we could not verify is not listed</li>
                       </ul>
                       <a className="dp-cta" href="/products">
                         Explore the catalogue →
