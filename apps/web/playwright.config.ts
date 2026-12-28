@@ -131,7 +131,16 @@ export default defineConfig({
   webServer: {
     // `--local` keeps KV in a local simulation: no production namespace is
     // touched and no credential is needed.
-    command: `npx wrangler dev --port ${PORT} --ip 127.0.0.1 --local`,
+    //
+    // THE SEED RUNS FIRST, AND IT IS NOT OPTIONAL. Without it the local D1 has
+    // no schema at all, every catalogue query fails with "no such table:
+    // catalog_publication_pointer", and — before INC-0015 — a failed read fell
+    // through to the exported static page and answered 200. This suite went
+    // green for its whole life while screenshotting a two-product static
+    // export instead of the catalogue it was written to check. Chaining it to
+    // the server command is what makes that impossible to forget; it is
+    // idempotent and skips when the schema is already complete.
+    command: `node scripts/seed-local-d1.mjs && npx wrangler dev --port ${PORT} --ip 127.0.0.1 --local`,
     url: `http://127.0.0.1:${PORT}/`,
     reuseExistingServer: !process.env.CI,
     // Startup compiles the catalogue first, which is most of this.
