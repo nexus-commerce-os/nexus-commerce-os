@@ -163,22 +163,36 @@ test('the flag that hides a link is the SAME flag that draws the bar', () => {
   );
 });
 
-test('ONE DESTINATION IS NOT IN THE BAR, and so survives on a phone', () => {
+test('NOT EVERY DESTINATION IS IN THE BAR, so the top nav never empties', () => {
   /*
    * If the bar carried everything, the whole top nav would vanish below
    * 760px and "How we rank" — the page the site's entire argument rests on
    * — would be unreachable from the header. The theme toggle would also be
    * left alone in an empty bar.
+   *
+   * This asserts the INVARIANT, not a headcount. It read `total === 5` and
+   * broke the moment a sixth destination was added, which told us nothing
+   * about whether the top nav had emptied — the property it exists to
+   * protect. Four is still asserted for the bar itself, because four 44px
+   * targets is what a 320px phone fits and a fifth would start shrinking
+   * them below the WCAG target size.
    */
   const list = worker.match(/const DESTINATIONS:[\s\S]*?\n\];/)[0];
-  const total = [...list.matchAll(/href: '/g)].length;
+  const hrefs = [...list.matchAll(/href: '([^']+)'/g)].map((m) => m[1]);
   const inBar = [...list.matchAll(/bar: \{/g)].length;
-  assert.equal(total, 5, 'five destinations');
-  assert.equal(inBar, 4, 'four of them in the bar');
+  assert.equal(inBar, 4, 'four in the bar — what a 320px phone fits at 44px');
+  assert.ok(
+    hrefs.length > inBar,
+    `every destination is in the bar (${hrefs.length}), so a phone would show an empty top nav`,
+  );
+  assert.ok(
+    hrefs.includes('/how-we-rank'),
+    'how-we-rank must be a destination; the whole argument of the site rests on it',
+  );
   assert.match(
     list,
     /\{ href: '\/how-we-rank', label: 'How we rank' \}/,
-    'and that one is the fifth',
+    'and it must be one of the ones OUTSIDE the bar — no bar: {} on it',
   );
 });
 
