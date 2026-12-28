@@ -431,13 +431,19 @@ test('A WITHDRAWN OFFER DOES NOT LINGER IN A CACHED PAGE', async () => {
 
 test('THE STALENESS WINDOW IS WHAT THE CODE CLAIMS IT IS', async () => {
   /*
-   * WHAT THIS TTL STILL COVERS, now that the epoch sees an edited
-   * classification and a changed image licence exactly: a merchant
-   * relationship withdrawn by hand (`catalog_merchant` has no write path in
-   * the code either, and the epoch does not digest it) and a classification
-   * decision backdated by hand. For those the window is this TTL rather than
-   * zero. A number in a comment is not a guarantee; this reads it off the
-   * entry that was actually written.
+   * WHAT THIS TTL STILL COVERS is now ONE case: a `decided_at` backdated by
+   * hand, which `MAX(decided_at)` cannot see because it only moves forward.
+   * Everything else the epoch asks for outright — the generation, the last
+   * import, the newest decision, the image licences and the merchant table —
+   * so for those the window is zero rather than this number.
+   *
+   * That is why this is an hour and not five minutes, and why the number
+   * moving is worth a test rather than a commit message: a number in a
+   * comment is not a guarantee, so this reads it off the entry that was
+   * actually written. If the epoch ever stops asking for one of those tables,
+   * THIS test keeps passing and the exposure comes back silently — the tests
+   * that guard against that are in
+   * services/catalog/test/pinned-generation.test.mjs.
    */
   const db = await catalogueWith();
   const stored = [];
@@ -456,7 +462,7 @@ test('THE STALENESS WINDOW IS WHAT THE CODE CLAIMS IT IS', async () => {
   for (const header of stored) {
     assert.match(
       header ?? '',
-      /max-age=300\b/,
+      /max-age=3600\b/,
       `an entry may outlive the stated window: ${header}`,
     );
   }

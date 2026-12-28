@@ -27,38 +27,48 @@
  */
 
 /*
- * HOW LONG AN ENTRY MAY LIVE EVEN IF THE GENERATION NEVER MOVES — which is
- * the ceiling on how long a revoked image licence or a changed
- * classification can still be visible.
+ * HOW LONG AN ENTRY MAY LIVE EVEN IF THE GENERATION NEVER MOVES.
  *
- * WHY FIVE MINUTES AND NOT AN HOUR.
+ * WHY THIS WENT BACK TO AN HOUR — and what did and did not change.
  *
- * The generation covers everything the twice-daily cron republishes: price
- * updates, withdrawn offers, product identity. Those cannot go stale here at
- * all, because a republish changes the key. Two things are NOT covered:
+ * It was an hour, then five minutes, and is an hour again. Nothing about the
+ * traffic changed. What changed is what the cache key can see.
  *
- *   - `catalog_source_permission` (the image licence) has no write path in
- *     the code at all — a revocation is a manual SQL operation, so nothing
- *     can be invalidated automatically for it.
- *   - `catalog_classification_override` is upserted by the classifier, which
- *     updates `decided_at` on an existing row. Catching that exactly needs
- *     an index on `decided_at` so `MAX(decided_at)` is a lookup rather than a
- *     1,016-row scan per request. That is a migration, and it is the right
- *     follow-up; it is not something to apply while the database is refusing
- *     reads.
+ * Five minutes was not chosen for hit rate. It was chosen because the key
+ * could not see two manual-SQL tables — `catalog_source_permission`, the
+ * image licence, and `catalog_classification_override`, which the classifier
+ * upserts without moving a rowid — so the TTL was the ONLY ceiling on how
+ * long a revoked licence stayed visible. Five minutes was the price of that
+ * exposure, and an hour was too much to pay for it.
  *
- * Until then the window is bounded by this number rather than eliminated,
- * and five minutes is close to free. The reason is arithmetic: at the site's
- * measured human traffic — roughly 15 visitors a day — visitors could never
- * exhaust the quota in the first place. What exhausted it was automated:
- * test sweeps and crawlers, which arrive in bursts against the SAME urls.
- * Five minutes absorbs a burst as well as an hour does, and a crawl spread
- * across the day misses either way.
+ * `PublicCatalogue.cacheEpoch()` now asks for both of those, and for
+ * `catalog_merchant`, in the same single statement that reads the generation
+ * — see the long comment above `cacheEpoch()` in
+ * services/catalog/src/public/read.ts for what each one costs. A revoked
+ * licence, a suspended merchant, a retracted tracking url and an edited
+ * classification all mint a new key now, which means they are not stale for
+ * five minutes either. They are not stale at all.
  *
- * So the hour bought almost no extra hit rate and cost an hour of possible
- * staleness on a licence. This is the honest trade, not the generous one.
+ * So the reason for five minutes is gone, and the hour is cheap again.
+ *
+ * WHAT THE HOUR STILL COSTS, because something always does. One case
+ * survives: a `decided_at` BACKDATED BY HAND. `MAX(decided_at)` only moves
+ * forward, so a human correcting a classification to a timestamp older than
+ * the newest row is invisible to the key, and that correction can now sit
+ * behind a cached page for an hour rather than five minutes. That is a
+ * taxonomy label — a brand, a category, a family — not a price and not a
+ * licence, and the classifier itself always writes `now`. It is an
+ * acceptable hour; a licence never was.
+ *
+ * WHAT THE HOUR BUYS IS NOT MEASURED HERE, and this comment is not going to
+ * pretend otherwise. The earlier arithmetic still holds: at roughly 15 human
+ * visitors a day, visitors never threatened the quota — automated sweeps did,
+ * and those arrive in bursts against the same urls, which five minutes
+ * absorbs about as well as an hour. The honest statement is that the hour is
+ * taken because its COST fell to one named manual operation, not because a
+ * measurement showed the five minutes was costing hits.
  */
-const TTL_SECONDS = 300;
+const TTL_SECONDS = 3600;
 
 /**
  * A cache miss must never be worse than no cache.
