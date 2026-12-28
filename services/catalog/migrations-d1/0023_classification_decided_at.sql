@@ -1,0 +1,57 @@
+-- NUMBERED 0023, AND THE REASON IS THE ONE 0017 WROTE DOWN.
+--
+-- This repository carries TWO lineages that share one production D1. They
+-- diverge from 0015, and the release lineage's directory does not hold
+-- main's 0015, 0016, 0019, 0020, 0021 or 0022 — so the highest number
+-- VISIBLE from here is 0018, and the highest number SPENT against the
+-- database is 0022. A file written as 0019 would take a number already used
+-- by a different migration on the same database, which is exactly the
+-- ambiguity 0017 was renumbered to avoid. 0023 is after everything either
+-- lineage has issued, so it is unambiguous from both sides.
+--
+-- APPLYING IT IS A SEPARATE ACT FROM DEPLOYING. Deploying a Worker does not
+-- run a migration — that was INC-0002, and the gap between "merged" and
+-- "applied" is where it lived. This one must be applied explicitly:
+--
+--   npx wrangler d1 execute honesttotal-catalog-prod --remote \
+--     --file services/catalog/migrations-d1/0023_classification_decided_at.sql
+--
+-- and then recorded in the `catalog_schema_migration` ledger. THE LEDGER
+-- TOOLING IS NOT ON THIS BRANCH: `tools/scripts/d1-migration-ledger.mjs`,
+-- `migrations-d1/applied.json` and migration 0020 that creates the table all
+-- live on the main lineage only. So the recording step has to be run from a
+-- main-lineage checkout against the same database, and the ledger's
+-- `applied.json` will show this file while this branch does not. Whoever
+-- merges the two lineages inherits that, and it is better said here than
+-- discovered there.
+
+-- WHY AN INDEX ON A COLUMN NOTHING FILTERS ON.
+--
+-- Nothing queries `decided_at` in a WHERE clause and nothing orders by it.
+-- The index exists for one question, asked once per page render:
+--
+--   SELECT MAX(decided_at) FROM catalog_classification_override
+--
+-- which is the only exact signal that a classification decision has been
+-- edited. `apply.ts` writes these rows with
+-- ON CONFLICT (subject, product_id) DO UPDATE, so an edited decision keeps
+-- its rowid and its (subject, product_id) key: MAX(rowid) cannot see it, and
+-- neither can the import-run counter the cache epoch already carries. The one
+-- column that moves is `decided_at`.
+--
+-- Without an index, SQLite answers MAX() on this column by walking the table
+-- — 1,016 rows on production, per request, on a free tier whose daily row
+-- budget was exhausted on 2026-12-28 (INC-0015). With one, MAX() is a seek to
+-- the last entry of the index: one row. That difference is the whole reason
+-- this file exists, and it is why the cache's staleness window for a
+-- classification edit can go from "up to the TTL" to zero.
+--
+-- The existing index on (subject, product_id) cannot serve it: `decided_at`
+-- is not in it, in any position.
+--
+-- COST: one more index to maintain on a table written only by the classifier,
+-- which rewrites a row only when a decision actually changes — a re-run of
+-- unchanged rules writes nothing at all (`apply.ts` counts those as
+-- `unchanged` and skips them).
+CREATE INDEX catalog_classification_override_decided_at
+  ON catalog_classification_override (decided_at);

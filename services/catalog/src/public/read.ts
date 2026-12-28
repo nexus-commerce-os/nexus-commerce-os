@@ -621,15 +621,45 @@ export class PublicCatalogue {
    * row each, and nothing ever updates one. `MAX(rowid)` on an append-only
    * table is a constant-time lookup, so this costs nothing to ask.
    *
+   * THE TWO THINGS A REPUBLISH CANNOT SEE, now asked for in the same row.
+   *
+   * `catalog_import_run` closes prices. It does not close these:
+   *
+   *   - `catalog_classification_override` is UPSERTED — `apply.ts` writes
+   *     ON CONFLICT (subject, product_id) DO UPDATE — so an edited decision
+   *     keeps its rowid and its key. Nothing about it moves except
+   *     `decided_at`, so that is what is asked for. It is a seek rather than
+   *     a 1,016-row walk only because migration 0023 indexes that column;
+   *     before it, asking this question every render would have cost more
+   *     than the staleness it prevents.
+   *   - `catalog_source_permission` — the image licence — has NO WRITE PATH
+   *     IN THE CODE AT ALL. A revocation is manual SQL, so there is nothing
+   *     to hook: the only way to notice is to look. It is one row per
+   *     merchant (two today), so looking is close to free, and the digest
+   *     covers every column the licence gate reads — id, domain, verdict,
+   *     images_permitted — rather than only the two that state the verdict.
+   *
    * WHAT IS STILL NOT COVERED, stated rather than glossed:
    *
-   *   - `catalog_classification_override` is upserted, so an edited decision
-   *     changes no rowid. Catching it exactly needs an index on `decided_at`.
-   *   - `catalog_source_permission` — the image licence — has no write path
-   *     in the code at all; a revocation is manual SQL, so nothing could be
-   *     invalidated automatically even in principle.
+   *   - `catalog_merchant.relationship`. The image gate is
+   *     `m.relationship = 'approved' AND sp.verdict = 'eligible' AND
+   *     sp.images_permitted = 1`, and that first clause reads a table with no
+   *     write path either — suspending a merchant is manual SQL too. It is
+   *     the same shape of gap as the licence and would cost the same nothing
+   *     to close; it is simply not closed here, and a reader who assumes this
+   *     epoch covers the whole gate would be wrong.
+   *   - A decision BACKDATED by hand. `MAX(decided_at)` moves only forward,
+   *     so an edit that writes an earlier timestamp than the newest row is
+   *     invisible. The classifier always writes `now`; a human correcting a
+   *     row by hand may not.
    *
-   * Those two remain bounded by the cache TTL rather than eliminated.
+   * Those remain bounded by the cache TTL rather than eliminated.
+   *
+   * THE COST IS STILL ONE STATEMENT AND ABOUT FIVE ROWS: the pointer (1), the
+   * last import rowid (1), the last `decided_at` (1, via 0023's index), and
+   * the permission table in full (2 today). There is a test that asserts the
+   * statement count exactly, because one extra statement is under every cost
+   * ceiling in the suite and would not otherwise be noticed.
    */
   async cacheEpoch(): Promise<string | null> {
     if (this.options.pinGeneration !== true) return this.readCacheEpoch();
@@ -640,10 +670,37 @@ export class PublicCatalogue {
   private async readCacheEpoch(): Promise<string | null> {
     const row = await this.db
       .prepare(
+        /*
+         * FOUR SCALAR SUBQUERIES, ONE ROW, ONE ROUND TRIP. Asking them
+         * separately would be four round trips for one cache key.
+         *
+         * `char(31)` is the unit separator: it cannot occur in a domain, a
+         * verdict or an id, so the digest below can split the concatenation
+         * back into rows and sort them. Without that, `group_concat` order
+         * is SQLite's business and a row-order change would mint a new epoch
+         * for an unchanged table — a free miss, not a wrong answer, but a
+         * needless one.
+         *
+         * Every column concatenated is NOT NULL in the schema. If one were
+         * not, SQL concatenation would make that row's whole string NULL and
+         * `group_concat` would SKIP it — the row would vanish from the digest
+         * silently, which is the failure mode this comment exists to name.
+         */
         `SELECT (SELECT live_generation FROM catalog_publication_pointer WHERE id = 1) AS gen,
-                (SELECT COALESCE(MAX(rowid), 0) FROM catalog_import_run) AS imports`,
+                (SELECT COALESCE(MAX(rowid), 0) FROM catalog_import_run) AS imports,
+                (SELECT COALESCE(MAX(decided_at), '') FROM catalog_classification_override)
+                  AS decided,
+                (SELECT COALESCE(
+                          group_concat(id || '|' || domain || '|' || verdict || '|' ||
+                                       images_permitted, char(31)), '')
+                   FROM catalog_source_permission) AS licences`,
       )
-      .first<{ gen: number | null; imports: number | null }>();
+      .first<{
+        gen: number | null;
+        imports: number | null;
+        decided: string | null;
+        licences: string | null;
+      }>();
     const generation = row?.gen;
     if (generation === null || generation === undefined) {
       /*
@@ -661,7 +718,20 @@ export class PublicCatalogue {
      * answers both questions.
      */
     if (this.options.pinGeneration === true) this.liveGenerationOnce ??= Promise.resolve(gen);
-    return `${gen}.${exactInteger(row?.imports ?? 0, 'import runs')}`;
+    return [
+      gen,
+      exactInteger(row?.imports ?? 0, 'import runs'),
+      /*
+       * The classification segment is kept READABLE rather than hashed —
+       * `20261129T093000000Z` — because when somebody reports a page that
+       * will not refresh, the first useful question is which signal moved,
+       * and a timestamp answers it from the cache key alone. Stripping the
+       * punctuation is only so the segment cannot contain the `.` that
+       * separates segments or anything a URL path would have to escape.
+       */
+      (row?.decided ?? '').replace(/[^0-9A-Za-z]/g, '') || '0',
+      digest(row?.licences ?? ''),
+    ].join('.');
   }
 
   private async readLiveGeneration(): Promise<number | null> {
@@ -2423,4 +2493,43 @@ function firstUrl(...candidates: readonly unknown[]): string {
     if (value !== '') return value;
   }
   return '';
+}
+
+/*
+ * A SHORT, STABLE FINGERPRINT OF THE IMAGE-LICENCE TABLE, for the cache epoch.
+ *
+ * WHY A HASH AT ALL. The licence state is a SET of rows, and the epoch is
+ * interpolated into a cache key — a URL. Putting the rows in verbatim is
+ * lossless and legible at two merchants and a 1.5 KB key at a hundred, so the
+ * thing that has to be bounded is length, not information.
+ *
+ * WHY IT IS SORTED FIRST. `group_concat` makes no promise about row order.
+ * Sorting makes the fingerprint a property of the SET rather than of the order
+ * SQLite happened to return, so an unchanged table cannot mint a new epoch.
+ *
+ * WHY FNV-1a AND NOT SHA-256. `crypto.subtle` would make this function async
+ * and would fail the read path outright wherever a WebCrypto global is
+ * missing; `node:crypto` is not importable here at all — this module is
+ * bundled into a Worker, and a dynamic require of it is the build failure
+ * documented at the top of apps/web/worker/catalog.ts. There is no adversary
+ * to defend against: nobody chooses the contents of this table in order to
+ * collide with a previous state of it. What is needed is that two DIFFERENT
+ * states almost never produce the same 64 bits, and over the handful of
+ * states this table will ever hold that probability is on the order of 1e-17.
+ * A collision would cost up to one TTL of staleness, not a wrong answer
+ * forever.
+ *
+ * The empty table hashes like any other string, so "no licence rows" is a
+ * state with its own fingerprint rather than a special case.
+ */
+function digest(value: string): string {
+  const parts = value === '' ? [] : value.split('\u001f');
+  const canonical = [...parts].sort().join('\u001f');
+  /* FNV-1a, 64-bit. BigInt because the multiply overflows 53 bits at once. */
+  let hash = 14_695_981_039_346_656_037n;
+  for (const byte of new TextEncoder().encode(canonical)) {
+    hash ^= BigInt(byte);
+    hash = (hash * 1_099_511_628_211n) & 0xffff_ffff_ffff_ffffn;
+  }
+  return hash.toString(16).padStart(16, '0');
 }

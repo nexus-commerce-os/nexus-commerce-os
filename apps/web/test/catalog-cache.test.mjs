@@ -20,7 +20,9 @@ const { handleCatalogPage } = await import(
   pathToFileURL(join(packageRoot, '.worker-test', 'worker', 'catalog.js')).href
 );
 const catalogDist = pathToFileURL(resolve(packageRoot, '../../services/catalog/dist/index.js'));
-const { D1OfferStore, importFeedArchive, publishCatalogue } = await import(catalogDist.href);
+const { D1OfferStore, PublicCatalogue, importFeedArchive, publishCatalogue } = await import(
+  catalogDist.href
+);
 const { buildFeed, gtin12, product, zipOf } = await import(
   pathToFileURL(resolve(packageRoot, '../../services/catalog/test/fixtures/synthetic-feed.mjs'))
     .href
@@ -182,17 +184,19 @@ test('THE KEY CARRIES THE GENERATION, so a republish is not a stale read', async
   globalThis.caches = cache.api;
   await render({ CATALOG: db, ASSETS: assets() });
 
-  const live = await db
-    .prepare(
-      `SELECT (SELECT live_generation FROM catalog_publication_pointer WHERE id = 1) AS gen,
-              (SELECT COALESCE(MAX(rowid), 0) FROM catalog_import_run) AS imports`,
-    )
-    .first();
   /*
-   * The epoch is `<generation>.<import runs>`, not a bare generation. The
-   * generation alone could not see a price change — see the price test.
+   * THE EPOCH IS ASKED FOR, NOT REBUILT HERE.
+   *
+   * This test used to re-issue the epoch's SQL and re-assemble the string, so
+   * it held a second copy of a definition that lives in
+   * services/catalog/src/public/read.ts — and a second copy of a rule is the
+   * defect this repository keeps paying for. What it is actually for is that
+   * the KEY carries the epoch; what the epoch CONTAINS, and that each of its
+   * four parts moves when it should, is asserted against the database in
+   * services/catalog/test/pinned-generation.test.mjs.
    */
-  const generation = `${live.gen}.${live.imports}`;
+  const generation = await new PublicCatalogue(db).cacheEpoch();
+  assert.ok(generation !== null, 'precondition: the fixture must have a live epoch');
   assert.ok(cache.keys().length > 0, 'nothing was cached at all');
   for (const key of cache.keys()) {
     assert.match(key, /^https:\/\/catalog\.internal\/v1\//, `not a synthetic key: ${key}`);
@@ -427,10 +431,13 @@ test('A WITHDRAWN OFFER DOES NOT LINGER IN A CACHED PAGE', async () => {
 
 test('THE STALENESS WINDOW IS WHAT THE CODE CLAIMS IT IS', async () => {
   /*
-   * An image licence and a classification override are the two things a
-   * republish does NOT cover, so for those the window is this TTL rather
-   * than zero. A number in a comment is not a guarantee; this reads it off
-   * the entry that was actually written.
+   * WHAT THIS TTL STILL COVERS, now that the epoch sees an edited
+   * classification and a changed image licence exactly: a merchant
+   * relationship withdrawn by hand (`catalog_merchant` has no write path in
+   * the code either, and the epoch does not digest it) and a classification
+   * decision backdated by hand. For those the window is this TTL rather than
+   * zero. A number in a comment is not a guarantee; this reads it off the
+   * entry that was actually written.
    */
   const db = await catalogueWith();
   const stored = [];
