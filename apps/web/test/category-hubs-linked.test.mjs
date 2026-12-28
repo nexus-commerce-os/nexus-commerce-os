@@ -59,10 +59,22 @@ function chipsBlock() {
   return source.slice(start, start + 900);
 }
 
+/*
+ * The href rule moved out of the chip loop into `chipHref` when the chips
+ * learned to carry the other filters, so these assertions read it where it
+ * now lives. What they assert is unchanged: with nothing else applied, a
+ * category with a page is linked to that page.
+ */
+function hrefRule() {
+  const start = source.indexOf('const chipHref =');
+  assert.notEqual(start, -1, 'the chip href rule is gone from catalog.ts');
+  return source.slice(start, source.indexOf('const allHref =', start));
+}
+
 test('a category with a page is linked to that page, not to a filter query', () => {
   assert.match(
-    source,
-    /withPages\.has\(entry\.slug\)\s*\?\s*`\$\{CATEGORY_PREFIX\}/,
+    hrefRule(),
+    /withPages\.has\(slug\)\s*\?\s*`\$\{CATEGORY_PREFIX\}/,
     'the chip href must be the canonical /products/category/<slug> when the ' +
       'category has a landing page — a query-parameter twin of an indexable ' +
       'page is a link a crawler may ignore',
@@ -79,10 +91,9 @@ test('the set of linkable categories is the set that HAS pages', () => {
 });
 
 test('a category below the threshold keeps the filter URL rather than a link to a 404', () => {
-  const chips = chipsBlock();
   assert.match(
-    chips,
-    /:\s*`\/products\?category=\$\{encodeURIComponent\(entry\.slug\)\}`/,
+    hrefRule(),
+    /:\s*`\/products\?category=\$\{encodeURIComponent\(slug\)\}`/,
     'a category too small for a landing page still has a working filter, and ' +
       'inventing a link to a page that 404s would be worse than a weak link',
   );
@@ -90,5 +101,21 @@ test('a category below the threshold keeps the filter URL rather than a link to 
 
 test('the chip href is escaped — a slug is merchant data, not ours', () => {
   const chips = chipsBlock();
-  assert.match(chips, /href="\$\{escapeHtml\(href\)\}"/);
+  assert.match(chips, /href="\$\{escapeHtml\(chipHref\(entry\.slug\)\)\}"/);
+  assert.match(chips, /href="\$\{escapeHtml\(allHref\(\)\)\}"/, 'the All chip too');
+});
+
+test('THE HUB LINK IS WHAT AN UNFILTERED CRAWL SEES', () => {
+  /*
+   * The chips rewrite themselves into filter URLs once another filter is
+   * applied, so that a visitor can combine them. That must not reach the
+   * copy of the band a crawler reads: /products with nothing applied is the
+   * only indexable one, and it must still carry the canonical hub links.
+   */
+  const rule = hrefRule();
+  assert.match(rule, /if \(carry\) \{/, 'the filter URLs are behind a filter being active');
+  assert.ok(
+    rule.indexOf('CATEGORY_PREFIX') > rule.indexOf('if (carry) {'),
+    'and the hub link is the branch taken when nothing is applied',
+  );
 });
