@@ -26,6 +26,7 @@ import {
   importFeedArchive,
   publishCatalogue,
 } from '../dist/index.js';
+import { applyClassifications } from '../dist/classification/apply.js';
 import { createSqliteD1, d1Schema } from './helpers/sqlite-d1.mjs';
 import { buildFeed, gtin12, product, zipOf } from './fixtures/synthetic-feed.mjs';
 
@@ -155,21 +156,28 @@ test('AND AN UNPINNED INSTANCE SEES A ROLLBACK, while a pinned one does not', as
 
 test('THE EPOCH IS ONE STATEMENT, and it primes the generation memo', async () => {
   /*
-   * A cache key needs the generation AND the import-run count, because the
-   * generation alone cannot see a price change. Asking for them separately
-   * would be two round trips for one cache key, so they come from one SELECT
-   * and the generation memo is filled in on the way past.
+   * A cache key needs FOUR things, and every one of them is something a
+   * republish cannot be relied on to move: the generation, the import-run
+   * count (prices), the newest classification decision, and the image-licence
+   * table. Asking for them separately would be four round trips for one cache
+   * key, so they come from one SELECT and the generation memo is filled in on
+   * the way past.
    *
    * This caught nothing when it did not exist: unpinning the epoch added a
    * read per request and every cost ceiling still passed, because one extra
-   * statement is under every ceiling. The number has to be asserted exactly.
+   * statement is under every ceiling. The number has to be asserted exactly,
+   * and it is asserted here rather than in a cost ceiling for that reason.
    */
   const db = await published();
   const counted = countingPointer(db);
   const catalogue = new PublicCatalogue(counted.db, { pinGeneration: true });
 
   const epoch = await catalogue.cacheEpoch();
-  assert.match(epoch, /^\d+\.\d+$/, `the epoch must be <generation>.<imports>, got ${epoch}`);
+  assert.match(
+    epoch,
+    /^\d+\.\d+\.[0-9A-Za-z]+\.[0-9a-f]{16}$/,
+    `the epoch must be <generation>.<imports>.<decided>.<licences>, got ${epoch}`,
+  );
 
   /* The render path asks for both. Together they must still cost one read. */
   await catalogue.liveGeneration();
@@ -209,5 +217,248 @@ test('NOTHING LIVE MEANS NO EPOCH', async () => {
     await new PublicCatalogue(db).cacheEpoch(),
     null,
     'an epoch was minted with nothing live',
+  );
+});
+
+test('THE EPOCH MOVES WHEN A CLASSIFICATION IS EDITED, though the row keeps its rowid', async () => {
+  /*
+   * THE WHOLE POINT, AND WHY THE IMPORT COUNTER COULD NOT DO IT.
+   *
+   * `apply.ts` writes with ON CONFLICT (subject, product_id) DO UPDATE. An
+   * edited decision is therefore the SAME ROW: same rowid, same key, same
+   * position in every index the table had before migration 0023. The epoch's
+   * import segment is unmoved too, because no import ran. If `decided_at` is
+   * not in the epoch, nothing here changes and a visitor is shown the old
+   * brand for up to the cache TTL.
+   *
+   * The rewrite is driven through the REAL write path rather than by hand:
+   * the product's title is changed, so the brand rule genuinely decides
+   * something else and `applyClassifications` genuinely rewrites the row.
+   */
+  const db = await published();
+
+  /*
+   * EVERY SUBJECT, so the table holds FOUR decisions and not one.
+   *
+   * With a single row, `MIN(decided_at)` and `MAX(decided_at)` are the same
+   * number and this test passed against either — a mutation run found that,
+   * and it matters: production holds 1,016 of these rows, so an edit to any
+   * row but the oldest moves the maximum and leaves the minimum exactly
+   * where it was. The precondition below pins the shape rather than trusting
+   * it to stay this way.
+   */
+  const first = await applyClassifications(db, { now: new Date(AT) });
+  assert.ok(
+    first.every((report) => report.written > 0),
+    'precondition: the first run must record a decision for every subject',
+  );
+  const spread = await db
+    .prepare(
+      `SELECT COUNT(*) AS n, MIN(decided_at) AS lo, MAX(decided_at) AS hi
+         FROM catalog_classification_override`,
+    )
+    .first();
+  assert.ok(spread.n > 1, `precondition: more than one decision, got ${spread.n}`);
+  assert.equal(spread.lo, spread.hi, 'precondition: they all start at the same instant');
+
+  const before = await new PublicCatalogue(db).cacheEpoch();
+  const rowidBefore = await db
+    .prepare('SELECT MAX(rowid) AS top, COUNT(*) AS n FROM catalog_classification_override')
+    .first();
+  const importsBefore = await db
+    .prepare('SELECT MAX(rowid) AS top FROM catalog_import_run')
+    .first();
+
+  /*
+   * A title the brand rule reads differently, and ONLY the brand decision is
+   * re-run — which is what a correction looks like. The other three rows keep
+   * their original timestamp, so the oldest decision does not move and the
+   * newest one does.
+   */
+  await db.prepare("UPDATE catalog_product SET title = 'Anker Northwind Kettle'").run();
+  const second = (
+    await applyClassifications(db, {
+      now: new Date('2026-11-28T09:30:00.000Z'),
+      subject: 'brand',
+    })
+  )[0];
+  assert.ok(second.written > 0, 'precondition: the second run must actually rewrite the decision');
+  const moved = await db
+    .prepare(
+      `SELECT MIN(decided_at) AS lo, MAX(decided_at) AS hi
+         FROM catalog_classification_override`,
+    )
+    .first();
+  assert.equal(moved.lo, spread.lo, 'precondition: the OLDEST decision must be unmoved');
+  assert.notEqual(moved.hi, spread.hi, 'precondition: the newest decision must have moved');
+
+  const rowidAfter = await db
+    .prepare('SELECT MAX(rowid) AS top, COUNT(*) AS n FROM catalog_classification_override')
+    .first();
+  assert.deepEqual(
+    [rowidAfter.top, rowidAfter.n],
+    [rowidBefore.top, rowidBefore.n],
+    'precondition: an edit must NOT add a row — if it did, this test proves nothing',
+  );
+  const importsAfter = await db.prepare('SELECT MAX(rowid) AS top FROM catalog_import_run').first();
+  assert.equal(
+    importsAfter.top,
+    importsBefore.top,
+    'precondition: no import ran, so the import segment cannot be what moves',
+  );
+
+  const after = await new PublicCatalogue(db).cacheEpoch();
+  assert.notEqual(
+    after,
+    before,
+    'an edited classification must change the epoch, or a corrected brand caches stale',
+  );
+});
+
+test('THE EPOCH MOVES WHEN AN IMAGE LICENCE CHANGES, and that is the only write there is', async () => {
+  /*
+   * `catalog_source_permission` has no write path in the code: a revocation
+   * is manual SQL. So this test performs the operation the way it is actually
+   * performed, and requires the epoch to follow.
+   *
+   * Three distinct changes, because the gate reads three things and a digest
+   * over the wrong columns would catch some and not others:
+   *   · images_permitted 1 -> 0, the revocation itself;
+   *   · verdict eligible -> quarantined, which withdraws the whole source;
+   *   · a second merchant appearing at all.
+   */
+  const db = await published();
+  await db
+    .prepare(
+      `INSERT INTO catalog_source_permission
+         (id, domain, verdict, reason, audited_on, images_permitted)
+       VALUES ('nw', 'northwind.example', 'eligible', 'audited', '2026-11-26', 1)`,
+    )
+    .run();
+
+  const licensed = await new PublicCatalogue(db).cacheEpoch();
+
+  await db
+    .prepare("UPDATE catalog_source_permission SET images_permitted = 0 WHERE id = 'nw'")
+    .run();
+  const revoked = await new PublicCatalogue(db).cacheEpoch();
+  assert.notEqual(revoked, licensed, 'a revoked image licence must change the epoch');
+
+  await db
+    .prepare("UPDATE catalog_source_permission SET verdict = 'quarantined' WHERE id = 'nw'")
+    .run();
+  const quarantined = await new PublicCatalogue(db).cacheEpoch();
+  assert.notEqual(quarantined, revoked, 'a quarantined source must change the epoch');
+
+  await db
+    .prepare(
+      `INSERT INTO catalog_source_permission
+         (id, domain, verdict, reason, audited_on, images_permitted)
+       VALUES ('other', 'other.example', 'eligible', 'audited', '2026-11-26', 1)`,
+    )
+    .run();
+  const two = await new PublicCatalogue(db).cacheEpoch();
+  assert.notEqual(two, quarantined, 'a second licensed source must change the epoch');
+});
+
+test('AND AN UNCHANGED TABLE MINTS THE SAME EPOCH TWICE', async () => {
+  /*
+   * The other half of the requirement, and the one a careless digest fails:
+   * an epoch that moved on every read would be a cache that never hits. This
+   * is also the assertion that would fail if the licence digest depended on
+   * the order `group_concat` happened to return.
+   */
+  const db = await published();
+  for (const id of ['a', 'b', 'c']) {
+    await db
+      .prepare(
+        `INSERT INTO catalog_source_permission
+           (id, domain, verdict, reason, audited_on, images_permitted)
+         VALUES (?, ?, 'eligible', 'audited', '2026-11-26', 1)`,
+      )
+      .bind(id, `${id}.example`)
+      .run();
+  }
+  await applyClassifications(db, { now: new Date(AT), subject: 'brand' });
+
+  const once = await new PublicCatalogue(db).cacheEpoch();
+  const twice = await new PublicCatalogue(db).cacheEpoch();
+  assert.equal(once, twice, 'the epoch moved with nothing changed: the cache would never hit');
+});
+
+test('THE DECIDED_AT LOOKUP IS A SEEK, NOT A 1,016-ROW SCAN', async () => {
+  /*
+   * MIGRATION 0023 IS THE REASON THIS QUESTION IS AFFORDABLE, so the link
+   * between the migration and the query is asserted rather than assumed.
+   * Delete the index and this fails with "SCAN", which is what a thousand
+   * rows per page render looks like in a query plan — on a free tier whose
+   * daily row budget was exhausted on 2026-12-28 (INC-0015).
+   *
+   * The plan is read from the real engine over the real migrations, which is
+   * the only place the index's existence and the query's shape meet.
+   */
+  const db = await published();
+  const plan = db.raw
+    .prepare(`EXPLAIN QUERY PLAN SELECT MAX(decided_at) FROM catalog_classification_override`)
+    .all()
+    .map((row) => String(row.detail))
+    .join(' | ');
+
+  assert.match(
+    plan,
+    /SEARCH .*USING (COVERING )?INDEX catalog_classification_override_decided_at/,
+    `MAX(decided_at) must use 0023's index, not walk the table. Plan: ${plan}`,
+  );
+  assert.doesNotMatch(
+    plan,
+    /SCAN catalog_classification_override\b/,
+    `MAX(decided_at) is scanning the table: ${plan}`,
+  );
+});
+
+test('THE LICENCE ROWS COME BACK IN KEY ORDER, which is why the digest also sorts', async () => {
+  /*
+   * AN ASSUMPTION PINNED, AND A MUTANT DECLARED.
+   *
+   * `group_concat` promises nothing about row order, so the digest sorts the
+   * rows before hashing — otherwise a table whose contents had not changed
+   * could mint a new epoch and throw the whole cache away. That sort is NOT
+   * covered by a mutation test, and the reason is written here rather than
+   * left for someone to discover: removing it changes no observable
+   * behaviour, because `catalog_source_permission` has a TEXT PRIMARY KEY and
+   * SQLite answers this query from that index, in `id` order, no matter what
+   * order the rows were inserted in. Deleting every row and re-entering them
+   * backwards — which is what a re-audit by hand looks like — comes back
+   * identically ordered.
+   *
+   * So this test holds the assumption instead of the sort. If the engine ever
+   * stops answering in key order, this fails and the sort is what will be
+   * keeping the epoch stable. D1 is not this SQLite build, which is the other
+   * reason the sort stays.
+   */
+  const db = await published();
+  for (const [id, domain] of [
+    ['zz-last', 'zeta.example'],
+    ['aa-first', 'alpha.example'],
+    ['mm-middle', 'mu.example'],
+  ]) {
+    await db
+      .prepare(
+        `INSERT INTO catalog_source_permission
+           (id, domain, verdict, reason, audited_on, images_permitted)
+         VALUES (?, ?, 'eligible', 'audited', '2026-11-26', 1)`,
+      )
+      .bind(id, domain)
+      .run();
+  }
+
+  const row = await db
+    .prepare('SELECT group_concat(id, char(31)) AS ids FROM catalog_source_permission')
+    .first();
+  const ids = String(row.ids).split('\u001f');
+  assert.deepEqual(
+    ids,
+    [...ids].sort(),
+    `inserted last-first-middle and read back ${ids.join(',')}: the digest's sort is now load-bearing`,
   );
 });
