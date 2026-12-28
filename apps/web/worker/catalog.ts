@@ -1323,7 +1323,7 @@ function dropGrid(drops: readonly DropRow[], images: ReadonlyMap<string, string>
          */
         `seen at ${was} on ${when(drop.peakObservedAt)}</div>` +
         `<div class="ht-price">${now}<span class="ht-was">${was}</span>` +
-        `<span class="ht-pricenote">as of ${when(drop.lastObservedAt)}</span></div>` +
+        `<span class="ht-pricenote ht-asof">as of ${when(drop.lastObservedAt)}</span></div>` +
         `<div><span class="ht-drop">−${pct}% since we started watching</span></div>` +
         `</li>`
       );
@@ -1982,6 +1982,7 @@ button:active{transform:translateY(1px)}
 .ht-drop-feature{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;align-items:start}
 .ht-drop-lead .ht-grid{grid-template-columns:1fr}
 .ht-drop-lead .ht-shot{aspect-ratio:16/10;max-height:250px}
+.ht-drop-lead .ht-card>a:not(.ht-shot){min-height:0}
 .ht-drop-rest .ht-grid{grid-template-columns:1fr;gap:10px}
 /*
  * THE ROWS ARE DECLARED, not left implicit. A grid-row of 1 / -1 counts to the
@@ -1997,7 +1998,8 @@ button:active{transform:translateY(1px)}
 .ht-drop-rest .ht-card>a:not(.ht-shot){font-size:var(--fs-sm);min-height:0;margin-bottom:3px}
 .ht-drop-rest .ht-meta{font-size:var(--fs-2xs)}
 .ht-drop-rest .ht-price{margin-top:3px;padding-top:0;font-size:var(--fs-ms)}
-.ht-drop-rest .ht-pricenote{display:inline;margin:0 0 0 7px;font-size:var(--fs-2xs);text-transform:none;letter-spacing:.01em}
+.ht-asof{text-transform:none;letter-spacing:.01em}
+.ht-drop-rest .ht-asof{display:inline;margin:0 0 0 7px;font-size:var(--fs-2xs)}
 .ht-rank{border-top:1px solid var(--line);margin-top:clamp(38px,5vw,64px);padding-top:28px}
 .ht-rank ul{list-style:none;padding:0;margin:0;display:grid;gap:.6rem}
 .ht-rank li{padding-left:1.25rem;position:relative;color:var(--muted);line-height:1.5}
