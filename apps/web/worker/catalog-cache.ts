@@ -26,8 +26,39 @@
  * wrong, and a stale entry is unreachable rather than merely old.
  */
 
-/** How long an entry may live even if the generation never moves. */
-const TTL_SECONDS = 3600;
+/*
+ * HOW LONG AN ENTRY MAY LIVE EVEN IF THE GENERATION NEVER MOVES — which is
+ * the ceiling on how long a revoked image licence or a changed
+ * classification can still be visible.
+ *
+ * WHY FIVE MINUTES AND NOT AN HOUR.
+ *
+ * The generation covers everything the twice-daily cron republishes: price
+ * updates, withdrawn offers, product identity. Those cannot go stale here at
+ * all, because a republish changes the key. Two things are NOT covered:
+ *
+ *   - `catalog_source_permission` (the image licence) has no write path in
+ *     the code at all — a revocation is a manual SQL operation, so nothing
+ *     can be invalidated automatically for it.
+ *   - `catalog_classification_override` is upserted by the classifier, which
+ *     updates `decided_at` on an existing row. Catching that exactly needs
+ *     an index on `decided_at` so `MAX(decided_at)` is a lookup rather than a
+ *     1,016-row scan per request. That is a migration, and it is the right
+ *     follow-up; it is not something to apply while the database is refusing
+ *     reads.
+ *
+ * Until then the window is bounded by this number rather than eliminated,
+ * and five minutes is close to free. The reason is arithmetic: at the site's
+ * measured human traffic — roughly 15 visitors a day — visitors could never
+ * exhaust the quota in the first place. What exhausted it was automated:
+ * test sweeps and crawlers, which arrive in bursts against the SAME urls.
+ * Five minutes absorbs a burst as well as an hour does, and a crawl spread
+ * across the day misses either way.
+ *
+ * So the hour bought almost no extra hit rate and cost an hour of possible
+ * staleness on a licence. This is the honest trade, not the generous one.
+ */
+const TTL_SECONDS = 300;
 
 /**
  * A cache miss must never be worse than no cache.
@@ -39,7 +70,7 @@ const TTL_SECONDS = 3600;
  */
 export async function generationScoped<T>(
   name: string,
-  generation: number | null,
+  generation: string | number | null,
   compute: () => Promise<T>,
 ): Promise<T> {
   /*
@@ -110,7 +141,7 @@ function cacheOrNull(): Cache | null {
  */
 export async function generationScopedMap<V>(
   name: string,
-  generation: number | null,
+  generation: string | number | null,
   compute: () => Promise<ReadonlyMap<string, V>>,
 ): Promise<ReadonlyMap<string, V>> {
   const entries = await generationScoped<readonly (readonly [string, V])[]>(

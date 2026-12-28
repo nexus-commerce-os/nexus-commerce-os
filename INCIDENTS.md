@@ -1290,6 +1290,45 @@ established after the fact — Cloudflare reports a daily total, not a
 breakdown — so the split above is reasoning from the shape of the numbers, not a
 measurement, and is stated as such.
 
+**CORRECTION, same day, before any of this reached a visitor.** Point 6 above
+described a cache keyed on the live generation as sufficient, on the reasoning
+that price updates, withdrawn offers and product identity all arrive with a
+republish. **That is wrong, and it was wrong when it was written.**
+
+`catalog_published_product` records which products are published — identity,
+slug, title, category. It does not record prices. Prices, offer states and
+availability live in `catalog_merchant_offer` and are read live at render
+time. Measured: an offer was moved from 19.00 to 9,999.00, the catalogue was
+republished, and the live generation was still 1.
+
+So the cache as first written would have served a stale PRICE — on a site
+whose entire proposition is that the price is the merchant's real one. It was
+found by writing the test that was supposed to confirm the claim; the test
+failed, and the code was what was wrong.
+
+The key now carries `<live_generation>.<import runs>`, both read in one
+statement, with the generation memo primed on the way past so the cost is
+unchanged at one read. Every price change, withdrawal and availability change
+arrives through an import; imports append one row to `catalog_import_run` and
+nothing updates one, so `MAX(rowid)` is an exact and constant-time signal.
+Two tests now require a changed price and a withdrawn offer to reach the page
+with the cache warm and no republish.
+
+Two things remain bounded by the TTL rather than eliminated, and the TTL was
+cut from one hour to five minutes because of them:
+
+- `catalog_classification_override` is upserted, so an edited decision changes
+  no rowid. Catching it exactly needs an index on `decided_at`, which is a
+  migration and the right follow-up.
+- `catalog_source_permission` — the image licence — has no write path in the
+  code at all. A revocation is manual SQL, so nothing could be invalidated
+  automatically even in principle.
+
+Five minutes costs almost nothing here: at the site's measured human traffic,
+roughly fifteen visitors a day, visitors could never exhaust the quota. What
+exhausted it was automated and arrives in bursts against the same urls, and a
+burst is absorbed by five minutes as well as by an hour.
+
 **9. Not changed.** The fall-through to the exported page on a failed read
 stays: it is deliberate, documented and tested, and the two exported products
 are genuine records that survived the source-terms audit. What was wrong was

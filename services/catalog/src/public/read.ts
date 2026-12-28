@@ -532,6 +532,7 @@ export class PublicCatalogue {
    * lifetime that needs no invalidation.
    */
   private liveGenerationOnce: Promise<number | null> | null = null;
+  private cacheEpochOnce: Promise<string | null> | null = null;
 
   /** The generation the public is being served, or null if nothing is. */
   /*
@@ -597,6 +598,70 @@ export class PublicCatalogue {
     if (this.options.pinGeneration !== true) return this.readLiveGeneration();
     this.liveGenerationOnce ??= this.readLiveGeneration();
     return this.liveGenerationOnce;
+  }
+
+  /*
+   * EVERYTHING A CACHE KEY HAS TO NOTICE, IN ONE ROW.
+   *
+   * The generation ALONE IS NOT ENOUGH, and assuming it was is the mistake
+   * this method exists to correct. `catalog_published_product` records which
+   * products are published — their identity, slug, title, category. It does
+   * NOT record prices. Prices, offer states and availability live in
+   * `catalog_merchant_offer` and are read live at render time, so changing a
+   * price and republishing leaves the generation exactly where it was. That
+   * was measured, not assumed: after an offer went from 19.00 to 9,999.00 and
+   * the catalogue was republished, the live generation was still 1.
+   *
+   * A cache keyed on the generation alone would therefore serve a stale PRICE
+   * until its entry expired — on a site whose entire proposition is that the
+   * price is the merchant's real one.
+   *
+   * `catalog_import_run` closes it. Every price, every withdrawn offer and
+   * every availability change arrives through an import, imports append one
+   * row each, and nothing ever updates one. `MAX(rowid)` on an append-only
+   * table is a constant-time lookup, so this costs nothing to ask.
+   *
+   * WHAT IS STILL NOT COVERED, stated rather than glossed:
+   *
+   *   - `catalog_classification_override` is upserted, so an edited decision
+   *     changes no rowid. Catching it exactly needs an index on `decided_at`.
+   *   - `catalog_source_permission` — the image licence — has no write path
+   *     in the code at all; a revocation is manual SQL, so nothing could be
+   *     invalidated automatically even in principle.
+   *
+   * Those two remain bounded by the cache TTL rather than eliminated.
+   */
+  async cacheEpoch(): Promise<string | null> {
+    if (this.options.pinGeneration !== true) return this.readCacheEpoch();
+    this.cacheEpochOnce ??= this.readCacheEpoch();
+    return this.cacheEpochOnce;
+  }
+
+  private async readCacheEpoch(): Promise<string | null> {
+    const row = await this.db
+      .prepare(
+        `SELECT (SELECT live_generation FROM catalog_publication_pointer WHERE id = 1) AS gen,
+                (SELECT COALESCE(MAX(rowid), 0) FROM catalog_import_run) AS imports`,
+      )
+      .first<{ gen: number | null; imports: number | null }>();
+    const generation = row?.gen;
+    if (generation === null || generation === undefined) {
+      /*
+       * Nothing live. The caller must not cache, and priming the generation
+       * memo with null is correct — it is the same answer liveGeneration()
+       * would have read.
+       */
+      if (this.options.pinGeneration === true) this.liveGenerationOnce ??= Promise.resolve(null);
+      return null;
+    }
+    const gen = exactInteger(generation, 'live_generation');
+    /*
+     * The generation memo is PRIMED here, so a page that asks for the epoch
+     * and then renders does not pay for the pointer twice. One statement
+     * answers both questions.
+     */
+    if (this.options.pinGeneration === true) this.liveGenerationOnce ??= Promise.resolve(gen);
+    return `${gen}.${exactInteger(row?.imports ?? 0, 'import runs')}`;
   }
 
   private async readLiveGeneration(): Promise<number | null> {
