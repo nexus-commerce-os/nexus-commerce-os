@@ -90,7 +90,7 @@ export function SiteFooter({ note }: SiteFooterProps) {
       note={
         <>
           A pure referral and affiliate intelligence layer. Codename NEXUS — the internal
-          architecture name; HonestTotal is the public brand. Illustrative figures shown.
+          architecture name; HonestTotal is the public brand.
         </>
       }
       columns={COLUMNS}

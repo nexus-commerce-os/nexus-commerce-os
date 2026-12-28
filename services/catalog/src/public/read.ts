@@ -473,6 +473,85 @@ export class PublicCatalogue {
   }
 
   /** The categories that actually have published products, with counts. */
+  /**
+   * CATEGORIES, WITH A REAL COUNT AND ONE PICTURE EACH.
+   *
+   * The hub used to be a row of words. A shopper arriving on the home page
+   * could read "Accessories (18)" and still not know what was in it, so the
+   * first thing most of them did was leave. A tile needs a photograph, and a
+   * photograph needs the same licence gate as everywhere else — so the gate
+   * is in this SQL, not in the renderer, exactly as licensedImagesForSlugs
+   * puts it in its own.
+   *
+   * THE SLUG AND THE IMAGE COME FROM ONE ROW. Writing
+   * `MIN(slug), MIN(image_url)` would have been the obvious thing and it is
+   * wrong: two independent minima can land on two different products, so the
+   * tile would carry one product's photograph under another product's link.
+   * Concatenating them makes the pair atomic. A newline is the separator
+   * because a slug is [a-z0-9-] and a URL has no newline in it, and because
+   * it sorts below every character a slug can hold — so the minimum of the
+   * pair is the minimum of the slug, with its own image attached.
+   *
+   * A category whose products have no licensed photograph still comes back,
+   * with image null. It is a real category with a real count, and dropping
+   * it would hide products from the catalogue to make a grid look tidier.
+   */
+  async categoryShowcase(): Promise<
+    readonly {
+      slug: string;
+      name: string;
+      count: number;
+      heroSlug: string | null;
+      heroImage: string | null;
+    }[]
+  > {
+    const live = await this.liveGeneration();
+    if (live === null) return [];
+    const rows = await this.db
+      .prepare(
+        `WITH licensed AS (
+            SELECT po.product_id AS product_id, MIN(o.image_url) AS image_url
+              FROM catalog_product_offer AS po
+              JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
+              JOIN catalog_merchant AS m ON m.id = o.merchant_id
+              JOIN catalog_source_permission AS sp ON sp.id = m.id
+             WHERE o.state = 'active'
+               AND m.relationship = 'approved'
+               AND sp.verdict = 'eligible'
+               AND sp.images_permitted = 1
+               AND o.image_url IS NOT NULL
+               AND o.image_url LIKE 'https://%'
+             GROUP BY po.product_id
+          )
+          SELECT ${EFFECTIVE_CATEGORY('p')} AS effective_category,
+                 COALESCE(c.name, ${EFFECTIVE_CATEGORY('p')}) AS name,
+                 COUNT(*) AS n,
+                 MIN(CASE WHEN l.image_url IS NOT NULL
+                          THEN p.slug || CHAR(10) || l.image_url END) AS hero
+            FROM catalog_published_product AS p
+            ${CATEGORY_OVERRIDE_JOIN('p')}
+            LEFT JOIN catalog_category AS c ON c.slug = ${EFFECTIVE_CATEGORY('p')}
+            LEFT JOIN licensed AS l ON l.product_id = p.product_id
+           WHERE ${LIVE_WINDOW} AND ${EFFECTIVE_CATEGORY('p')} IS NOT NULL
+             AND ${EFFECTIVE_CATEGORY('p')} <> ''
+           GROUP BY ${EFFECTIVE_CATEGORY('p')}, COALESCE(c.name, ${EFFECTIVE_CATEGORY('p')})
+           ORDER BY n DESC, name`,
+      )
+      .bind(live, live)
+      .all<Record<string, unknown>>();
+    return rows.results.map((row) => {
+      const pair = row.hero === null || row.hero === undefined ? null : String(row.hero);
+      const cut = pair === null ? -1 : pair.indexOf('\n');
+      return {
+        slug: String(row.effective_category),
+        name: String(row.name),
+        count: exactInteger(row.n, 'count'),
+        heroSlug: pair === null || cut < 0 ? null : pair.slice(0, cut),
+        heroImage: pair === null || cut < 0 ? null : pair.slice(cut + 1),
+      };
+    });
+  }
+
   async categories(): Promise<readonly { slug: string; name: string; count: number }[]> {
     const live = await this.liveGeneration();
     if (live === null) return [];

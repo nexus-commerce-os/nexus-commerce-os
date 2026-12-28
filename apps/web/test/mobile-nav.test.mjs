@@ -113,3 +113,81 @@ test('a phone with no JavaScript still receives the panel', () => {
   assert.match(home, /Loading the catalogue…/, 'the pre-fetch state says loading');
   assert.match(home, /\{live\.state === 'ready' \? stat\.v : '—'\}/, 'and shows no number yet');
 });
+
+/* ------------------------------------- the worker's two bars, on a phone ---
+ * The catalogue pages are rendered by the Worker, which has its own header
+ * nav and its own fixed bottom bar. Below 760px both were on screen: the
+ * stylesheet hid the top nav's links from the fourth onwards, which left
+ * Home, Products and Categories visible above while Home, Browse and
+ * Categories sat in the bar below. Three destinations, twice, in two
+ * different visual languages, on the smallest screen the site has.
+ *
+ * The position-based rule was the trap. It was correct only for a list of
+ * exactly five whose first three happened to match the bar's first three,
+ * so any edit to either list would reintroduce the duplication with nothing
+ * failing. These assert the derivation instead of the outcome.
+ */
+
+const worker = read('worker', 'catalog.ts');
+
+test('THE PHONE SHOWS EACH DESTINATION ONCE, not twice', () => {
+  const mobile = worker.match(/@media \(max-width:760px\)\{[\s\S]*?\n\}/);
+  assert.ok(mobile, 'the 760px block must exist');
+  assert.match(
+    mobile[0],
+    /\.ht-nav a\[data-bar\]\{display:none\}/,
+    'every top link the bottom bar carries must be hidden where the bar appears',
+  );
+  assert.ok(
+    !/nth-of-type/.test(mobile[0]),
+    'and it must not be done by position, which is only right by coincidence',
+  );
+  assert.match(
+    mobile[0],
+    /\.ht-bottom\{display:flex/,
+    'the bar must appear at the same width the links disappear, or there is a gap with neither',
+  );
+});
+
+test('the flag that hides a link is the SAME flag that draws the bar', () => {
+  assert.match(worker, /const DESTINATIONS:/, 'one list, not two');
+  assert.match(
+    worker,
+    /item\.bar === undefined \? '' : ' data-bar="1"'/,
+    'the top nav marks exactly what the bar carries',
+  );
+  assert.match(
+    worker,
+    /DESTINATIONS\.filter\(\(item\) => item\.bar !== undefined\)/,
+    'and the bar is built from the same flag',
+  );
+});
+
+test('ONE DESTINATION IS NOT IN THE BAR, and so survives on a phone', () => {
+  /*
+   * If the bar carried everything, the whole top nav would vanish below
+   * 760px and "How we rank" — the page the site's entire argument rests on
+   * — would be unreachable from the header. The theme toggle would also be
+   * left alone in an empty bar.
+   */
+  const list = worker.match(/const DESTINATIONS:[\s\S]*?\n\];/)[0];
+  const total = [...list.matchAll(/href: '/g)].length;
+  const inBar = [...list.matchAll(/bar: \{/g)].length;
+  assert.equal(total, 5, 'five destinations');
+  assert.equal(inBar, 4, 'four of them in the bar');
+  assert.match(
+    list,
+    /\{ href: '\/how-we-rank', label: 'How we rank' \}/,
+    'and that one is the fifth',
+  );
+});
+
+test('the bar keeps its 44px targets and clears the home indicator', () => {
+  const mobile = worker.match(/@media \(max-width:760px\)\{[\s\S]*?\n\}/)[0];
+  assert.match(mobile, /\.ht-bottom a\{[^}]*min-height:44px/, 'WCAG 2.2 target size');
+  assert.match(
+    mobile,
+    /env\(safe-area-inset-bottom\)/,
+    'and it must sit above the home indicator, not under it',
+  );
+});

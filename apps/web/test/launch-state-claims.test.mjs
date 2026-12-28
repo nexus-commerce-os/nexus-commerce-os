@@ -289,3 +289,81 @@ test('a sort that is not offered is not described as available', () => {
     'the delivered-total sort must be described as absent while it is absent',
   );
 });
+
+/*
+ * AND THE FALLBACK PAGE MUST NOT OVERCLAIM EITHER.
+ *
+ * The exported home page is what the Worker serves when the catalogue
+ * cannot be read, so it is the one page a visitor sees on our worst day.
+ * It carried three sentences that had quietly expired.
+ *
+ * "Price and shipping normalised" was the serious one. No merchant in the
+ * feed states shipping, so there is nothing to normalise; the claim says
+ * the site did arithmetic it did not do, and it contradicts the same
+ * page's own promise to say when shipping is unknown. The other two were
+ * stale rather than false when written: the footer disclaimed every figure
+ * on the site as illustrative, on pages whose figures are now read from
+ * the database, and the disclosure page's own footer said there were no
+ * active partnerships four weeks after one was approved.
+ *
+ * A footer sentence is the easiest thing in a codebase to leave behind,
+ * because nobody reads a footer while reviewing a feature.
+ */
+
+const EXPIRED = [
+  /* The claim this site may never make. */
+  'shipping normalised',
+  'shipping normalized',
+  /* A blanket disclaimer over figures that are now real. */
+  'illustrative figures shown',
+  /* Untrue since 27 November 2026. */
+  'no active partnerships',
+];
+
+/*
+ * TWO PHRASES WERE TRIED HERE AND WITHDRAWN, which is worth recording so
+ * nobody adds them back believing they were simply forgotten.
+ *
+ * "price and shipping" caught the FAQ saying a result is unflattering
+ * "because of the merchant's own price and shipping, both of which they
+ * control" — true, and about the merchant's figures rather than ours.
+ *
+ * "no live data" caught /for-developers labelling its terminal mock an
+ * "illustrative exchange, no live data". That is the disclosure working.
+ * Banning it would have deleted a true label to satisfy a string match,
+ * which is how a test starts making a site less honest instead of more.
+ */
+
+test('NO EXPIRED CLAIM SURVIVES IN THE EXPORTED PAGES, footers included', () => {
+  /*
+   * This walks components as well as pages. The stale sentences lived in
+   * SiteFooter, which is not under src/app at all, so the existing walk
+   * would have reported a clean run over a site that was still saying it.
+   */
+  const COMPONENTS = fileURLToPath(new URL('../src/components', import.meta.url));
+  const files = [...pages(), ...pages(COMPONENTS, [])];
+  const offenders = [];
+  for (const path of files) {
+    const text = prose(path).toLowerCase().replace(/\s+/g, ' ');
+    for (const phrase of EXPIRED) {
+      if (text.includes(phrase))
+        offenders.push(`${basename(dirname(path))}/${basename(path)}: "${phrase}"`);
+    }
+  }
+  assert.deepEqual(offenders, [], 'these claims expired:\n  ' + offenders.join('\n  '));
+});
+
+test('and the fallback states the rules the catalogue ACTUALLY enforces', () => {
+  /*
+   * Deleting the false line is half the fix. If the panel simply lost a
+   * rule, the page would stop telling a visitor the thing that protects
+   * them — that an unknown shipping cost is disclosed rather than dropped
+   * from a total. So assert the replacement is present, not just that the
+   * old text is gone.
+   */
+  const home = prose(join(APP, 'page.tsx'));
+  assert.match(home, /the price is the one the merchant published/i, 'the published-price rule');
+  assert.match(home, /shipping counts only where it is stated/i, 'the shipping rule');
+  assert.match(home, /commission is not an input to ranking/i, 'the commission rule');
+  assert.match(home, /an offer we could not verify is not listed/i, 'the verification rule');
+});

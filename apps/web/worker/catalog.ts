@@ -288,7 +288,24 @@ export async function handleCatalogPage(
   const isCategories = url.pathname === '/categories' || url.pathname === '/categories/';
   const isDrops = url.pathname === '/price-drops' || url.pathname === '/price-drops/';
   const isDetail = url.pathname.startsWith('/products/') && !isList && categorySlug === null;
-  if (!isList && !isDetail && categorySlug === null && !isCategories && !isDrops) return null;
+  /*
+   * THE HOME PAGE MOVES HERE FROM THE EXPORTED SITE.
+   *
+   * It was `out/index.html`, a build-time file, which is why it carried its
+   * own navigation — `Products | How it works | Commission-blind | Verified
+   * savings | For developers | FAQ | Join the waitlist` — while every
+   * catalogue page carried `Home | Products | Categories | Price drops | How
+   * we rank`, and why its catalogue counts were fetched by script, so a
+   * crawler with no JavaScript read "Loading the catalogue…" on a site with
+   * 217 published products.
+   *
+   * Both of those are one fact: a static file cannot see the database. The
+   * exported page stays on disk and still serves whenever this render cannot
+   * be made honestly, which is the same fallback the listing already uses.
+   */
+  const isHome = url.pathname === '/' || url.pathname === '';
+  if (!isList && !isDetail && categorySlug === null && !isCategories && !isDrops && !isHome)
+    return null;
 
   if (env.CATALOG === undefined) {
     if (await exportedPageExists(request, env)) return null;
@@ -334,6 +351,67 @@ export async function handleCatalogPage(
         images = new Map();
       }
       return page(renderDrops(drops, images), nonce, 200, DROPS_META);
+    }
+
+    if (isHome) {
+      const [summary, listed, categories] = await Promise.all([
+        catalogue.summary({ withWatchdog: false }),
+        /*
+         * More than are shown, because variants are collapsed below and a
+         * catalogue with six colours of one speaker would otherwise fill the
+         * page with one product.
+         */
+        catalogue.list({ limit: 48, offset: 0 }),
+        /*
+         * Ordered by how many products are in each, not alphabetically.
+         * `categories()` sorts by name, and the home page took the first
+         * ten of that — so a shopper was offered "Alarm System (1)" and
+         * "Series 7 (1)" while Headphones (33), Speakers (26) and Earbuds
+         * (24) were off the end of the list. It also carries one licensed
+         * photograph per category, so the hub can be looked at rather than
+         * read.
+         */
+        catalogue.categoryShowcase(),
+      ]);
+      /*
+       * AN EMPTY CATALOGUE IS NOT A HOME PAGE. If the database answers zero —
+       * genuinely empty, or a read that failed and was caught — the exported
+       * page serves instead. Nothing here invents a count.
+       */
+      if (summary.products === 0 && (await exportedPageExists(request, env))) {
+        return null;
+      }
+      const families = await catalogue.classifications(
+        'family',
+        listed.items.map((item) => item.productId),
+      );
+      const brandOverrides = await catalogue.classifications(
+        'brand',
+        listed.items.map((item) => item.productId),
+      );
+      const drops = await verifiedDrops(catalogue);
+      const dropRows = await catalogue.priceDrops(8);
+      let dropImages: ReadonlyMap<string, string> = new Map();
+      try {
+        dropImages = await catalogue.licensedImagesForSlugs(dropRows.map((row) => row.slug));
+      } catch {
+        dropImages = new Map();
+      }
+      return page(
+        renderHome({
+          summary,
+          items: listed.items,
+          families,
+          brandOverrides,
+          drops,
+          dropRows,
+          dropImages,
+          categories,
+        }),
+        nonce,
+        200,
+        HOME_META,
+      );
     }
 
     if (isList) {
@@ -1115,6 +1193,13 @@ function categoriesMeta(
   };
 }
 
+const HOME_META: PageMeta = {
+  title: 'Save first. We earn later.',
+  description:
+    'A price comparison that records what merchants publish, shows the dates it saw them, and never lets a commission change where a product ranks.',
+  canonical: `${ORIGIN}/`,
+};
+
 const DROPS_META: PageMeta = {
   title: 'Verified price drops',
   description:
@@ -1189,27 +1274,27 @@ function renderCategories(
  * against a recommended retail price, and NOT a comparison with any other
  * seller — none of those are things this catalogue knows.
  */
-function renderDrops(
-  drops: readonly {
-    slug: string;
-    title: string;
-    brand: string | null;
-    currency: string;
-    previousMinor: number;
-    currentMinor: number;
-    peakObservedAt: string;
-    lastObservedAt: string;
-  }[],
-  images: ReadonlyMap<string, string> = new Map(),
-): string {
-  if (drops.length === 0) {
-    return (
-      `<h1>Verified price drops</h1>` +
-      `<div class="ht-empty"><strong>No published product's price has fallen since we started watching.</strong>` +
-      `This is a real answer, not a missing one: every published offer is either at the first price we recorded or above it. ` +
-      `The page will fill as prices move.</div>`
-    );
-  }
+/** A row of `priceDrops()`, named so the home page can take the same shape. */
+interface DropRow {
+  readonly slug: string;
+  readonly title: string;
+  readonly brand: string | null;
+  readonly currency: string;
+  readonly previousMinor: number;
+  readonly currentMinor: number;
+  readonly peakObservedAt: string;
+  readonly lastObservedAt: string;
+}
+
+/*
+ * THE GRID ALONE, with no heading of its own.
+ *
+ * Split out of `renderDrops` for the home page, which shows four of these
+ * under an `<h2>`. The alternative was a `heading: false` argument, which
+ * would have left one function rendering two different documents; this way
+ * the page that owns the heading writes it, and there is only ever one `<h1>`.
+ */
+function dropGrid(drops: readonly DropRow[], images: ReadonlyMap<string, string>): string {
   const dropCards = drops
     .map((drop) => {
       const pct = Math.round(((drop.previousMinor - drop.currentMinor) / drop.previousMinor) * 100);
@@ -1238,16 +1323,31 @@ function renderDrops(
          */
         `seen at ${was} on ${when(drop.peakObservedAt)}</div>` +
         `<div class="ht-price">${now}<span class="ht-was">${was}</span>` +
-        `<span class="ht-pricenote">as of ${when(drop.lastObservedAt)}</span></div>` +
+        `<span class="ht-pricenote ht-asof">as of ${when(drop.lastObservedAt)}</span></div>` +
         `<div><span class="ht-drop">−${pct}% since we started watching</span></div>` +
         `</li>`
       );
     })
     .join('');
+  return `<ul class="ht-grid">${dropCards}</ul>`;
+}
+
+function renderDrops(
+  drops: readonly DropRow[],
+  images: ReadonlyMap<string, string> = new Map(),
+): string {
+  if (drops.length === 0) {
+    return (
+      `<h1>Verified price drops</h1>` +
+      `<div class="ht-empty"><strong>No published product's price has fallen since we started watching.</strong>` +
+      `This is a real answer, not a missing one: every published offer is either at the first price we recorded or above it. ` +
+      `The page will fill as prices move.</div>`
+    );
+  }
   return (
     `<h1>Verified price drops</h1>` +
     `<p class="ht-lede">Every product below is one whose price <strong>this pipeline watched fall</strong>: a price we recorded, a lower one we recorded later, with the dates we saw each. These are not merchant-announced discounts, and they are not compared against any recommended retail price — only against what we ourselves observed.</p>` +
-    `<ul class="ht-grid">${dropCards}</ul>`
+    dropGrid(drops, images)
   );
 }
 
@@ -1564,7 +1664,7 @@ ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''
  * THE PHOTO TILE STAYS LIGHT IN DARK MODE, and that is deliberate.
  *
  * A merchant's product photograph is shot on white and usually delivered as a
- * PNG with a transparent background. Put one on #0a0e0c and a black pair of
+ * PNG with a transparent background. Put one on #092c25 and a black pair of
  * earbuds becomes a black rectangle — the page is darker and the product is
  * invisible. The tile is a window onto someone else's picture, not a surface
  * of ours, so it keeps the backdrop the picture was made for.
@@ -1572,14 +1672,28 @@ ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''
  * Slightly off-white rather than #fff: at this size a pure white block beside
  * a dark card reads as a hole punched in the page.
  */
-const DARK_TOKENS = `--paper:#0a0e0c;--card:#111815;--ink:#e9efea;--muted:#a9b6af;--line:#1d2622;--line-strong:#2a342e;
---accent:#2bd48f;--btn-primary-bg:#2bd48f;--accent-ink:#8ce9c4;--accent-wash:#0f241c;
+const DARK_TOKENS = `--paper:#092c25;--card:#0e3a30;--ink:#e4f2eb;--muted:#9cbdb0;--line:#14473b;--line-strong:#1c5a4a;
+--accent:#2fd39a;--btn-primary-bg:#2fd39a;--accent-ink:#9fe9cc;--accent-wash:#0c3a2e;
 --amber:#e4a94a;--amber-ink:#e4a94a;--amber-wash:#241b0c;
 --danger:#e5695b;--danger-ink:#f2a89e;--danger-wash:#241110;
 --e1:0 1px 2px rgba(0,0,0,.5),0 2px 4px -2px rgba(0,0,0,.4);
 --e2:0 1px 2px rgba(0,0,0,.5),0 10px 24px -10px rgba(0,0,0,.7),0 24px 48px -28px rgba(0,0,0,.8);
 --surface-hi:inset 0 1px 0 rgba(255,255,255,.06);
---shot-bg:#eef1ec`;
+/*
+ * THE PRODUCT TILE STAYS PURE WHITE IN DARK MODE, and that is not an
+ * oversight. It was #f3f7f3, a pale mint that sat better against the jade
+ * page — until a merchant photograph with an opaque white background
+ * landed next to two with transparency. The transparent ones took the
+ * mint; the opaque one drew its own white rectangle inside the tile, so
+ * one of three thumbnails had a visible box around it.
+ *
+ * We do not control which images carry an alpha channel, and we may not
+ * edit a licensed photograph to find out. Matching the tile to the
+ * background these photographs are actually shot on is the only version
+ * that looks deliberate for every image in the feed rather than for the
+ * ones that happen to be cut out.
+ */
+--shot-bg:#ffffff`;
 
 const DARK_TOKENS_RULE =
   `:root[data-theme='dark']{${DARK_TOKENS}}\n` +
@@ -1649,44 +1763,56 @@ function pathOfCanonical(canonical: string): string {
   }
 }
 
-function navLinks(canonical: string): string {
-  const path = pathOfCanonical(canonical);
-  const items: readonly { href: string; label: string }[] = [
-    { href: '/', label: 'Home' },
-    { href: '/products', label: 'Products' },
-    { href: '/categories', label: 'Categories' },
-    { href: '/price-drops', label: 'Price drops' },
-    { href: '/how-we-rank', label: 'How we rank' },
-  ];
-  return items
-    .map((item) => {
-      const current =
-        item.href === '/' ? path === '/' : path === item.href || path.startsWith(`${item.href}/`);
-      return `<a href="${item.href}"${current ? ' aria-current="page"' : ''}>${item.label}</a>`;
-    })
-    .join('');
+/*
+ * EVERY DESTINATION, DECLARED ONCE.
+ *
+ * `bar` marks the ones the mobile bottom bar carries. That single flag
+ * drives both navigations, which is the point: on a phone the top nav used
+ * to keep its first three links while the bottom bar showed four, so Home,
+ * Products and Categories were on screen twice at once in two different
+ * visual languages. Hiding the first three by position would have fixed
+ * the symptom and drifted the moment either list changed — add a fifth
+ * destination to the bar and the top nav would start repeating it again,
+ * silently. Deriving it from the flag means the top nav stops repeating
+ * whatever the bar is actually carrying, today and after the next edit.
+ */
+const DESTINATIONS: readonly {
+  href: string;
+  label: string;
+  bar?: { label: string; mark: string };
+}[] = [
+  { href: '/', label: 'Home', bar: { label: 'Home', mark: '⌂' } },
+  { href: '/products', label: 'Products', bar: { label: 'Browse', mark: '▦' } },
+  { href: '/categories', label: 'Categories', bar: { label: 'Categories', mark: '☰' } },
+  { href: '/price-drops', label: 'Price drops', bar: { label: 'Drops', mark: '↓' } },
+  { href: '/how-we-rank', label: 'How we rank' },
+];
+
+/* One current-page rule, so the two bars can never disagree about where
+ * the visitor is. */
+function isCurrent(path: string, href: string): boolean {
+  return href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`);
 }
 
-/*
- * The mobile bottom bar: the same four destinations the brief names, drawn
- * from the same current-page rule as the top nav so the two can never
- * disagree about where the visitor is.
- */
+function navLinks(canonical: string): string {
+  const path = pathOfCanonical(canonical);
+  return DESTINATIONS.map((item) => {
+    const current = isCurrent(path, item.href) ? ' aria-current="page"' : '';
+    /* Read by the stylesheet at the width where the bottom bar appears. */
+    const dup = item.bar === undefined ? '' : ' data-bar="1"';
+    return `<a href="${item.href}"${current}${dup}>${item.label}</a>`;
+  }).join('');
+}
+
 function bottomNav(canonical: string): string {
   const path = pathOfCanonical(canonical);
-  const items: readonly { href: string; label: string; mark: string }[] = [
-    { href: '/', label: 'Home', mark: '⌂' },
-    { href: '/products', label: 'Browse', mark: '▦' },
-    { href: '/categories', label: 'Categories', mark: '☰' },
-    { href: '/price-drops', label: 'Drops', mark: '↓' },
-  ];
-  return items
+  return DESTINATIONS.filter((item) => item.bar !== undefined)
     .map((item) => {
-      const current =
-        item.href === '/' ? path === '/' : path === item.href || path.startsWith(`${item.href}/`);
+      const bar = item.bar as { label: string; mark: string };
+      const current = isCurrent(path, item.href) ? ' aria-current="page"' : '';
       return (
-        `<a href="${item.href}"${current ? ' aria-current="page"' : ''}>` +
-        `<b aria-hidden="true">${item.mark}</b>${item.label}</a>`
+        `<a href="${item.href}"${current}>` +
+        `<b aria-hidden="true">${bar.mark}</b>${bar.label}</a>`
       );
     })
     .join('');
@@ -1715,11 +1841,11 @@ const STYLE = `
  */
 :root{
 color-scheme:light dark;
---paper:#f5f7f4;--card:#fff;--ink:#111a16;--muted:#434e4a;--line:#dce3dd;--line-strong:#c4cdc6;
+--paper:#fafaf5;--card:#ffffff;--ink:#14201d;--muted:#4a5a54;--line:#e2e8e2;--line-strong:#c9d4cd;
 /* The backdrop behind a product photograph. See DARK_TOKENS for why it is
    its own token and not --paper. */
---shot-bg:#fff;
---accent:#0e9f6e;--btn-primary-bg:#1fbe80;--accent-ink:#0a5c41;--accent-wash:#e4f3ec;
+--shot-bg:#ffffff;
+--accent:#079669;--btn-primary-bg:#079669;--accent-ink:#065c44;--accent-wash:#e4f2eb;
 --amber:#b8791a;--amber-ink:#6d460b;--amber-wash:#f6ecd8;
 --danger:#b23b2e;--danger-ink:#7d2317;--danger-wash:#f4e1de;
 --e1:0 1px 2px rgba(17,26,22,.05),0 2px 4px -2px rgba(17,26,22,.06);
@@ -1758,6 +1884,127 @@ button:active{transform:translateY(1px)}
 .ht-chips a{display:inline-block;padding:7px 14px;border:1px solid var(--line);border-radius:999px;background:var(--card);text-decoration:none;color:var(--muted);font-weight:500;transition:all var(--speed)}
 .ht-chips a:hover{color:var(--ink);border-color:var(--line-strong);box-shadow:var(--e1)}
 .ht-chips a[aria-current=true]{border-color:transparent;background:var(--accent-wash);color:var(--accent-ink);font-weight:650}
+/*
+ * THE HOME PAGE COMPOSITION.
+ *
+ * Two columns on a desktop: what we promise on the left, what we sell on the
+ * right. The right-hand side is three real products, because a shopping site
+ * whose first screen holds no product is a brochure. Below it each idea gets
+ * a band of its own — categories, falls we recorded, newly verified stock.
+ *
+ * Mobile is NOT this stacked. The two columns become one, the three-product
+ * composition becomes a single wide shot, and the category grid becomes a
+ * row you swipe. Stacking a desktop hero on a phone buries the first product
+ * under a screen and a half of words.
+ */
+.ht-stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:clamp(22px,3.5vw,52px);align-items:start;padding:clamp(12px,1.7vw,22px) 0 clamp(14px,1.8vw,24px)}
+.ht-stage-say{min-width:0}
+.ht-kicker{font-size:var(--fs-2xs);letter-spacing:.14em;text-transform:uppercase;color:var(--accent-ink);font-weight:650;margin:0 0 11px}
+.ht-stage h1{font-size:clamp(2rem,3.9vw,3.1rem);line-height:1.05;letter-spacing:-.034em;margin:0 0 14px;font-weight:720}
+.ht-stage .ht-lede{max-width:42ch;margin:0 0 20px;font-size:var(--fs-md)}
+.ht-search-big{margin:0 0 16px;max-width:34rem}
+.ht-search-big input[type=search]{padding:13px 16px;font-size:var(--fs-ms)}
+.ht-search-big button{padding:13px 22px}
+.ht-assure{list-style:none;padding:0;margin:0;display:grid;gap:7px;font-size:var(--fs-sm);color:var(--muted)}
+.ht-assure li{padding-left:22px;position:relative}
+.ht-assure li::before{content:"";position:absolute;left:1px;top:.34em;width:11px;height:6px;border-left:2px solid var(--accent);border-bottom:2px solid var(--accent);transform:rotate(-45deg)}
+.ht-stage-show{display:grid;gap:12px;min-width:0}
+.ht-stage-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;list-style:none;padding:0;margin:0}
+.ht-thumb{display:block;aspect-ratio:4/3;border-radius:calc(var(--r) - 4px);overflow:hidden;background:var(--shot-bg);border:1px solid var(--line);box-shadow:var(--e1);transition:transform var(--speed),box-shadow var(--speed)}
+.ht-thumb:hover{transform:translateY(-2px);box-shadow:var(--e2)}
+.ht-thumb img{width:100%;height:100%;object-fit:contain;padding:11%}
+.ht-tile-lead .ht-tile-shot{aspect-ratio:16/11}
+/*
+ * THE CAPTION SITS BELOW THE PHOTOGRAPH, NOT ON IT.
+ *
+ * The first version laid white text over a gradient on the product shot, the
+ * way a lifestyle photograph carries a headline. These are not lifestyle
+ * photographs: a merchant's product shot is a dark object on a white or
+ * transparent ground, so white-on-gradient fell to roughly the contrast of
+ * grey on white over the bright half of every tile and the product name was
+ * unreadable. A solid surface under the photograph gives the same ink on the
+ * same card as the rest of the site — a ratio we have measured — and it
+ * cannot vary with the picture behind it.
+ */
+.ht-tile{position:relative;display:grid;grid-template-rows:1fr auto;border-radius:var(--r);overflow:hidden;background:var(--card);border:1px solid var(--line);box-shadow:var(--e1);text-decoration:none;color:var(--ink);isolation:isolate;transition:transform var(--speed),box-shadow var(--speed)}
+.ht-tile:hover{transform:translateY(-3px);box-shadow:var(--e2)}
+.ht-tile-shot{position:relative;display:block;min-height:0;background:var(--shot-bg);border-bottom:1px solid var(--line)}
+.ht-tile-shot img{width:100%;height:100%;object-fit:contain;padding:9%}
+.ht-tile-say{position:relative;z-index:1;display:grid;gap:3px;padding:11px 13px;background:var(--card);color:var(--ink)}
+.ht-tile-name{font-size:var(--fs-sm);font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ht-tile-price{font-size:var(--fs-md);font-weight:700;line-height:1.25}
+/*
+ * THE WHOLE PRICE STATEMENT, ON ONE LINE.
+ *
+ * cardPrice() emits three things: the figure, whether it is the item price
+ * or the lowest of several, and — when no offer states delivery — "Shipping
+ * not stated". The first version of this tile hid the last two to win back
+ * vertical room, which would have put a bare figure under a product on the
+ * first screen of the site: exactly the implied total the ranking rules
+ * promise we never show. They are laid out inline instead, so the claim is
+ * complete and costs one line rather than three.
+ */
+.ht-tile-say .ht-pricenote,.ht-tile-say .ht-unknown{display:inline;font-size:var(--fs-2xs);font-weight:500;margin-left:6px;padding:0;background:none;border:none}
+.ht-tile-say .ht-pricenote{color:var(--muted);text-transform:none;letter-spacing:0}
+.ht-tile-say .ht-unknown{color:var(--amber-ink)}
+.ht-tile-cut{position:absolute;top:10px;left:10px;z-index:1}
+.ht-stats{display:flex;flex-wrap:wrap;gap:6px 18px;padding:11px 15px;margin:18px 0 0;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi);font-size:var(--fs-sm);color:var(--muted)}
+.ht-stats strong{color:var(--ink);font-variant-numeric:tabular-nums;font-weight:680}
+.ht-stats>span{white-space:nowrap}
+.ht-sec{margin:clamp(24px,2.7vw,36px) 0 0}
+.ht-sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;margin:0 0 16px}
+.ht-sec-head h2{margin:0 0 4px}
+.ht-sec-head .ht-lede{margin:0;font-size:var(--fs-ms)}
+.ht-more{font-size:var(--fs-sm);font-weight:620;color:var(--accent-ink);text-decoration:none;white-space:nowrap;padding:7px 14px;border:1px solid var(--line);border-radius:999px;background:var(--card);transition:border-color var(--speed),box-shadow var(--speed)}
+.ht-more:hover{border-color:var(--accent);box-shadow:var(--e1)}
+.ht-more::after{content:" \\2192"}
+.ht-cats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;list-style:none;padding:0;margin:0}
+.ht-cat{position:relative;display:grid;grid-template-rows:1fr auto;aspect-ratio:1/1;border-radius:var(--r);overflow:hidden;border:1px solid var(--line);background:var(--card);box-shadow:var(--e1);text-decoration:none;color:var(--ink);transition:transform var(--speed),box-shadow var(--speed)}
+.ht-cat:hover{transform:translateY(-3px);box-shadow:var(--e2)}
+.ht-cat-shot{position:relative;display:block;min-height:0;background:var(--shot-bg)}
+.ht-cat-shot img{width:100%;height:100%;object-fit:contain;padding:11%}
+.ht-cat-say{position:relative;z-index:1;display:grid;gap:2px;padding:12px 14px;background:var(--card);border-top:1px solid var(--line);color:var(--ink)}
+.ht-cat-bare{grid-template-rows:1fr}
+.ht-cat-bare .ht-cat-say{border-top:none;align-content:center;text-align:center}
+.ht-cat-name{font-size:var(--fs-ms);font-weight:680;line-height:1.25}
+.ht-cat-n{font-size:var(--fs-xs);color:var(--muted);font-variant-numeric:tabular-nums}
+/*
+ * THE DROPS BAND: the largest fall large, the next three as rows.
+ *
+ * Both halves are dropGrid, so the figures and the wording are the same
+ * markup the /price-drops page renders — only the room each one gets
+ * changes. The rows lay the existing card out on a grid rather than wrap it
+ * in a new element: the photograph takes column one and spans every row, and
+ * everything else stacks in column two. One column of 500-pixel squares is
+ * what the first attempt produced, and a price fall is not worth half a
+ * screen each.
+ */
+.ht-drop-feature{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;align-items:start}
+.ht-drop-lead .ht-grid{grid-template-columns:1fr}
+.ht-drop-lead .ht-shot{aspect-ratio:16/10;max-height:250px}
+.ht-drop-lead .ht-card>a:not(.ht-shot){min-height:0}
+.ht-drop-rest .ht-grid{grid-template-columns:1fr;gap:10px}
+/*
+ * THE ROWS ARE DECLARED, not left implicit. A grid-row of 1 / -1 counts to the
+ * end of the EXPLICIT grid, and with no grid-template-rows that grid is one
+ * row — so the photograph spanned row one only, the title was centred in an
+ * 86-pixel row beside it, and the card carried a gap it had no reason to.
+ * Four rows for the four things a drop card says.
+ */
+.ht-drop-rest .ht-card{display:grid;grid-template-columns:86px minmax(0,1fr);grid-template-rows:repeat(4,auto);column-gap:14px;align-content:center;padding:11px}
+.ht-drop-rest .ht-card:not(.ht-card-media){grid-template-columns:minmax(0,1fr)}
+.ht-drop-rest .ht-shot{grid-column:1;grid-row:1/-1;width:86px;aspect-ratio:1/1;margin:0;border:1px solid var(--line);border-radius:calc(var(--r) - 6px);align-self:center}
+.ht-drop-rest .ht-card>*:not(.ht-shot){grid-column:2;min-width:0}
+.ht-drop-rest .ht-card>a:not(.ht-shot){font-size:var(--fs-sm);min-height:0;margin-bottom:3px}
+.ht-drop-rest .ht-meta{font-size:var(--fs-2xs)}
+.ht-drop-rest .ht-price{margin-top:3px;padding-top:0;font-size:var(--fs-ms)}
+.ht-pricenote.ht-asof{text-transform:none;letter-spacing:.01em}
+.ht-drop-rest .ht-pricenote.ht-asof{display:inline;margin:0 0 0 7px;font-size:var(--fs-2xs)}
+.ht-rank{border-top:1px solid var(--line);margin-top:clamp(38px,5vw,64px);padding-top:28px}
+.ht-rank ul{list-style:none;padding:0;margin:0;display:grid;gap:.6rem}
+.ht-rank li{padding-left:1.25rem;position:relative;color:var(--muted);line-height:1.5}
+.ht-rank li::before{content:"";position:absolute;left:0;top:.55em;width:.5rem;height:.5rem;border-radius:50%;background:var(--accent)}
+.ht-rank li strong{color:var(--ink);font-weight:650}
 .ht-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(248px,1fr));gap:16px;list-style:none;padding:0;margin:0}
 .ht-card{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--r);padding:18px;background:var(--card);box-shadow:var(--e1),var(--surface-hi);transition:transform var(--speed),box-shadow var(--speed),border-color var(--speed)}
 .ht-card:hover{transform:translateY(-2px);box-shadow:var(--e2),var(--surface-hi);border-color:var(--line-strong)}
@@ -1847,20 +2094,85 @@ th{color:var(--muted);font-weight:650;font-size:var(--fs-sm);letter-spacing:.02e
 border-radius:999px;text-decoration:none;color:var(--ink);background:var(--card);font-size:14px}
 .ht-also-list a:hover{border-color:var(--accent);color:var(--accent-ink)}
 .ht-bottom{display:none}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}.ht-card:hover{transform:none}.ht-hub a:hover{transform:none}}
+/*
+ * CARD ALIGNMENT. Every card is the same shape whatever is in it: a square
+ * photograph, a title that stops at two lines, then the meta and the price,
+ * pushed to the bottom by one spacer. Without that the grid steps up and
+ * down with the length of a product name, which is the single thing that
+ * makes a catalogue look unfinished.
+ */
+.ht-card{height:100%}
+.ht-card>a:not(.ht-shot){font-size:var(--fs-ms);min-height:2.7em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ht-shot{aspect-ratio:1/1}
+.ht-shot img{width:100%;height:100%;object-fit:contain;padding:8%}
+.ht-card .ht-drop{align-self:start}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.ht-card:hover{transform:none}.ht-hub a:hover{transform:none}.ht-tile:hover{transform:none}.ht-cat:hover{transform:none}.ht-cats,.ht-drop-rest .ht-grid{scroll-behavior:auto}}
+@media (max-width:980px){
+.ht-stage{grid-template-columns:1fr;gap:26px;padding:22px 0 18px}
+.ht-stage-strip{gap:10px}
+.ht-cats{grid-template-columns:repeat(3,minmax(0,1fr))}
+.ht-drop-feature{grid-template-columns:1fr}
+}
 @media (max-width:760px){
 .ht-head-media{grid-template-columns:1fr;gap:4px}
 .ht-hero{max-width:420px;margin-inline:auto}
 .ht-top{position:static}
 .ht-nav a{padding:6px 9px;font-size:var(--fs-sm)}
-.ht-nav a:nth-of-type(n+4){display:none}
-.ht-bottom{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--card);border-top:1px solid var(--line);box-shadow:0 -2px 12px -4px rgba(0,0,0,.18);padding:6px 4px env(safe-area-inset-bottom)}
-.ht-bottom a{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 2px;text-decoration:none;color:var(--muted);font-size:var(--fs-2xs);font-weight:600;letter-spacing:.01em;border-radius:9px}
+.ht-nav a[data-bar]{display:none}
+/*
+ * A PHONE IS NOT A NARROW DESKTOP. The hero keeps one wide product instead
+ * of three cramped ones, and the category grid becomes a row you swipe —
+ * eight tiles stacked would be eight screens of scrolling before the first
+ * price.
+ */
+/*
+ * THE ORDER CHANGES, NOT THE MARKUP.
+ *
+ * Stacked as written, a phone showed a kicker, a headline, three lines of
+ * lede, a search box, three assurances and a statistics ribbon before the
+ * first product — the whole of the first screen, on a shopping site. Making
+ * the left column display:contents hands its children to the hero's own flex
+ * box, and then order puts the lead product directly under the search, with
+ * the assurances and the counts after it. The reading order of the document
+ * is unchanged for anything that ignores CSS.
+ */
+/*
+ * align-items:stretch, because the desktop rule centres the two columns and
+ * in a column flex box that centres every child horizontally — which is how
+ * the headline ended up centred on a phone and the lede beside it did not.
+ */
+.ht-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.ht-stage{display:flex;flex-direction:column;align-items:stretch}
+.ht-stage-say{display:contents}
+/* The button fits beside the field at 390px once the field stops asking for 240. */
+.ht-search-big input[type=search]{flex-basis:150px}
+.ht-kicker{order:1;margin-bottom:8px}
+.ht-stage h1{order:2;font-size:clamp(1.85rem,7.4vw,2.35rem);margin-bottom:10px}
+.ht-stage .ht-lede{order:3;font-size:var(--fs-md);margin-bottom:14px}
+.ht-search-big{order:4;margin-bottom:16px;max-width:none}
+.ht-stage-show{order:5;margin-bottom:16px}
+.ht-assure{order:6;grid-template-columns:1fr;gap:7px;font-size:var(--fs-xs)}
+.ht-stats{order:7}
+.ht-tile-lead .ht-tile-shot{aspect-ratio:16/10}
+.ht-cats{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;padding-bottom:6px;scrollbar-width:none}
+.ht-cats::-webkit-scrollbar{display:none}
+.ht-cats li{flex:0 0 46%;scroll-snap-align:start}
+.ht-sec{margin-top:34px}
+.ht-sec-head{margin-bottom:14px;align-items:center}
+.ht-sec-head h2{font-size:var(--fs-xl)}
+.ht-stats{font-size:var(--fs-xs);padding:11px 14px;gap:4px 16px}
+/*
+ * The bar is lighter than it was: translucent over the page, hairline rule,
+ * and it keeps clear of the home indicator. The targets stay 44px so it is
+ * unobtrusive without being hard to hit.
+ */
+.ht-bottom{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:30;background:color-mix(in srgb,var(--card) 88%,transparent);backdrop-filter:saturate(1.6) blur(14px);-webkit-backdrop-filter:saturate(1.6) blur(14px);border-top:1px solid var(--line);padding:4px 6px calc(env(safe-area-inset-bottom) + 4px)}
+.ht-bottom a{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:44px;padding:5px 2px;text-decoration:none;color:var(--muted);font-size:var(--fs-2xs);font-weight:600;letter-spacing:.01em;border-radius:11px}
 .ht-bottom a[aria-current=page]{color:var(--accent-ink);background:var(--accent-wash)}
-.ht-bottom b{font-size:var(--fs-lg);font-weight:400;line-height:1}
-.ht-main{padding-bottom:88px}
+.ht-bottom b{font-size:var(--fs-ms);font-weight:400;line-height:1}
+.ht-main{padding-bottom:84px}
 }
-@media (max-width:420px){h1{font-size:var(--fs-3xl)}.ht-main{padding:22px 16px 92px}.ht-grid{grid-template-columns:1fr}}
+@media (max-width:420px){h1{font-size:var(--fs-3xl)}.ht-main{padding:20px 16px 90px}.ht-grid{gap:12px}.ht-card{padding:12px}.ht-shot{margin:-12px -12px 10px}.ht-cats li{flex:0 0 58%}.ht-price{font-size:var(--fs-lg)}}
 `;
 
 /*
@@ -1988,7 +2300,21 @@ export const IMAGE_HOSTS: readonly string[] = ['cdn.shopify.com'];
  */
 const IMAGE_VARIANTS: readonly number[] = [240, 480, 960];
 
-function productImage(url: string | null, slug: string, sizePx: number): string {
+function productImage(
+  url: string | null,
+  slug: string,
+  sizePx: number,
+  /**
+   * EAGER IS FOR THE LARGEST THING ON THE FIRST SCREEN, and nothing else.
+   *
+   * `loading="lazy"` on the hero's own photograph delays the very image that
+   * decides the page's Largest Contentful Paint, which is the opposite of
+   * what lazy loading is for. One image is marked eager and given fetch
+   * priority; every other image on the page stays lazy, because each proxied
+   * image is a Worker request against an account-wide 100,000 a day.
+   */
+  eager = false,
+): string {
   if (url === null || url === '') return '';
   /*
    * The merchant's URL is checked HERE TOO, even though the proxy checks it
@@ -2024,7 +2350,8 @@ function productImage(url: string | null, slug: string, sizePx: number): string 
    */
   const variant = IMAGE_VARIANTS.find((size) => size >= sizePx) ?? IMAGE_VARIANTS.at(-1);
   return (
-    `<img src="/img/${encodeURIComponent(slug)}?w=${variant}" alt="" loading="lazy" decoding="async" ` +
+    `<img src="/img/${encodeURIComponent(slug)}?w=${variant}" alt=""` +
+    `${eager ? ' loading="eager" fetchpriority="high"' : ' loading="lazy"'} decoding="async" ` +
     `width="${sizePx}" height="${sizePx}">`
   );
 }
@@ -2106,6 +2433,325 @@ function dropBadge(slug: string, drops: VerifiedDrops): string {
     `<span class="ht-drop" title="We recorded ${escapeHtml(from)} and later ${escapeHtml(to)}">` +
     `\u2212${off}% since we started watching</span>`
   );
+}
+
+/*
+ * ONE PRODUCT PER FAMILY, for the featured rows only.
+ *
+ * Six colours of the Select 4 Go are six published products and all six
+ * belong in /products. On a home page they are one speaker shown six times,
+ * which is why the brief asks for variants to be collapsed here.
+ *
+ * The grouping key is the `family` the classifier RESOLVED, never a guess
+ * made here. Where it resolved nothing — 144 products say
+ * `variant_none_stated` — the product is its own family, because "we could
+ * not tell" must not quietly become "these are the same thing".
+ */
+function oneOfEachFamily(
+  items: readonly PublishedProduct[],
+  families: ReadonlyMap<string, string | null>,
+  limit: number,
+): readonly PublishedProduct[] {
+  const seen = new Set<string>();
+  const picked: PublishedProduct[] = [];
+  for (const item of items) {
+    const family = families.get(item.productId) ?? null;
+    const key = family === null ? `product:${item.productId}` : `family:${family}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(item);
+    if (picked.length === limit) break;
+  }
+  return picked;
+}
+
+/*
+ * HOW WE RANK, written from what the code does.
+ *
+ * The sentence this replaces said "Price and shipping normalised". Every one
+ * of the 217 published products currently renders "Shipping not stated",
+ * because no offer in the feed carries a delivered total — so that line
+ * promised a normalisation that has never once happened. The claims below
+ * were each checked against the implementation before being written:
+ *
+ *   itemPrice() in offer.ts returns the merchant's own published price, or
+ *   the lower of list and sale. It never computes an estimate.
+ *
+ *   An offer carries shippingVerified and shippingCost, and read.ts
+ *   documents null as "the normal case today", rendered as not stated.
+ *
+ *   sort.ts offers freshest, newest, relevance and title. There is no
+ *   commission, payout or network rate among them, and public-sort.test.mjs
+ *   asserts it.
+ *
+ *   read.ts gates every public row on an approved merchant, an active offer
+ *   and an eligible permission — sixteen clauses of it.
+ */
+function rankingRules(): string {
+  const rules: readonly { claim: string; detail: string }[] = [
+    {
+      claim: 'The price is the one the merchant published',
+      detail: 'not an estimate, and not a total we assembled.',
+    },
+    {
+      claim: 'Shipping counts towards a total only when it is known',
+      detail: 'and the merchant has to have stated it.',
+    },
+    {
+      claim: 'Where shipping is unknown, the page says so',
+      detail: 'rather than showing a total that quietly leaves it out.',
+    },
+    {
+      claim: 'Commission is not an input to ranking',
+      detail: 'it is not among the things a sort can be ordered by.',
+    },
+    {
+      claim: 'An offer we could not verify is not listed',
+      detail: 'the merchant must be approved and the offer current.',
+    },
+  ];
+  return (
+    `<section class="ht-rank" aria-labelledby="ht-rank-h">` +
+    `<h2 id="ht-rank-h">How we rank</h2>` +
+    `<ul>${rules
+      .map(
+        (rule) => `<li><strong>${escapeHtml(rule.claim)}</strong> ${escapeHtml(rule.detail)}</li>`,
+      )
+      .join('')}</ul>` +
+    `<p class="ht-meta"><a href="/how-we-rank">The longer version, with the rules in full</a></p>` +
+    `</section>`
+  );
+}
+
+function renderHome(input: {
+  summary: {
+    generation: number | null;
+    products: number;
+    categories: number;
+    brands: number;
+    newestVerifiedAt: string | null;
+  };
+  items: readonly PublishedProduct[];
+  families: ReadonlyMap<string, string | null>;
+  brandOverrides: ReadonlyMap<string, string | null>;
+  drops: VerifiedDrops;
+  dropRows: readonly DropRow[];
+  dropImages: ReadonlyMap<string, string>;
+  categories: readonly {
+    slug: string;
+    name: string;
+    count: number;
+    heroSlug: string | null;
+    heroImage: string | null;
+  }[];
+}): string {
+  const { summary, items, families, brandOverrides, drops, dropRows, dropImages } = input;
+  const featured = oneOfEachFamily(items, families, 8);
+  /*
+   * THE HERO'S OWN PRODUCTS ARE NOT SHOWN TWICE. They are taken off the
+   * front of the featured list rather than picked separately, so the page
+   * never puts the same speaker in the hero and again three rows down.
+   */
+  const stage = featured.filter((item) => productImage(item.imageUrl, item.slug, 960) !== '');
+  /* A lead plus three in the strip: the strip is a three-column grid. */
+  const heroItems = stage.slice(0, 4);
+  const heroSlugs = new Set(heroItems.map((item) => item.slug));
+  const rest = featured.filter((item) => !heroSlugs.has(item.slug));
+  /*
+   * THE COUNTS ARE THE DATABASE'S, rendered into the HTML.
+   *
+   * The exported page fetched them with a script, so a crawler — which is
+   * most of what reads a home page — got a waiting message where a number
+   * belongs, on a site with 217 published products.
+   *
+   * This explanation lives here and not beside the `.ht-stats` rule, because
+   * the stylesheet is inlined into every page this Worker renders: a sentence
+   * in a CSS comment is a sentence in the HTML. Two tests have already caught
+   * that — one looked for a class name and found it in the stylesheet rather
+   * than the markup, and one bans filler vocabulary on an empty catalogue and
+   * found the word in a comment explaining its absence.
+   */
+  const verified =
+    summary.newestVerifiedAt === null
+      ? 'not yet verified'
+      : `checked ${when(summary.newestVerifiedAt)}`;
+
+  return `
+<section class="ht-stage">
+  <div class="ht-stage-say">
+    <p class="ht-kicker">Referral only — we never take your payment</p>
+    <h1>Save first.<br>We earn later.</h1>
+    <p class="ht-lede">Every price here is one a merchant published. Where a merchant has not
+    stated shipping, we say so instead of guessing a total.</p>
+    <form class="ht-search ht-search-big" method="get" action="/products" role="search">
+      <input type="search" name="q" placeholder="Search ${summary.products} products"
+        aria-label="Search products" autocomplete="off">
+      <button type="submit">Search</button>
+    </form>
+    <ul class="ht-assure">
+      <li>Published prices, never an estimate</li>
+      <li>Shipping stated, or marked unknown</li>
+      <li>Commission never moves a product up</li>
+    </ul>
+    <p class="ht-stats"><span><strong>${summary.products}</strong> products</span><span><strong>${summary.categories}</strong> categories</span><span><strong>${summary.brands}</strong> merchant${summary.brands === 1 ? '' : 's'}</span><span>${escapeHtml(verified)}</span></p>
+  </div>
+  ${heroStage(heroItems, drops)}
+</section>
+
+${categoryTiles(input.categories)}
+
+${
+  dropRows.length === 0
+    ? ''
+    : `<section class="ht-sec" aria-labelledby="ht-drops-h">
+  <div class="ht-sec-head">
+    <div><h2 id="ht-drops-h">Prices we watched fall</h2>
+      <p class="ht-lede">Not a merchant's claimed discount — a price we recorded, and a lower
+      one we recorded later.</p></div>
+    <a class="ht-more" href="/price-drops">Every verified drop</a>
+  </div>
+  ${dropFeature(dropRows.slice(0, 4), dropImages)}</section>`
+}
+
+<section class="ht-sec" aria-labelledby="ht-new-h">
+  <div class="ht-sec-head">
+    <div><h2 id="ht-new-h">Recently verified</h2></div>
+    <a class="ht-more" href="/products">All ${summary.products} products</a>
+  </div>
+  ${renderCards(rest, brandOverrides, drops)}
+</section>
+
+${rankingRules()}
+`;
+}
+
+/**
+ * THE HERO'S PRODUCT COMPOSITION — one tall photograph and two beside it.
+ *
+ * Every tile is a real product with a real link and a real licensed
+ * photograph. Nothing here is a mock-up or a stock shot: if the catalogue
+ * cannot supply three licensed products the composition renders what it has,
+ * and with none it renders nothing at all rather than three empty frames.
+ */
+function heroStage(items: readonly PublishedProduct[], drops: VerifiedDrops): string {
+  if (items.length === 0) return '';
+  const [lead, ...others] = items;
+  const leadMedia = productImage(lead.imageUrl, lead.slug, 960, true);
+  if (leadMedia === '') return '';
+  const cut = dropBadge(lead.slug, drops);
+  /*
+   * ONE PRODUCT IS GIVEN THE ROOM, AND THREE ARE SHOWN BESIDE IT.
+   *
+   * The first composition was three equal tiles, and measuring it is what
+   * settled the shape: on the two smaller ones the caption took 94 pixels
+   * against 120 for the photograph, so nearly half of a product tile was
+   * type and the product itself was a smudge. A full statement — figure,
+   * which figure it is, and whether delivery is known — does not fit a
+   * quarter-width tile, and shortening the statement to make it fit is the
+   * one thing this site may not do.
+   *
+   * So the lead carries the whole statement under a large photograph, and
+   * the other three are photographs only. A thumbnail shows no figure, so it
+   * implies no total; its accessible name is the product's own title, and it
+   * links to the page where the full statement is.
+   */
+  return `<div class="ht-stage-show">
+    <a class="ht-tile ht-tile-lead" href="/products/${encodeURIComponent(lead.slug)}">
+      <span class="ht-tile-shot">${leadMedia}</span>
+      ${cut === '' ? '' : `<span class="ht-tile-cut">${cut}</span>`}
+      <span class="ht-tile-say">
+        <span class="ht-tile-name">${escapeHtml(lead.title)}</span>
+        <span class="ht-tile-price">${cardPrice(lead)}</span>
+      </span>
+    </a>
+    ${
+      others.length === 0
+        ? ''
+        : `<ul class="ht-stage-strip">${others
+            .map((item) => {
+              /* Above the fold like the lead, so eager like the lead. */
+              const media = productImage(item.imageUrl, item.slug, 240, true);
+              if (media === '') return '';
+              return `<li><a class="ht-thumb" href="/products/${encodeURIComponent(item.slug)}"
+                aria-label="${escapeHtml(item.title)}">${media}</a></li>`;
+            })
+            .join('')}</ul>`
+    }
+  </div>`;
+}
+
+/**
+ * THE CATEGORY HUB, AS TILES RATHER THAN WORDS.
+ *
+ * The count on each tile is the database's own, and the photograph is one
+ * product actually in that category — picked by the same query that counted
+ * it, so the two can never disagree. A category with no licensed photograph
+ * keeps its tile and loses only the picture: hiding it would hide products.
+ */
+/**
+ * A CATEGORY LABEL, NOT A DATABASE VALUE.
+ *
+ * `catalog_category.name` is the merchant's own wording where there is one
+ * and the slug where there is not, so the hub showed "headphone" and "clip
+ * earbuds" beside "Home Theater Projectors". This capitalises the first
+ * letter of each word and changes nothing else — it does not pluralise
+ * "headphone", because the catalogue says headphone and inventing an "s"
+ * would be this function deciding what the merchant meant.
+ */
+function categoryLabel(name: string): string {
+  return name
+    .split(/([ -]+)/)
+    .map((part) => (part === '' ? part : part[0].toUpperCase() + part.slice(1)))
+    .join('');
+}
+
+function categoryTiles(
+  rows: readonly {
+    slug: string;
+    name: string;
+    count: number;
+    heroSlug: string | null;
+    heroImage: string | null;
+  }[],
+): string {
+  const shown = rows.filter((row) => row.count > 0).slice(0, 8);
+  if (shown.length === 0) return '';
+  return `<section class="ht-sec" aria-labelledby="ht-cats-h">
+    <div class="ht-sec-head">
+      <div><h2 id="ht-cats-h">Shop by category</h2></div>
+      <a class="ht-more" href="/categories">All ${rows.length} categories</a>
+    </div>
+    <ul class="ht-cats">${shown
+      .map((row) => {
+        const media =
+          row.heroSlug === null || row.heroImage === null
+            ? ''
+            : productImage(row.heroImage, row.heroSlug, 480);
+        return `<li><a class="ht-cat${media === '' ? ' ht-cat-bare' : ''}"
+          href="/products/category/${encodeURIComponent(row.slug)}">
+          ${media === '' ? '' : `<span class="ht-cat-shot">${media}</span>`}
+          <span class="ht-cat-say">
+            <span class="ht-cat-name">${escapeHtml(categoryLabel(row.name))}</span>
+            <span class="ht-cat-n">${row.count} product${row.count === 1 ? '' : 's'}</span>
+          </span></a></li>`;
+      })
+      .join('')}</ul></section>`;
+}
+
+/**
+ * THE DROPS SECTION — the largest fall given the room it deserves.
+ *
+ * The figures are the ones dropGrid already renders and they come from the
+ * same rows; this only changes how much of the page each one gets. The first
+ * row is the largest because priceDrops() returns them in that order.
+ */
+function dropFeature(rows: readonly DropRow[], images: ReadonlyMap<string, string>): string {
+  if (rows.length === 0) return '';
+  if (rows.length === 1) return dropGrid(rows, images);
+  return `<div class="ht-drop-feature">
+    <div class="ht-drop-lead">${dropGrid(rows.slice(0, 1), images)}</div>
+    <div class="ht-drop-rest">${dropGrid(rows.slice(1), images)}</div>
+  </div>`;
 }
 
 function renderCards(
