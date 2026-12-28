@@ -98,11 +98,27 @@ test.describe('every width', () => {
     page,
   }) => {
     /*
-     * This environment has no catalogue, so the hero's fetch fails — which
-     * makes it the right place to assert the distinction the panel exists to
-     * draw. A visitor cannot tell "we are broken" from "we sell nothing", and
-     * saying the second when the first is true is the worse error by far.
+     * THIS TEST USED TO PASS FOR THE WRONG REASON. Its original comment said
+     * "this environment has no catalogue, so the hero's fetch fails" — and
+     * that was true, because the local D1 had no schema at all and every
+     * query died with "no such table: catalog_publication_pointer". The whole
+     * suite was running against a broken database and screenshotting the
+     * static export. Once the database was given its real schema the fetch
+     * succeeded, the panel went 'ready', and this assertion failed.
+     *
+     * The distinction it draws is worth keeping: a visitor cannot tell "we
+     * are broken" from "we sell nothing", and saying the second when the
+     * first is true is the worse error by far. So the failure is now INDUCED
+     * here rather than inherited from a broken environment — no backdoor in
+     * the Worker, no second server, just the client being told no.
      */
+    await page.route('**/api/catalog/**', (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'unavailable' }),
+      }),
+    );
     await page.goto('/');
     const panel = page.locator('#hero-live-panel');
     await expect(panel).toHaveAttribute('data-state', 'failed', { timeout: 15_000 });
@@ -110,6 +126,19 @@ test.describe('every width', () => {
     await expect(panel).not.toContainText('No product is published right now.');
     /* And it must not show a count of zero, which would be a false figure. */
     await expect(panel.locator('.dp-stat-v')).toHaveCount(0);
+  });
+
+  test('the hero does not cry failure when the read works', async ({ page }) => {
+    /*
+     * The other half, which this suite never had: with a working database the
+     * panel must NOT claim a failure. Without this, a panel hardcoded to
+     * 'failed' would satisfy the test above, and the suite would once again
+     * be green for a reason that has nothing to do with the site working.
+     */
+    await page.goto('/');
+    const panel = page.locator('#hero-live-panel');
+    await expect(panel).not.toHaveAttribute('data-state', 'failed', { timeout: 15_000 });
+    await expect(panel).not.toContainText('not an empty shop');
   });
 
   test('the page does not scroll sideways', async ({ page }, info) => {
