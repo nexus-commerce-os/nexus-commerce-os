@@ -41,6 +41,7 @@ import type {
   PublishedProduct,
 } from '../../../services/catalog/dist/public/read.js';
 import type { Money } from '../../../services/catalog/dist/money.js';
+import { generationScoped, generationScopedMap } from './catalog-cache.js';
 import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
 /*
  * The sort menu comes from the same module that builds the ORDER BY, so the
@@ -201,7 +202,15 @@ export async function handleCatalogApi(
     });
   }
 
-  const catalogue = new PublicCatalogue(env.CATALOG as unknown as D1Like);
+  /*
+   * ONE INSTANCE PER REQUEST, so the live generation is read once and reused
+   * instead of once per method. See the option's own comment in
+   * services/catalog/src/public/read.ts for why this is not the default:
+   * a long-lived caller must still see a republish or a rollback.
+   */
+  const catalogue = new PublicCatalogue(env.CATALOG as unknown as D1Like, {
+    pinGeneration: true,
+  });
   const path = url.pathname.slice('/api/catalog/'.length);
 
   try {
@@ -308,6 +317,28 @@ const DRAWER_DEFAULT =
   `(function(){var d=document.currentScript.previousElementSibling;` +
   `if(d&&d.tagName==='DETAILS'&&window.matchMedia('(max-width:999px)').matches){d.open=false;}})();`;
 
+/**
+ * Everything about a request that changes what a listing read returns.
+ *
+ * THE CACHE KEY MUST NOT BE THE WHOLE URL. A URL carries things that change
+ * nothing — utm tags, a fragment, a repeated parameter, the order they were
+ * written in — and keying on it would store one entry per tracking link and
+ * miss on every visit. It must also not be too SMALL: a key that forgot the
+ * offset would serve page 1 to page 4, which is the kind of wrong that looks
+ * like it works.
+ *
+ * So the parameters that matter are listed, read in a fixed order, and
+ * nothing else is included.
+ */
+function filterSignature(url: URL, limit: number): string {
+  const parts = [`n=${limit}`];
+  for (const name of [...FILTER_PARAMS, 'q', 'sort', 'offset'].sort()) {
+    const value = url.searchParams.get(name);
+    if (value !== null && value !== '') parts.push(`${name}=${value}`);
+  }
+  return parts.join('&');
+}
+
 /** What the sidebar shows when the facet read failed: nothing, drawn safely. */
 const NO_FACETS: CatalogueFacets = {
   total: 0,
@@ -382,7 +413,15 @@ export async function handleCatalogPage(
     );
   }
 
-  const catalogue = new PublicCatalogue(env.CATALOG as unknown as D1Like);
+  /*
+   * ONE INSTANCE PER REQUEST, so the live generation is read once and reused
+   * instead of once per method. See the option's own comment in
+   * services/catalog/src/public/read.ts for why this is not the default:
+   * a long-lived caller must still see a republish or a rollback.
+   */
+  const catalogue = new PublicCatalogue(env.CATALOG as unknown as D1Like, {
+    pinGeneration: true,
+  });
 
   try {
     if (categorySlug !== null) {
@@ -390,9 +429,10 @@ export async function handleCatalogPage(
     }
 
     if (isFamilies) {
+      const generation = await catalogue.liveGeneration();
       const [families, summary] = await Promise.all([
-        catalogue.families(),
-        catalogue.summary({ withWatchdog: false }),
+        generationScoped('families', generation, () => catalogue.families()),
+        generationScoped('summary', generation, () => catalogue.summary({ withWatchdog: false })),
       ]);
       /*
        * A catalogue with nothing in it falls through to the exported page,
@@ -403,9 +443,11 @@ export async function handleCatalogPage(
       if (summary.products === 0 && (await exportedPageExists(request, env))) {
         return null;
       }
-      const brandOverrides = await catalogue.classifications(
-        'brand',
-        families.flatMap((family) => family.variants.map((variant) => variant.productId)),
+      const brandOverrides = await generationScopedMap('families:brands', generation, () =>
+        catalogue.classifications(
+          'brand',
+          families.flatMap((family) => family.variants.map((variant) => variant.productId)),
+        ),
       );
       return page(
         renderFamilies(families, summary, brandOverrides),
@@ -416,9 +458,10 @@ export async function handleCatalogPage(
     }
 
     if (isCategories) {
+      const generation = await catalogue.liveGeneration();
       const [categories, uncategorised] = await Promise.all([
-        catalogue.categories(),
-        catalogue.uncategorised(),
+        generationScoped('categories', generation, () => catalogue.categories()),
+        generationScoped('uncategorised', generation, () => catalogue.uncategorised()),
       ]);
       return page(
         renderCategories(categories, uncategorised),
@@ -429,7 +472,10 @@ export async function handleCatalogPage(
     }
 
     if (isDrops) {
-      const drops = await catalogue.priceDrops();
+      const dropsGeneration = await catalogue.liveGeneration();
+      const drops = await generationScoped('priceDrops', dropsGeneration, () =>
+        catalogue.priceDrops(),
+      );
       /*
        * One query for the whole page, after the drops are known: the slugs
        * are not knowable before. A failure here costs the photographs and not
@@ -437,7 +483,9 @@ export async function handleCatalogPage(
        */
       let images: ReadonlyMap<string, string> = new Map();
       try {
-        images = await catalogue.licensedImagesForSlugs(drops.map((drop) => drop.slug));
+        images = await generationScopedMap('priceDrops:images', dropsGeneration, () =>
+          catalogue.licensedImagesForSlugs(drops.map((drop) => drop.slug)),
+        );
       } catch {
         images = new Map();
       }
@@ -445,14 +493,19 @@ export async function handleCatalogPage(
     }
 
     if (isHome) {
+      /*
+       * The home page is the most-requested page on the site and every read
+       * on it is generation-scoped, so it is the one that benefits most.
+       */
+      const generation = await catalogue.liveGeneration();
       const [summary, listed, categories] = await Promise.all([
-        catalogue.summary({ withWatchdog: false }),
+        generationScoped('summary', generation, () => catalogue.summary({ withWatchdog: false })),
         /*
          * More than are shown, because variants are collapsed below and a
          * catalogue with six colours of one speaker would otherwise fill the
          * page with one product.
          */
-        catalogue.list({ limit: 48, offset: 0 }),
+        generationScoped('home:list', generation, () => catalogue.list({ limit: 48, offset: 0 })),
         /*
          * Ordered by how many products are in each, not alphabetically.
          * `categories()` sorts by name, and the home page took the first
@@ -462,7 +515,7 @@ export async function handleCatalogPage(
          * photograph per category, so the hub can be looked at rather than
          * read.
          */
-        catalogue.categoryShowcase(),
+        generationScoped('categoryShowcase', generation, () => catalogue.categoryShowcase()),
       ]);
       /*
        * AN EMPTY CATALOGUE IS NOT A HOME PAGE. If the database answers zero —
@@ -472,19 +525,25 @@ export async function handleCatalogPage(
       if (summary.products === 0 && (await exportedPageExists(request, env))) {
         return null;
       }
-      const families = await catalogue.classifications(
-        'family',
-        listed.items.map((item) => item.productId),
+      const families = await generationScopedMap('home:families', generation, () =>
+        catalogue.classifications(
+          'family',
+          listed.items.map((item) => item.productId),
+        ),
       );
-      const brandOverrides = await catalogue.classifications(
-        'brand',
-        listed.items.map((item) => item.productId),
+      const brandOverrides = await generationScopedMap('home:brands', generation, () =>
+        catalogue.classifications(
+          'brand',
+          listed.items.map((item) => item.productId),
+        ),
       );
       const drops = await verifiedDrops(catalogue);
       const dropRows = await catalogue.priceDrops(8);
       let dropImages: ReadonlyMap<string, string> = new Map();
       try {
-        dropImages = await catalogue.licensedImagesForSlugs(dropRows.map((row) => row.slug));
+        dropImages = await generationScopedMap('home:dropImages', generation, () =>
+          catalogue.licensedImagesForSlugs(dropRows.map((row) => row.slug)),
+        );
       } catch {
         dropImages = new Map();
       }
@@ -507,14 +566,24 @@ export async function handleCatalogPage(
 
     if (isList) {
       const query = queryFrom(url);
+      /*
+       * ONE READ BEFORE THE REST, so everything after it can be keyed on the
+       * generation and come from the Cache API instead of D1. See
+       * worker/catalog-cache.ts for why that matters and what it cost not to
+       * do it.
+       */
+      const generation = await catalogue.liveGeneration();
+      const signature = filterSignature(url, query.limit ?? 48);
       const [summary, listed, categories, brands, deliveredTotals, facets, families] =
         await Promise.all([
           // The rendered page shows counts, not the monitor's pulse.
-          catalogue.summary({ withWatchdog: false }),
-          catalogue.list({ ...query, limit: query.limit ?? 48 }),
-          catalogue.categories(),
-          catalogue.brands(),
-          catalogue.deliveredTotals(),
+          generationScoped('summary', generation, () => catalogue.summary({ withWatchdog: false })),
+          generationScoped(`list:${signature}`, generation, () =>
+            catalogue.list({ ...query, limit: query.limit ?? 48 }),
+          ),
+          generationScoped('categories', generation, () => catalogue.categories()),
+          generationScoped('brands', generation, () => catalogue.brands()),
+          generationScoped('deliveredTotals', generation, () => catalogue.deliveredTotals()),
           /*
            * The SAME query the listing ran. A sidebar counted under a
            * different predicate than the page beside it is worse than no
@@ -530,8 +599,10 @@ export async function handleCatalogPage(
            * caught the first version of this feature making an ornament
            * load-bearing.
            */
-          catalogue.facets(query).catch(() => NO_FACETS),
-          catalogue.families().catch(() => []),
+          generationScoped(`facets:${signature}`, generation, () => catalogue.facets(query)).catch(
+            () => NO_FACETS,
+          ),
+          generationScoped('families', generation, () => catalogue.families()).catch(() => []),
         ]);
       if (summary.products === 0 && (await exportedPageExists(request, env))) {
         return null;
@@ -541,9 +612,11 @@ export async function handleCatalogPage(
        * for the rows this page actually shows. Fetching them for the whole
        * catalogue would be a read per product per page view.
        */
-      const brandOverrides = await catalogue.classifications(
-        'brand',
-        listed.items.map((item) => item.productId),
+      const brandOverrides = await generationScopedMap(`list:brands:${signature}`, generation, () =>
+        catalogue.classifications(
+          'brand',
+          listed.items.map((item) => item.productId),
+        ),
       );
       /*
        * ONE QUERY FOR THE WHOLE PAGE, and the SAME query /price-drops runs.

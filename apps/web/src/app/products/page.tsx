@@ -55,12 +55,43 @@ export default function ProductsPage() {
       <main id="main-content" tabIndex={-1}>
         <section>
           <div className="wrap" style={{ paddingTop: 24, paddingBottom: 4 }}>
-            <p className="eyebrow">Catalog · {PRODUCTS.length} products</p>
+            {/*
+              THIS PAGE MUST NOT STATE HOW BIG THE CATALOGUE IS.
+
+              It is the fallback the Worker serves when D1 cannot be read, and
+              it is built at deploy time from the two specification-only
+              records that survived the source-terms audit. It therefore knows
+              nothing about the live catalogue.
+
+              It used to read "Catalog · 2 products". On 2026-12-28, when D1
+              began refusing reads, that sentence went out to every visitor
+              for hours while 226 products were live and merely unreadable:
+              the site described itself as a two-product shop. The number was
+              true about this file and false about the catalogue, which is the
+              worst kind of number to print.
+
+              The standing rule from INC-0009 — no static page states the
+              catalogue size — exists for exactly this, and this page was
+              breaking it.
+            */}
+            <p className="eyebrow">Catalog · manufacturer specifications</p>
             <h1 style={{ fontSize: 'clamp(1.9rem,4vw,2.8rem)' }}>Products</h1>
             <p className="lede">
               Specifications taken from each manufacturer&rsquo;s own page — every product here
               links the exact page its values came from and the date we read it.{' '}
               <strong>We do not verify prices</strong>, so none is shown.
+            </p>
+            {/*
+              AND IT MUST SAY WHAT IT IS.
+
+              A visitor who lands here during a database outage otherwise has
+              no way to tell this from the whole shop. This sentence is true
+              whether they arrived because the catalogue is empty or because
+              it could not be read, so it does not need to know which.
+            */}
+            <p className="muted">
+              This page lists only the records published from manufacturer specifications. It is not
+              the live merchant catalogue.
             </p>
             <p className="muted">
               No merchant, no buy links, no manufacturer imagery, and no ordering applied.{' '}

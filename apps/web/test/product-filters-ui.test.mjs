@@ -227,8 +227,14 @@ test('THE RESULT COUNT SAYS WHAT IT IS OF, once a filter is on', () => {
 });
 
 test("THE SIDEBAR IS AN ORNAMENT — its failure must not be the page's", () => {
-  assert.match(worker, /catalogue\.facets\(query\)\.catch\(\(\) => NO_FACETS\)/);
-  assert.match(worker, /catalogue\.families\(\)\.catch\(\(\) => \[\]\)/);
+  /*
+   * Shape-agnostic on purpose. This first pinned the exact call text and
+   * broke the moment the read was wrapped in a generation cache — while the
+   * guarantee it is about was completely intact. The behavioural half lives
+   * in product-filters-behaviour.test.mjs, which breaks the read for real.
+   */
+  assert.match(worker, /facets[\s\S]{0,160}?\.catch\(\s*\(\) => NO_FACETS\s*,?\s*\)/);
+  assert.match(worker, /families[\s\S]{0,160}?\.catch\(\s*\(\) => \[\]\s*\)/);
 });
 
 test('TEXT ON THE ACCENT BUTTON IS THE DARK INK, in both themes', () => {

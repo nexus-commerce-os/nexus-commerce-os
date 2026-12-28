@@ -497,7 +497,41 @@ export interface ProductDetail extends PublishedProduct {
 }
 
 export class PublicCatalogue {
-  constructor(private readonly db: D1Like) {}
+  constructor(
+    private readonly db: D1Like,
+    /*
+     * `pinGeneration` MUST ONLY BE SET BY A CALLER WHOSE INSTANCE LIVES FOR
+     * ONE REQUEST.
+     *
+     * The first version of this memoised unconditionally and broke two
+     * tests that were exactly right to break: the watchdog and the runner
+     * hold a PublicCatalogue for their whole lifetime, and they exist to
+     * notice when the live generation moves. A rollback that the read path
+     * cannot see is not a rollback. So the default is unchanged — every
+     * caller still reads the pointer — and the Worker, which builds a new
+     * instance per request, opts in.
+     */
+    private readonly options: { readonly pinGeneration?: boolean } = {},
+  ) {}
+
+  /*
+   * THE LIVE GENERATION IS ASKED FOR ONCE PER REQUEST, NOT ONCE PER QUERY.
+   *
+   * Rendering /products asked `SELECT live_generation FROM
+   * catalog_publication_pointer WHERE id = 1` EIGHT TIMES — the summary, the
+   * count, the page, the categories, the brands, each facet tally and the
+   * families all began by asking which generation is live, and every one of
+   * them paid a round trip for the same single row.
+   *
+   * It cannot change underneath a half-rendered page in any way the page
+   * could survive anyway: a listing counted against generation 47 and paged
+   * against 48 is already wrong. So one instance answers one generation, and
+   * an instance lives exactly as long as one request.
+   *
+   * This is a cache with the lifetime of a request, which is the only
+   * lifetime that needs no invalidation.
+   */
+  private liveGenerationOnce: Promise<number | null> | null = null;
 
   /** The generation the public is being served, or null if nothing is. */
   /*
@@ -555,6 +589,17 @@ export class PublicCatalogue {
   }
 
   async liveGeneration(): Promise<number | null> {
+    /*
+     * The PROMISE is memoised, not the value. Eight callers that start
+     * together would otherwise all miss an unresolved cache and issue the
+     * eight queries this exists to prevent.
+     */
+    if (this.options.pinGeneration !== true) return this.readLiveGeneration();
+    this.liveGenerationOnce ??= this.readLiveGeneration();
+    return this.liveGenerationOnce;
+  }
+
+  private async readLiveGeneration(): Promise<number | null> {
     const row = await this.db
       .prepare('SELECT live_generation FROM catalog_publication_pointer WHERE id = 1')
       .first<{ live_generation: number | null }>();

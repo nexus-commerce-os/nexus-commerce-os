@@ -168,7 +168,15 @@ export async function handleSitemap(request: Request, env: SitemapEnv): Promise<
   }
 
   if (env.CATALOG === undefined) return unavailable('the catalogue database is not bound');
-  const catalogue = new PublicCatalogue(env.CATALOG as unknown as D1Like);
+  /*
+   * ONE INSTANCE PER REQUEST, so the live generation is read once and reused
+   * instead of once per method. See the option's own comment in
+   * services/catalog/src/public/read.ts for why this is not the default:
+   * a long-lived caller must still see a republish or a rollback.
+   */
+  const catalogue = new PublicCatalogue(env.CATALOG as unknown as D1Like, {
+    pinGeneration: true,
+  });
 
   let total: number;
   try {

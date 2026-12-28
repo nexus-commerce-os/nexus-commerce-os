@@ -535,6 +535,51 @@ if (built !== null) {
     return offenders.length === 0 ? true : `currency on: ${offenders.slice(0, 3).join(', ')}`;
   });
 
+  check('built HTML: no page states how big the catalogue is', () => {
+    /*
+     * THE FALLBACK MUST NOT DESCRIBE THE SHOP.
+     *
+     * These pages are what the Worker serves when D1 cannot be read. They
+     * are built from the two specification-only records that survived the
+     * source-terms audit, so they know nothing about the live catalogue.
+     *
+     * On 2026-12-28 D1 refused reads for hours and /products answered with
+     * this file, whose heading read "Catalog · 2 products", while 226 were
+     * live and merely unreadable. Every visitor and every crawler was told
+     * the shop had two products in it, with a 200.
+     *
+     * The rule is older than that incident (INC-0009) and this page was
+     * quietly breaking it. So it is a build gate now rather than a rule in a
+     * document: a deploy that reintroduces the sentence does not ship.
+     */
+    /*
+     * REACT SPLITS TEXT WITH COMMENTS. The heading renders as
+     * "Catalog · <!-- -->2<!-- --> products", so the first version of this
+     * check matched nothing and passed while the sentence it exists to
+     * forbid was sitting in the file. Comments and tags come out first, then
+     * whitespace collapses, and only then is the text read.
+     */
+    const readable = (html) =>
+      visibleText(html)
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&middot;/g, '·')
+        .replace(/\s+/g, ' ');
+    const claims = [
+      /\bcatalog(?:ue)?\s*[·:-]\s*\d/i,
+      /\b\d+\s+products?\s+(?:published|live|in the catalog(?:ue)?)/i,
+      /\bcatalog(?:ue)?\s+of\s+\d/i,
+    ];
+    const offenders = [];
+    for (const [name, html] of [['products.html', built], ...PRODUCTS.map((p) => [p.slug, read(`out/products/${p.slug}.html`)])]) {
+      const text = readable(html);
+      if (claims.some((pattern) => pattern.test(text))) offenders.push(name);
+    }
+    return offenders.length === 0
+      ? true
+      : `a static page states a catalogue size: ${offenders.slice(0, 3).join(', ')}`;
+  });
+
   check('built HTML: no page claims stock, a rating or a review count', () => {
     const banned = [/\bin stock\b/i, /\bout of stock\b/i, /\b\d(\.\d)?\s*(?:\/\s*5|stars?)\b/i, /\b\d+\s+reviews?\b/i];
     const offenders = [];
