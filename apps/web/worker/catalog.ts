@@ -856,7 +856,31 @@ export async function handleCatalogPage(
      * rule is really about, and it is still loud.
      */
     console.error(`catalogue page failed: ${(error as Error).message}`);
-    if (await exportedPageExists(request, env)) return null;
+    /*
+     * A FAILED READ IS NOT AN EMPTY CATALOGUE, and this used to answer as
+     * though it were.
+     *
+     * The fall-through above — for a catalogue that is genuinely EMPTY — is
+     * still right and still there. This is the other case, and it is not the
+     * same question. On 2026-12-28 D1 began refusing reads, and every route
+     * that asks it anything answered 503 and said so. /products did not: it
+     * fell through here and served the exported page, two products with a
+     * count beside them, while 226 were live and simply unreadable. A
+     * visitor saw a tiny shop. A crawler saw a tiny shop and a 200. Neither
+     * was told anything was wrong.
+     *
+     * THIS REVERSES A DELIBERATE DECISION, on the owner's instruction, and
+     * the two tests that asserted the old behaviour were right to exist and
+     * are updated rather than deleted. The old reasoning was that keeping a
+     * page up beats an error, with the API answering 503 so the failure was
+     * never silent to a machine. What that reasoning missed is that the
+     * failure was silent to a PERSON, and a shop that misrepresents its own
+     * size is a worse outcome than a shop that admits it is broken.
+     *
+     * The rule it breaks was already written: "Do not silently treat
+     * database failures as an empty catalog. Distinguish genuine zero
+     * products from infrastructure failures."
+     */
     return page(
       unavailableState('The catalogue is temporarily unavailable. Please try again shortly.'),
       nonce,

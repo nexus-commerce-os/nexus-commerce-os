@@ -98,15 +98,40 @@ const text = async (response) => (await response.text()).toLowerCase();
 
 /* ──────────────────── 1 and 2: the database is unreadable ──────────────────── */
 
-test('AN UNREADABLE DATABASE DOES NOT SHADOW THE EXPORTED CATALOGUE', async () => {
+test('AN UNREADABLE DATABASE SAYS SO — it does not serve the exported catalogue', async () => {
+  /*
+   * THIS TEST USED TO REQUIRE THE OPPOSITE, and it was not wrong to.
+   *
+   * The original rule was that keeping a page up beats showing an error:
+   * the exported page holds two genuine records that survived the
+   * source-terms audit, so a visitor saw a real catalogue while the database
+   * was down, and `/api/catalog/*` answered 503 so the failure was never
+   * silent to a machine.
+   *
+   * What that missed is that it was silent to a PERSON. On 2026-12-28 D1
+   * refused reads for hours and this path served "Catalog · 2 products" with
+   * a 200 while 226 products were live and merely unreadable. Every other
+   * route answered 503. A shop that misrepresents its own size is a worse
+   * outcome than one that admits it is broken, and a 200 is what gets
+   * believed and indexed.
+   *
+   * Changed on the owner's instruction after that incident: "During D1
+   * exhaustion, return an honest temporary-unavailability response where
+   * live data cannot be retrieved."
+   *
+   * The GENUINELY-EMPTY case is not this case and still falls through — see
+   * the test below it.
+   */
   const exported = assets(true);
   const response = await handleCatalogPage(
     get(),
     { CATALOG: brokenD1(), ASSETS: exported.binding },
     'nonce',
   );
-  assert.equal(response, null, 'the route must step aside so the exported page is served');
-  assert.ok(exported.calls() > 0, 'and it must have ASKED whether that page exists');
+  assert.notEqual(response, null, 'a failed read must not be answered with the exported page');
+  assert.equal(response.status, 503, 'a failed read must say so');
+  const body = await text(response);
+  assert.match(body, /temporarily unavailable/i, 'and must say what is wrong');
 });
 
 test('but the API says 503, so the failure is never silent', async () => {
@@ -199,13 +224,12 @@ test('a path that is not ours is not touched, and the asset service is not probe
   assert.equal(probe.calls(), 0, 'no asset probe should have been made for these paths');
 });
 
-test('A BROKEN DATABASE DOES NOT RENDER AN EMPTY SHOP ON THE HOME PAGE', async () => {
+test('A BROKEN DATABASE REPORTS THE FAILURE ON THE HOME PAGE TOO', async () => {
   /*
-   * The home page now reads the database, so it inherits the rule the
-   * listing has always had: a read that failed is not a catalogue with
-   * nothing in it. With an exported page behind it, that page serves; the
-   * probe this makes is the difference from the test above, and it is the
-   * whole point — `/` is ours now, so we ask.
+   * The home page reads the database, so it inherits the listing's rule: a
+   * read that failed is not a catalogue with nothing in it — and since the
+   * 2026-12-28 incident it is not the exported page either. It reports the
+   * failure, like every other route always did.
    */
   const probe = assets(true);
   const response = await handleCatalogPage(
@@ -213,8 +237,14 @@ test('A BROKEN DATABASE DOES NOT RENDER AN EMPTY SHOP ON THE HOME PAGE', async (
     { CATALOG: brokenD1(), ASSETS: probe.binding },
     'nonce',
   );
-  assert.equal(response, null, 'the exported home page serves while the database is down');
-  assert.ok(probe.calls() > 0, 'and we asked whether it was there, rather than assuming');
+  assert.notEqual(response, null, 'a failed read must not be answered with the exported page');
+  assert.equal(
+    response.status,
+    503,
+    'the home page must report the failure like every other route',
+  );
+  const body = await text(response);
+  assert.match(body, /temporarily unavailable/i, 'and must say what is wrong');
 });
 
 test('WITH NO EXPORTED PAGE, A BROKEN DATABASE IS 503 — never a home page with no products', async () => {
