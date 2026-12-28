@@ -1998,8 +1998,8 @@ button:active{transform:translateY(1px)}
 .ht-drop-rest .ht-card>a:not(.ht-shot){font-size:var(--fs-sm);min-height:0;margin-bottom:3px}
 .ht-drop-rest .ht-meta{font-size:var(--fs-2xs)}
 .ht-drop-rest .ht-price{margin-top:3px;padding-top:0;font-size:var(--fs-ms)}
-.ht-asof{text-transform:none;letter-spacing:.01em}
-.ht-drop-rest .ht-asof{display:inline;margin:0 0 0 7px;font-size:var(--fs-2xs)}
+.ht-pricenote.ht-asof{text-transform:none;letter-spacing:.01em}
+.ht-drop-rest .ht-pricenote.ht-asof{display:inline;margin:0 0 0 7px;font-size:var(--fs-2xs)}
 .ht-rank{border-top:1px solid var(--line);margin-top:clamp(38px,5vw,64px);padding-top:28px}
 .ht-rank ul{list-style:none;padding:0;margin:0;display:grid;gap:.6rem}
 .ht-rank li{padding-left:1.25rem;position:relative;color:var(--muted);line-height:1.5}
