@@ -152,3 +152,62 @@ test('AND AN UNPINNED INSTANCE SEES A ROLLBACK, while a pinned one does not', as
   assert.equal(await live.liveGeneration(), null, 'the default read path must see the move');
   assert.equal(await pinned.liveGeneration(), before, 'a pinned instance keeps its one answer');
 });
+
+test('THE EPOCH IS ONE STATEMENT, and it primes the generation memo', async () => {
+  /*
+   * A cache key needs the generation AND the import-run count, because the
+   * generation alone cannot see a price change. Asking for them separately
+   * would be two round trips for one cache key, so they come from one SELECT
+   * and the generation memo is filled in on the way past.
+   *
+   * This caught nothing when it did not exist: unpinning the epoch added a
+   * read per request and every cost ceiling still passed, because one extra
+   * statement is under every ceiling. The number has to be asserted exactly.
+   */
+  const db = await published();
+  const counted = countingPointer(db);
+  const catalogue = new PublicCatalogue(counted.db, { pinGeneration: true });
+
+  const epoch = await catalogue.cacheEpoch();
+  assert.match(epoch, /^\d+\.\d+$/, `the epoch must be <generation>.<imports>, got ${epoch}`);
+
+  /* The render path asks for both. Together they must still cost one read. */
+  await catalogue.liveGeneration();
+  await catalogue.cacheEpoch();
+  await catalogue.summary({ withWatchdog: false });
+
+  assert.equal(
+    counted.reads(),
+    1,
+    `the epoch and the generation must share one statement, not ${counted.reads()}`,
+  );
+});
+
+test('THE EPOCH MOVES WHEN AN IMPORT RUNS, not only when the catalogue is republished', async () => {
+  const db = await published();
+  const before = await new PublicCatalogue(db).cacheEpoch();
+
+  await db
+    .prepare(
+      `INSERT INTO catalog_import_run
+         (id, merchant_id, source_feed, content_sha256, started_at, finished_at, status)
+       VALUES ('run-later', 'nw', 'test:shopping:0000', 'sha-later', ?, ?, 'applied')`,
+    )
+    .bind('2026-11-27T02:17:00.000Z', '2026-11-27T02:17:30.000Z')
+    .run();
+
+  const after = await new PublicCatalogue(db).cacheEpoch();
+  assert.notEqual(after, before, 'an import must change the epoch, or prices cache stale');
+});
+
+test('NOTHING LIVE MEANS NO EPOCH', async () => {
+  const db = await published();
+  await db
+    .prepare('UPDATE catalog_publication_pointer SET live_generation = NULL WHERE id = 1')
+    .run();
+  assert.equal(
+    await new PublicCatalogue(db).cacheEpoch(),
+    null,
+    'an epoch was minted with nothing live',
+  );
+});

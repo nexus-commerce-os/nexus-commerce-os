@@ -183,9 +183,16 @@ test('THE KEY CARRIES THE GENERATION, so a republish is not a stale read', async
   await render({ CATALOG: db, ASSETS: assets() });
 
   const live = await db
-    .prepare('SELECT live_generation FROM catalog_publication_pointer WHERE id = 1')
+    .prepare(
+      `SELECT (SELECT live_generation FROM catalog_publication_pointer WHERE id = 1) AS gen,
+              (SELECT COALESCE(MAX(rowid), 0) FROM catalog_import_run) AS imports`,
+    )
     .first();
-  const generation = String(live.live_generation);
+  /*
+   * The epoch is `<generation>.<import runs>`, not a bare generation. The
+   * generation alone could not see a price change — see the price test.
+   */
+  const generation = `${live.gen}.${live.imports}`;
   assert.ok(cache.keys().length > 0, 'nothing was cached at all');
   for (const key of cache.keys()) {
     assert.match(key, /^https:\/\/catalog\.internal\/v1\//, `not a synthetic key: ${key}`);
@@ -338,4 +345,171 @@ test('EVERY PAGE THAT WENT 503 IN THE OUTAGE IS CACHED', async () => {
   }
   /* Printed so the numbers are visible in CI output, not just asserted. */
   console.log('    statements per view (cold, warm):', JSON.stringify(costs));
+});
+
+test('A PRICE CHANGE IS VISIBLE IMMEDIATELY, republish or no republish', async () => {
+  /*
+   * THIS TEST EXISTS BECAUSE THE FIRST VERSION OF IT FAILED, and it was the
+   * code that was wrong, not the test.
+   *
+   * The cache was keyed on the live generation, on the assumption that a
+   * price update arrives with a republish. It does not.
+   * `catalog_published_product` records which products are published, not
+   * what they cost; prices live in `catalog_merchant_offer` and are read at
+   * render time. Measured: an offer went from 19.00 to 9,999.00, the
+   * catalogue was republished, and the live generation was still 1.
+   *
+   * So a generation-keyed cache served a stale PRICE — on a site whose whole
+   * proposition is that the price is the merchant's real one. The key now
+   * carries the import-run count as well, which every price change bumps.
+   *
+   * Note this does NOT republish: it changes a price the way an import does
+   * and requires the page to follow, with the cache warm.
+   */
+  const db = await catalogueWith();
+  const cache = stubCache();
+  globalThis.caches = cache.api;
+
+  const before = await render({ CATALOG: db, ASSETS: assets() });
+  assert.match(before, /19\.00/, 'precondition: the fixture price is on the page');
+  assert.ok(cache.keys().length > 0, 'precondition: something was cached');
+
+  /* What an import does: change the price, and record that an import ran. */
+  await db.prepare('UPDATE catalog_merchant_offer SET list_price_minor = 999900').run();
+  await db
+    .prepare(
+      `INSERT INTO catalog_import_run
+         (id, merchant_id, source_feed, content_sha256, started_at, finished_at, status)
+       VALUES ('run-2', 'nw', 'test:shopping:0000', 'sha-2', ?, ?, 'applied')`,
+    )
+    .bind('2026-11-27T02:17:00.000Z', '2026-11-27T02:17:30.000Z')
+    .run();
+
+  const after = await render({ CATALOG: db, ASSETS: assets() });
+  assert.match(after, /9,?999\.00/, 'a changed price must reach the page at once');
+  assert.doesNotMatch(after, /19\.00/, 'and the old price must be gone');
+});
+
+test('A WITHDRAWN OFFER DOES NOT LINGER IN A CACHED PAGE', async () => {
+  /*
+   * The same mechanism, for the other thing the founder named. An offer
+   * going inactive is not a republish either.
+   */
+  const db = await catalogueWith();
+  const cache = stubCache();
+  globalThis.caches = cache.api;
+
+  const before = await render({ CATALOG: db, ASSETS: assets() });
+  assert.match(before, /19\.00/, 'precondition: the offer is priced on the page');
+
+  /*
+   * `inactive_since` is set too, because the table requires it:
+   * CHECK ((state = 'inactive') = (inactive_since IS NOT NULL)). Writing the
+   * state alone is rejected, which is the schema refusing a half-withdrawn
+   * offer — exactly what it should do.
+   */
+  await db
+    .prepare("UPDATE catalog_merchant_offer SET state = 'inactive', inactive_since = ?")
+    .bind('2026-11-27T02:17:00.000Z')
+    .run();
+  await db
+    .prepare(
+      `INSERT INTO catalog_import_run
+         (id, merchant_id, source_feed, content_sha256, started_at, finished_at, status)
+       VALUES ('run-3', 'nw', 'test:shopping:0000', 'sha-3', ?, ?, 'applied')`,
+    )
+    .bind('2026-11-27T02:17:00.000Z', '2026-11-27T02:17:30.000Z')
+    .run();
+
+  const after = await render({ CATALOG: db, ASSETS: assets() });
+  assert.doesNotMatch(after, /19\.00/, 'a withdrawn offer was still priced from the cache');
+});
+
+test('THE STALENESS WINDOW IS WHAT THE CODE CLAIMS IT IS', async () => {
+  /*
+   * An image licence and a classification override are the two things a
+   * republish does NOT cover, so for those the window is this TTL rather
+   * than zero. A number in a comment is not a guarantee; this reads it off
+   * the entry that was actually written.
+   */
+  const db = await catalogueWith();
+  const stored = [];
+  globalThis.caches = {
+    default: {
+      async match() {
+        return undefined;
+      },
+      async put(request, response) {
+        stored.push(response.headers.get('cache-control'));
+      },
+    },
+  };
+  await render({ CATALOG: db, ASSETS: assets() });
+  assert.ok(stored.length > 0, 'nothing was written to the cache');
+  for (const header of stored) {
+    assert.match(
+      header ?? '',
+      /max-age=300\b/,
+      `an entry may outlive the stated window: ${header}`,
+    );
+  }
+});
+
+test('TWO SIMULTANEOUS RENDERS DO NOT CORRUPT EACH OTHER', async () => {
+  /*
+   * Both arrive on a cold cache, so both compute and both write the same
+   * keys. The requirement is not that one of them wins a race — it is that
+   * each gets a correct page and the entries left behind are usable.
+   */
+  const db = await catalogueWith();
+  const cache = stubCache();
+  globalThis.caches = cache.api;
+
+  const [a, b] = await Promise.all([
+    render({ CATALOG: db, ASSETS: assets() }),
+    render({ CATALOG: db, ASSETS: assets() }),
+  ]);
+  assert.equal(a, b, 'two concurrent renders disagreed');
+
+  const third = await render({ CATALOG: db, ASSETS: assets() });
+  assert.equal(third, a, 'what the race left in the cache is not what the page renders');
+});
+
+test('A SEARCH PHRASE IS FOLDED ONTO ONE KEY, and a huge one is capped', async () => {
+  /*
+   * Every distinct `?q=` is a guaranteed miss at full price, so the spellings
+   * that mean the same thing must not each mint an entry.
+   */
+  const db = await catalogueWith();
+  const cache = stubCache();
+  globalThis.caches = cache.api;
+
+  await render({ CATALOG: db, ASSETS: assets() }, '/products?q=northwind%20item');
+  const afterFirst = cache.keys().length;
+  await render({ CATALOG: db, ASSETS: assets() }, '/products?q=%20%20northwind%20%20%20item%20%20');
+  assert.equal(
+    cache.keys().length,
+    afterFirst,
+    'whitespace variants of one phrase created separate cache entries',
+  );
+
+  const huge = 'a'.repeat(5000);
+  const counted = counting(db);
+  await render({ CATALOG: counted.db, ASSETS: assets() }, `/products?q=${huge}`);
+  const long = cache.keys().filter((k) => k.length > 400);
+  assert.equal(long.length, 0, `a 5,000-character phrase became a cache key: ${long[0] ?? ''}`);
+});
+
+test('AN ABSURD OFFSET IS NOT A FREE CACHE KEY', async () => {
+  const db = await catalogueWith();
+  const cache = stubCache();
+  globalThis.caches = cache.api;
+  await render({ CATALOG: db, ASSETS: assets() }, '/products?offset=99999999');
+  await render({ CATALOG: db, ASSETS: assets() }, '/products?offset=88888888');
+  for (const key of cache.keys()) {
+    assert.ok(
+      !/offset=9999|offset=8888/.test(decodeURIComponent(key)),
+      `an unclamped offset reached the cache key: ${key}`,
+    );
+  }
 });

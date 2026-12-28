@@ -486,3 +486,60 @@ test('THE DROP FILTER AGREES WITH THE DROP PAGE — one rule, not two', async ()
   const facets = await catalogue.facets();
   assert.equal(facets.drops, 1, 'and the sidebar count agrees with both');
 });
+
+test('A PRODUCT WITH TWO OFFERS IS COUNTED ONCE IN EVERY FACET TALLY', async () => {
+  /*
+   * Production has 253 offers for 226 products, so some products carry more
+   * than one. Several facet tallies are `COUNT(*)` rather than
+   * `COUNT(DISTINCT product_id)`, which is only correct because every join
+   * in FILTER_JOINS yields at most one row per product: the override joins
+   * are unique on (subject, product_id), and `ip`, `av` and `dr` are derived
+   * tables grouped by product_id.
+   *
+   * That invariant holds today and is invisible. The moment somebody adds a
+   * direct join to `catalog_product_offer` to reach a column, every facet
+   * count silently starts double-counting multi-offer products — the sidebar
+   * would claim more products in a brand than the catalogue holds, and the
+   * total beside it would disagree with the page.
+   *
+   * Both merchants price in the SAME currency here. The existing
+   * shared-GTIN test uses two currencies on purpose, which excludes the
+   * product via `ip.currencies = 1` — that would make this pass without
+   * testing anything.
+   */
+  const shared = row(1, { price: '10.00', currency: 'USD' });
+  const { catalogue } = await world(
+    [shared, row(2, { price: '30.00', currency: 'USD' })],
+    {},
+    { alsoFrom: [{ ...shared, id: 'CT-1', price: '12.00 USD' }] },
+  );
+
+  const listed = await catalogue.list();
+  assert.equal(listed.total, 2, 'precondition: the shared GTIN is one product');
+
+  const facets = await catalogue.facets();
+  assert.equal(facets.total, 2, `a two-offer product was counted twice: total ${facets.total}`);
+
+  const brandTotal = facets.brands.reduce((sum, b) => sum + b.count, 0) + facets.brandUndecided;
+  assert.equal(
+    brandTotal,
+    2,
+    `the brand tallies sum to ${brandTotal}, not the 2 products there are`,
+  );
+
+  const categoryTotal =
+    facets.categories.reduce((sum, c) => sum + c.count, 0) + facets.categoryless;
+  assert.equal(
+    categoryTotal,
+    2,
+    `the category tallies sum to ${categoryTotal}, not the 2 products there are`,
+  );
+
+  /*
+   * And the priced window must see one product per currency, not one per
+   * offer, or the "N products" note beside the price filter overstates.
+   */
+  const usd = facets.price.find((window) => window.currency === 'USD');
+  assert.notEqual(usd, undefined, 'precondition: there is a USD price window');
+  assert.equal(usd.count, 2, `the USD window counts ${usd.count} products, not 2`);
+});

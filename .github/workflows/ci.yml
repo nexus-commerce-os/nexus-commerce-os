@@ -824,6 +824,21 @@ jobs:
         env:
           PUBLISH_CATALOG: '1'
         run: pnpm run build
+      - name: Give the local database the real schema
+        working-directory: apps/web
+        # The suite starts `wrangler dev --local`, whose D1 had NO SCHEMA AT
+        # ALL: every catalogue query failed with "no such table:
+        # catalog_publication_pointer". That was invisible, because a failed
+        # read fell through to the exported static page and answered 200 — so
+        # this stage went green while screenshotting a two-product static
+        # export instead of the catalogue it was written to check. INC-0015
+        # made a failed read answer 503, Playwright's readiness probe stopped
+        # getting a 200, and the missing schema finally surfaced.
+        #
+        # --local throughout: wrangler keeps this in .wrangler/state and asks
+        # Cloudflare for nothing. Reading production from a test is what
+        # caused INC-0015 in the first place.
+        run: node scripts/seed-local-d1.mjs
       - name: Run the suite at 320/375/390/412/768/1024/1440/1920
         working-directory: apps/web
         # WHY THIS STAGE EXISTS. Every responsive claim about this site was

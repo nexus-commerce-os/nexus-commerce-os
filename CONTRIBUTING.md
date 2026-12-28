@@ -50,6 +50,48 @@ python scripts/doc_consistency_lint.py   # docs must stay consistent
 Run the same checks CI runs before opening a PR — `ci-gate` will not pass
 otherwise.
 
+## Never test against the production database
+
+`wrangler dev --remote` binds the **production** D1. It is not a sandbox, and
+every page it renders is a real read against a real daily quota.
+
+On 2026-12-28 this account read **8,859,244 rows in a day against a
+free-tier limit of 5,000,000** and D1 began refusing reads. `/families`,
+`/price-drops` and `/categories` answered 503, and `/products` served a
+two-product static export with a 200 while 226 products were live and
+unreadable. The dominant cause was verification: ten-viewport sweeps in
+light and dark, repeated across restarts, each render also firing up to 48
+image requests that each resolve a licensed URL out of D1. See
+[INC-0015](INCIDENTS.md).
+
+So:
+
+- **Viewport sweeps, mutation runs, regression suites and load tests use a
+  local D1.** `apps/web/test/` renders real pages against a real
+  SQLite-backed database — `services/catalog/test/helpers/sqlite-d1.mjs`
+  builds one from the committed migrations, and the fixtures under
+  `services/catalog/test/fixtures/` are representative and sanitized. None of
+  it touches the network.
+- **Production checks are read-only, bounded, and counted.** A smoke test is
+  a handful of `curl`s, not a browser sweep.
+- **Record the query budget with the result.** Measured per page view by
+  `apps/web/scripts/lab/d1-cost.mjs`:
+
+  | verification | statements (cold) | (warm) |
+  | --- | --- | --- |
+  | 5-route smoke (`/`, `/products`, `/families`, `/categories`, `/price-drops`) | 39 | 8 |
+  | `/products` alone | 20 | 2 |
+  | any filtered or search URL (never cacheable) | 17 | 17 |
+
+  For comparison, the sweep that caused INC-0015 was roughly 400 renders —
+  about 8,000 statements.
+
+- **Statement counts are not row counts.** That lab's row ESTIMATE was wrong
+  by two orders of magnitude: it put a query at about 5 rows where production
+  measured 724. Its statement count is exact and is the number to quote.
+  `wrangler d1 info honesttotal-catalog-prod` is the only honest source for
+  rows read, and it costs nothing to ask.
+
 ## Pull request checklist
 
 The [PR template](.github/PULL_REQUEST_TEMPLATE.md) is your checklist. In short:

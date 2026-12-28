@@ -251,6 +251,19 @@ export async function handleCatalogApi(
   return json({ error: 'not found' }, 404);
 }
 
+/**
+ * Far beyond any real catalogue, and small enough to be a bounded key space.
+ *
+ * Not a page count: it is a ceiling on absurdity. A catalogue would have to
+ * grow a hundredfold before a visitor could reach it by paging.
+ */
+const MAX_OFFSET = 100_000;
+
+function boundedOffset(value: number | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  return Math.min(Math.max(0, Math.floor(value)), MAX_OFFSET);
+}
+
 function queryFrom(url: URL): ListQuery {
   const number = (name: string): number | undefined => {
     const raw = url.searchParams.get(name);
@@ -258,7 +271,25 @@ function queryFrom(url: URL): ListQuery {
     const value = Number(raw);
     return Number.isFinite(value) ? value : undefined;
   };
-  const q = url.searchParams.get('q');
+  /*
+   * A SEARCH PHRASE IS BOUNDED BEFORE IT BECOMES A CACHE KEY.
+   *
+   * Every distinct `?q=` is a distinct cache key and therefore a guaranteed
+   * MISS, and a miss pays full price — measured at 17 statements. Left
+   * unbounded, a crawler walking a search box is a quota bill: INC-0015 put
+   * that at roughly 160 requests against a two-million-row budget.
+   *
+   * Trimming and collapsing whitespace folds the variants that mean the same
+   * thing ("  anker  nc " and "anker nc") onto one key instead of two. The
+   * 64-character cap is the blunt half: a phrase longer than that is not a
+   * search anybody typed, and a 10,000-character one is a way to make a
+   * unique key cheaply.
+   *
+   * This bounds the key SPACE. It does not bound the RATE, which is a
+   * separate problem and not solved here.
+   */
+  const rawQ = url.searchParams.get('q');
+  const q = rawQ === null ? null : rawQ.trim().replace(/\s+/g, ' ').slice(0, 64);
   /*
    * A PRICE TYPED IN MAJOR UNITS, STORED IN MINOR ONES.
    *
@@ -293,7 +324,13 @@ function queryFrom(url: URL): ListQuery {
     availability: url.searchParams.get('availability'),
     onlyDrops: url.searchParams.get('drops') === '1',
     limit: number('limit'),
-    offset: number('offset'),
+    /*
+     * CAPPED, because `?offset=99999999` is a free unique cache key and a
+     * query that scans to find nothing. Past the end of the catalogue the
+     * honest answer is "no results" either way, so the cap changes nothing a
+     * visitor could observe and removes a way to mint keys.
+     */
+    offset: boundedOffset(number('offset')),
     /*
      * One resolver, shared with the menu. An unknown `?sort=` value falls back
      * rather than erroring — a URL someone typed wrong should still show the
@@ -330,12 +367,27 @@ const DRAWER_DEFAULT =
  * So the parameters that matter are listed, read in a fixed order, and
  * nothing else is included.
  */
-function filterSignature(url: URL, limit: number): string {
+function filterSignature(url: URL, limit: number, query: ListQuery): string {
   const parts = [`n=${limit}`];
-  for (const name of [...FILTER_PARAMS, 'q', 'sort', 'offset'].sort()) {
+  for (const name of [...FILTER_PARAMS, 'sort'].sort()) {
     const value = url.searchParams.get(name);
     if (value !== null && value !== '') parts.push(`${name}=${value}`);
   }
+  /*
+   * `q` AND `offset` COME FROM THE PARSED QUERY, NOT THE URL.
+   *
+   * They are the two that `queryFrom` bounds — the phrase is trimmed,
+   * whitespace-collapsed and capped, the offset is clamped. Reading them
+   * back off the URL here would hand the cache the unbounded spelling and
+   * undo both: "  anker " and "anker" would be two entries for one answer,
+   * and `?offset=99999999` would still be a free unique key.
+   *
+   * The rest are read from the URL on purpose, so an unknown brand is a
+   * distinct key from a known one — they are already bounded by being
+   * compared against real values in SQL.
+   */
+  if (query.q !== null && query.q !== undefined && query.q !== '') parts.push(`q=${query.q}`);
+  if (query.offset !== undefined && query.offset > 0) parts.push(`offset=${query.offset}`);
   return parts.join('&');
 }
 
@@ -429,7 +481,7 @@ export async function handleCatalogPage(
     }
 
     if (isFamilies) {
-      const generation = await catalogue.liveGeneration();
+      const generation = await catalogue.cacheEpoch();
       const [families, summary] = await Promise.all([
         generationScoped('families', generation, () => catalogue.families()),
         generationScoped('summary', generation, () => catalogue.summary({ withWatchdog: false })),
@@ -458,7 +510,7 @@ export async function handleCatalogPage(
     }
 
     if (isCategories) {
-      const generation = await catalogue.liveGeneration();
+      const generation = await catalogue.cacheEpoch();
       const [categories, uncategorised] = await Promise.all([
         generationScoped('categories', generation, () => catalogue.categories()),
         generationScoped('uncategorised', generation, () => catalogue.uncategorised()),
@@ -472,7 +524,7 @@ export async function handleCatalogPage(
     }
 
     if (isDrops) {
-      const dropsGeneration = await catalogue.liveGeneration();
+      const dropsGeneration = await catalogue.cacheEpoch();
       const drops = await generationScoped('priceDrops', dropsGeneration, () =>
         catalogue.priceDrops(),
       );
@@ -497,7 +549,7 @@ export async function handleCatalogPage(
        * The home page is the most-requested page on the site and every read
        * on it is generation-scoped, so it is the one that benefits most.
        */
-      const generation = await catalogue.liveGeneration();
+      const generation = await catalogue.cacheEpoch();
       const [summary, listed, categories] = await Promise.all([
         generationScoped('summary', generation, () => catalogue.summary({ withWatchdog: false })),
         /*
@@ -572,8 +624,8 @@ export async function handleCatalogPage(
        * worker/catalog-cache.ts for why that matters and what it cost not to
        * do it.
        */
-      const generation = await catalogue.liveGeneration();
-      const signature = filterSignature(url, query.limit ?? 48);
+      const generation = await catalogue.cacheEpoch();
+      const signature = filterSignature(url, query.limit ?? 48, query);
       const [summary, listed, categories, brands, deliveredTotals, facets, families] =
         await Promise.all([
           // The rendered page shows counts, not the monitor's pulse.
@@ -804,7 +856,31 @@ export async function handleCatalogPage(
      * rule is really about, and it is still loud.
      */
     console.error(`catalogue page failed: ${(error as Error).message}`);
-    if (await exportedPageExists(request, env)) return null;
+    /*
+     * A FAILED READ IS NOT AN EMPTY CATALOGUE, and this used to answer as
+     * though it were.
+     *
+     * The fall-through above — for a catalogue that is genuinely EMPTY — is
+     * still right and still there. This is the other case, and it is not the
+     * same question. On 2026-12-28 D1 began refusing reads, and every route
+     * that asks it anything answered 503 and said so. /products did not: it
+     * fell through here and served the exported page, two products with a
+     * count beside them, while 226 were live and simply unreadable. A
+     * visitor saw a tiny shop. A crawler saw a tiny shop and a 200. Neither
+     * was told anything was wrong.
+     *
+     * THIS REVERSES A DELIBERATE DECISION, on the owner's instruction, and
+     * the two tests that asserted the old behaviour were right to exist and
+     * are updated rather than deleted. The old reasoning was that keeping a
+     * page up beats an error, with the API answering 503 so the failure was
+     * never silent to a machine. What that reasoning missed is that the
+     * failure was silent to a PERSON, and a shop that misrepresents its own
+     * size is a worse outcome than a shop that admits it is broken.
+     *
+     * The rule it breaks was already written: "Do not silently treat
+     * database failures as an empty catalog. Distinguish genuine zero
+     * products from infrastructure failures."
+     */
     return page(
       unavailableState('The catalogue is temporarily unavailable. Please try again shortly.'),
       nonce,
