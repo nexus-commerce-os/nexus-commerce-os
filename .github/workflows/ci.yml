@@ -115,6 +115,38 @@ jobs:
       - name: Typecheck
         # why: tsc/go vet/mypy catch correctness defects before tests run (docs/10 §2 Typecheck gate).
         run: pnpm -s typecheck
+
+      - name: D1 migrations are applied (pipeline INC-0002)
+        # why: pipeline INC-0002 — NOT this branch's INC-0002, which is a dark-mode
+        # button. The two lineages keep separate incident series; see
+        # tools/scripts/README.md. The one meant here is "the code queried a column
+        # production did not have, and the feed had been unreadable for nineteen
+        # hours", recorded in INCIDENTS.md on `main`.
+        #
+        # `migrations-d1` is applied BY HAND and `wrangler deploy` never applies a
+        # migration, so the database can be older than the code with every gate green.
+        # The unit tests cannot catch it: they replay the whole migrations directory
+        # into SQLite, so the schema under test is always the newest one.
+        #
+        # THIS BRANCH NEEDS THE GATE AS MUCH AS `main` DOES. It is the branch that is
+        # actually deployed to honesttotal.com, against the same production D1. When
+        # this step was first wired up it immediately found 0023 on disk and never
+        # applied — merged in #285, whose own header had written down that the
+        # recording step could not be run from here because the tooling was not on
+        # this branch. It is now.
+        #
+        # OFFLINE: no wrangler, no Cloudflare session, no secrets, which is the whole
+        # reason it can run here where check-schema-drift.mjs cannot. The snapshot it
+        # reads is confirmed against the live database by `status --verify` in the
+        # deploy path on `main`, the only place with both a checkout and a session.
+        #
+        # Fails on `pending` and `drift` only. Several `absent` rows are expected and
+        # correct here — this tree does not carry main's 0015, 0016, 0019, 0021, 0022.
+        #
+        # If this fails on a migration you just wrote: apply it first, then merge.
+        # A migration here is additive, so applying it early is safe; shipping the
+        # code first is the incident.
+        run: node tools/scripts/d1-migration-ledger.mjs check
       - name: OpenAPI contract validation
         # why: ADR-0020 ruling (2026-07-31) — the OpenAPI document is the canonical HTTP
         # contract, so a malformed or drifting spec must fail the build on its own, not
