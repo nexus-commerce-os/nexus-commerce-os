@@ -1174,3 +1174,127 @@ the deploy provenance check are as they were. The main lineage was checked and
 has a single writer — `turbo run test` there schedules no `@nexus/catalog#build`
 and `@nexus/web` compiles into its own `dist` — so it is not affected, and its
 configuration was left alone rather than changed for symmetry.
+
+## INC-0015 — the catalogue read 8.8 million rows in a day, and the shop shrank to two products
+
+**1. What was wrong.** On 2026-12-28, D1 began refusing reads partway through
+the day. `/families`, `/price-drops` and `/categories` answered 503.
+`/products` answered 200 — with the two-product static export, under a heading
+that read "Catalog · 2 products", while 226 products were live in the database
+and merely unreadable.
+
+Cloudflare's own figures for the 24 hours: **8,859,244 rows read** against a
+free-tier limit of **5,000,000**, across **12,230 read queries** — an average
+of **724 rows per query** on a database whose largest table holds 1,016 rows.
+Writes were nowhere near anything: 7,536.
+
+Two causes, both mine:
+
+- Every verification sweep in the preceding days ran against **production** D1
+  through `wrangler dev --remote` — ten viewports, light and dark, across
+  several restarts, each render also firing up to 48 image requests that each
+  resolve a licensed URL out of D1 on a cache miss.
+- The filtering shipped earlier the same day (P1 #2) **raised one `/products`
+  render to 27 statements**, eight of them five-table joins across the whole
+  catalogue, two of those also walking price history.
+
+**2. What would have happened.** It already happened: hours of a live shop
+describing itself as a two-product catalogue, with a 200 for any crawler that
+asked. Left alone it would also have recurred daily — the limit resets at
+00:00 UTC, and nothing about the per-view cost had changed.
+
+**3. The worst shape of it.** Not the 503s. The 200. A page that fails says so
+and is retried; a page that succeeds with a tiny catalogue is believed. Every
+other route told the truth and the most important one did not, because it had
+somewhere plausible to fall back to.
+
+**4. How it was found.** By trying to take the "before" measurement for the
+next milestone and finding the site already wrong. `curl` three times ruled out
+a browser cache (29,665 bytes each time). The Worker version was unchanged — my
+own deploy from that morning, which had served 217 products at 06:53Z. Querying
+D1 directly over the HTTP API showed it healthy with 226 products and
+generation 47 still live. Only reproducing the page under `wrangler dev
+--remote` surfaced the actual sentence: `D1_ERROR: Your account has exceeded
+D1's free tier daily row read limit.` The tool used to find it is the tool that
+caused it.
+
+**5. Why no existing test caught it.** Nothing measured cost. Every test
+asserted that a page was _correct_, and all of them passed — the page was
+correct, and unaffordable. There was no number anywhere in the suite that went
+up when a render started asking D1 eight more questions, so the filtering
+release doubled the per-view cost with a green board.
+
+**6. The fix.** Three parts, none of which required a paid plan:
+
+- **The live generation is read once per request, not once per method.** It was
+  being fetched eight times per `/products` render — the same single row, eight
+  round trips. Memoised on the instance, but **opt-in**: the first version
+  pinned unconditionally and broke two tests that were exactly right to break,
+  because the watchdog and the runner hold one instance for their whole
+  lifetime and exist to notice the generation moving. The Worker builds one
+  instance per request and opts in; everybody else still re-reads.
+- **A generation-scoped cache** (`apps/web/worker/catalog-cache.ts`) over every
+  read that only changes when the cron republishes — summary, categories,
+  brands, families, the facet tallies, the listing, the category showcase, the
+  classification overrides, the licensed images. The key carries the
+  generation, so a republish invalidates nothing: stale entries simply stop
+  being asked for, and there is no purge to get wrong.
+- **A static page may no longer state the catalogue size.** The export knows
+  nothing about the live catalogue, so the sentence was true about the file and
+  false about the shop. It now reads "Catalog · manufacturer specifications"
+  and says plainly that it is not the live merchant catalogue. This was already
+  the rule after INC-0009; it is a build gate now rather than a rule in a
+  document.
+
+**What is deliberately NOT cached: the rendered HTML.** Every page carries a
+per-response CSP nonce, and a cached page would hand one nonce to everybody for
+as long as the entry lived — exactly the reuse a nonce exists to prevent,
+turning an injected `<script>` carrying that known nonce into an executable
+one. Caching the data and rendering fresh markup keeps the policy intact.
+
+**7. Verified by measurement and mutation.** Statements per view, counted by
+rendering real pages against a real SQLite-backed D1:
+
+| path            | before | cold | warm  |
+| --------------- | ------ | ---- | ----- |
+| `/products`     | 27     | 20   | **2** |
+| `/`             | —      | 11   | **3** |
+| `/families`     | —      | 3    | **1** |
+| `/categories`   | —      | 3    | **1** |
+| `/price-drops`  | —      | 2    | **1** |
+
+Ten mutations, all caught: dropping the generation from the key; caching under
+a null generation; making a cache read failure an outage; keying on the raw
+query string; forgetting the offset; passing a `Map` through the plain cache
+(it serialises to `{}` and empties silently); failing to rebuild the `Map`;
+making pinning a no-op; making pinning unconditional; memoising the value
+instead of the promise. Two of those — the `Map` ones — were found _because_ the
+equality test compares a cached render against an uncached one byte for byte,
+on every route, not just the one being worked on.
+
+The build gate was itself mutation-tested: restoring the old heading makes `npm
+run build` fail. Its first version passed while the forbidden sentence was in
+the file, because React renders the text as `Catalog · <!-- -->2<!-- -->
+products` and the pattern never matched across the comment.
+
+**8. What this is really about.** A correctness suite with no cost axis. The
+filtering release was reviewed, tested, mutation-tested and measured for
+accuracy, and the one question nobody asked was what it cost to answer. On a
+free tier, cost is a correctness property: a page that is right and
+unaffordable is a page that will be wrong tomorrow. The per-view statement
+count is asserted in the suite now, so the next feature that doubles it has to
+say so out loud.
+
+Attribution between my own testing and ordinary visitor traffic cannot be
+established after the fact — Cloudflare reports a daily total, not a
+breakdown — so the split above is reasoning from the shape of the numbers, not a
+measurement, and is stated as such.
+
+**9. Not changed.** The fall-through to the exported page on a failed read
+stays: it is deliberate, documented and tested, and the two exported products
+are genuine records that survived the source-terms audit. What was wrong was
+not having somewhere to fall back to — it was the fallback describing itself as
+the whole shop. No paid Cloudflare plan was bought; the founder's instruction is
+that one is bought when the site earns, so the site was made to fit the free
+tier instead. Verification against production D1 is the practice that has to
+change, not the quota.

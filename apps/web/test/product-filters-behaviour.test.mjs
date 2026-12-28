@@ -252,3 +252,30 @@ test('A COMBINATION THAT MATCHES NOTHING SAYS SO, and offers a way back', async 
   assert.match(html, /No product matches all of those filters/);
   assert.match(html, /Clear the filters/);
 });
+
+test('A FAILED FACET READ RENDERS THE CATALOGUE WITHOUT A SIDEBAR, not a 503', async () => {
+  /*
+   * The behavioural half of the ornament rule. A source-level assertion on
+   * the call text passed happily while the read was being rewrapped; this
+   * one breaks the facet queries for real and requires the page anyway.
+   */
+  const db = await catalogue(FIXTURE);
+  const flaky = {
+    prepare(sql) {
+      /* The facet tallies are the ones that end in a grouped count. */
+      if (/AS k, COUNT\(\*\) AS n/.test(sql)) throw new Error('the facet read failed');
+      return db.prepare(sql);
+    },
+    batch: (...args) => db.batch(...args),
+    exec: (...args) => db.exec(...args),
+  };
+  const response = await handleCatalogPage(
+    new Request('https://honesttotal.com/products'),
+    { CATALOG: flaky, ASSETS: assets() },
+    'n',
+  );
+  assert.notEqual(response, null, 'the database must still own the page');
+  assert.equal(response.status, 200, 'a missing sidebar is not an outage');
+  const html = await response.text();
+  assert.equal(resultCount(html).shown, 4, 'and the products are all still listed');
+});
