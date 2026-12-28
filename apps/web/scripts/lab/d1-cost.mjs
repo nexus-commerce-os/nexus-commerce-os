@@ -218,7 +218,20 @@ if (process.env.DEBUG_HEIGHTS) {
   const sample = 'SELECT COUNT(*) AS n FROM catalog_published_product';
   console.log('sample estimate:', JSON.stringify(estimate(db, sample, tall)));
 }
-const PAGES = ['/products', '/products?brand=Alpha&min=20&max=200&currency=USD', '/families'];
+const PAGES = [
+  '/products',
+  '/products?brand=Alpha&min=20&max=200&currency=USD',
+  /*
+   * THE UNBOUNDED ONES. A free-text search and an unknown brand are keys
+   * nobody can enumerate in advance, so each one is a cache MISS and pays
+   * full price. If a miss is expensive, a crawler walking a search box is a
+   * quota bill.
+   */
+  '/products?q=zzqqxx',
+  '/products?brand=NoSuchBrandAtAll',
+  '/products?category=no-such-category',
+  '/families',
+];
 const results = [];
 for (const path of PAGES) results.push(await measure(db, tall, path));
 

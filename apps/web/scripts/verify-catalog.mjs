@@ -88,12 +88,15 @@ check('every published category is populated, and none is published empty', () =
   // narrows. CATEGORIES is now DERIVED from what is publishable, and what must
   // be asserted is the invariant — every published category has products —
   // rather than a count that was only true of one dataset.
-  const bare = CATEGORIES.filter((c) => PRODUCTS.filter((p) => p.categorySlug === c.slug).length === 0);
+  const bare = CATEGORIES.filter(
+    (c) => PRODUCTS.filter((p) => p.categorySlug === c.slug).length === 0,
+  );
   if (bare.length > 0) return `published but empty: ${bare.map((c) => c.slug).join(', ')}`;
   // Every published product's category must itself be published, or a detail
   // page links to a category page that does not exist.
   const orphans = PRODUCTS.filter((p) => !CATEGORIES.some((c) => c.slug === p.categorySlug));
-  if (orphans.length > 0) return `product in an unpublished category: ${orphans.map((p) => p.slug).join(', ')}`;
+  if (orphans.length > 0)
+    return `product in an unpublished category: ${orphans.map((p) => p.slug).join(', ')}`;
   return CATEGORIES.length > 0 ? true : 'no category is publishable at all';
 });
 
@@ -142,7 +145,8 @@ check('every source host belongs to the manufacturer named in the record', () =>
   for (const p of PRODUCTS) {
     const brand = p.brand.toLowerCase().replace(/[^a-z0-9]/g, '');
     const host = new URL(p.sourceUrl).hostname.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (!host.includes(brand)) bad.push(`${p.slug}: ${p.brand} not in ${new URL(p.sourceUrl).hostname}`);
+    if (!host.includes(brand))
+      bad.push(`${p.slug}: ${p.brand} not in ${new URL(p.sourceUrl).hostname}`);
   }
   return bad.length === 0 ? true : bad.join('; ');
 });
@@ -152,8 +156,12 @@ check('no source URL is a marketplace, reseller or affiliate link', () => {
     /(amazon|ebay|walmart|bestbuy|newegg|target|aliexpress|dpbolvw|anrdoezrs|jdoqocy|tkqlhce|kqzyfj|emjcd|qksrv|shareasale|awin|impact|skimresources)\./i;
   const bad = PRODUCTS.filter((p) => banned.test(new URL(p.sourceUrl).hostname));
   if (bad.length > 0) return `non-manufacturer host: ${bad.map((p) => p.slug).join(', ')}`;
-  const tagged = PRODUCTS.filter((p) => /[?&](tag|aff|affid|utm_|ref|clickid|subid)=/i.test(p.sourceUrl));
-  return tagged.length === 0 ? true : `tracking parameters: ${tagged.map((p) => p.slug).join(', ')}`;
+  const tagged = PRODUCTS.filter((p) =>
+    /[?&](tag|aff|affid|utm_|ref|clickid|subid)=/i.test(p.sourceUrl),
+  );
+  return tagged.length === 0
+    ? true
+    : `tracking parameters: ${tagged.map((p) => p.slug).join(', ')}`;
 });
 
 /*
@@ -190,14 +198,17 @@ check('every source-terms verdict is a recognised value with a reason and a date
   const bad = [];
   for (const p of ALL_RECORDS) {
     const t = p.sourceTerms ?? {};
-    if (!allowed.has(t.verdict)) bad.push(`${p.slug}: verdict "${t.verdict}" is not eligible|quarantined`);
+    if (!allowed.has(t.verdict))
+      bad.push(`${p.slug}: verdict "${t.verdict}" is not eligible|quarantined`);
     // A verdict with no stated reason is a guess wearing a verdict's clothes.
     if (!t.reason || t.reason.trim().length < 20) bad.push(`${p.slug}: no usable reason given`);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(t.auditedOn ?? '')) bad.push(`${p.slug}: auditedOn is not YYYY-MM-DD`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(t.auditedOn ?? ''))
+      bad.push(`${p.slug}: auditedOn is not YYYY-MM-DD`);
     else if (t.auditedOn > latestDateOnEarth()) bad.push(`${p.slug}: audited in the future`);
     // termsUrl may be null — that is how "no terms page exists" and "the terms
     // could not be read" are recorded — but it must be https when present.
-    if (t.termsUrl != null && !/^https:\/\//.test(t.termsUrl)) bad.push(`${p.slug}: termsUrl is not https`);
+    if (t.termsUrl != null && !/^https:\/\//.test(t.termsUrl))
+      bad.push(`${p.slug}: termsUrl is not https`);
   }
   return bad.length === 0 ? true : bad.join('; ');
 });
@@ -255,7 +266,18 @@ check('a model number is either printed exactly or honestly recorded as absent',
 // 3. What a record must never carry.
 // ---------------------------------------------------------------------------
 check('no record carries a price, stock, rating or merchant field', () => {
-  const banned = ['price', 'amount', 'currency', 'availability', 'stock', 'merchant', 'offer', 'rating', 'review', 'discount'];
+  const banned = [
+    'price',
+    'amount',
+    'currency',
+    'availability',
+    'stock',
+    'merchant',
+    'offer',
+    'rating',
+    'review',
+    'discount',
+  ];
   const offenders = [];
   for (const p of PRODUCTS) {
     for (const key of Object.keys(p)) {
@@ -272,7 +294,8 @@ check('no specification value states a currency amount or a star rating', () => 
       if (/[$€£¥]\s?\d/.test(s.value) || /\bUSD\b/.test(s.value)) {
         offenders.push(`${p.slug}: ${s.label}`);
       }
-      if (/\b\d(\.\d)?\s*(?:\/\s*5|stars?)\b/i.test(s.value)) offenders.push(`${p.slug}: ${s.label}`);
+      if (/\b\d(\.\d)?\s*(?:\/\s*5|stars?)\b/i.test(s.value))
+        offenders.push(`${p.slug}: ${s.label}`);
     }
   }
   return offenders.length === 0 ? true : offenders.join(', ');
@@ -296,7 +319,8 @@ check('the unverified-status strings contain no number', () => {
 // ---------------------------------------------------------------------------
 check('search returns everything for an empty query and narrows for a real one', () => {
   if (searchProducts('').length !== PRODUCTS.length) return 'empty query did not return all';
-  if (searchProducts('   ').length !== PRODUCTS.length) return 'whitespace query did not return all';
+  if (searchProducts('   ').length !== PRODUCTS.length)
+    return 'whitespace query did not return all';
   // Derived from the published data rather than hard-coded: this check used
   // 'OLED', which matched the LG television until that record was quarantined.
   // A fixture that names a specific product goes stale the moment the dataset
@@ -514,7 +538,9 @@ if (built !== null) {
     const bad = [];
     for (const p of PRODUCTS) {
       const html = read(`out/products/${p.slug}.html`);
-      const anchor = new RegExp(`<a[^>]+href="${p.sourceUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>`);
+      const anchor = new RegExp(
+        `<a[^>]+href="${p.sourceUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>`,
+      );
       const m = html.match(anchor);
       if (!m) bad.push(`${p.slug}: no anchor to the source`);
       else if (!/nofollow/.test(m[0])) bad.push(`${p.slug}: anchor is not nofollow`);
@@ -558,11 +584,29 @@ if (built !== null) {
      * check matched nothing and passed while the sentence it exists to
      * forbid was sitting in the file. Comments and tags come out first, then
      * whitespace collapses, and only then is the text read.
+     *
+     * STRIPPED TO A FIXED POINT, not once.
+     *
+     * A single pass is the flaw CodeQL calls
+     * `js/incomplete-multi-character-sanitization`: removing a multi-character
+     * sequence can put that sequence back. `<!<!-- -->--` has one comment in
+     * it, and taking that comment out leaves `<!--` behind. Here that is not
+     * an injection — nothing this script reads is ever rendered — but it is
+     * a hole in the gate, because a product title carrying the right
+     * characters could hide the very sentence this is here to find.
+     *
+     * Each pass is strictly shorter than the last, so this terminates.
      */
+    const toFixedPoint = (text, pattern, replacement) => {
+      let current = text;
+      for (;;) {
+        const next = current.replace(pattern, replacement);
+        if (next === current) return current;
+        current = next;
+      }
+    };
     const readable = (html) =>
-      visibleText(html)
-        .replace(/<!--[\s\S]*?-->/g, '')
-        .replace(/<[^>]+>/g, ' ')
+      toFixedPoint(toFixedPoint(visibleText(html), /<!--[\s\S]*?-->/g, ''), /<[^>]+>/g, ' ')
         .replace(/&middot;/g, '·')
         .replace(/\s+/g, ' ');
     const claims = [
@@ -571,7 +615,10 @@ if (built !== null) {
       /\bcatalog(?:ue)?\s+of\s+\d/i,
     ];
     const offenders = [];
-    for (const [name, html] of [['products.html', built], ...PRODUCTS.map((p) => [p.slug, read(`out/products/${p.slug}.html`)])]) {
+    for (const [name, html] of [
+      ['products.html', built],
+      ...PRODUCTS.map((p) => [p.slug, read(`out/products/${p.slug}.html`)]),
+    ]) {
       const text = readable(html);
       if (claims.some((pattern) => pattern.test(text))) offenders.push(name);
     }
@@ -581,7 +628,12 @@ if (built !== null) {
   });
 
   check('built HTML: no page claims stock, a rating or a review count', () => {
-    const banned = [/\bin stock\b/i, /\bout of stock\b/i, /\b\d(\.\d)?\s*(?:\/\s*5|stars?)\b/i, /\b\d+\s+reviews?\b/i];
+    const banned = [
+      /\bin stock\b/i,
+      /\bout of stock\b/i,
+      /\b\d(\.\d)?\s*(?:\/\s*5|stars?)\b/i,
+      /\b\d+\s+reviews?\b/i,
+    ];
     const offenders = [];
     const scan = (name, html) => {
       const text = visibleText(html);
