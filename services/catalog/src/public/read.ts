@@ -126,6 +126,30 @@ const LIST_COLUMNS = (alias: string) =>
     `${alias}.offer_count`,
   ].join(', ');
 
+export interface FamilyVariant {
+  readonly productId: string;
+  readonly slug: string;
+  readonly title: string;
+  /** The colourway or size, as the splitter resolved it. Null when unnamed. */
+  readonly variant: string | null;
+  /** NOT a delivered cost. The same item-price rule the listing uses. */
+  readonly itemPrice: Money | null;
+  readonly imageUrl: string | null;
+}
+
+export interface ProductFamily {
+  readonly family: string;
+  readonly variantCount: number;
+  /** Null where the priced variants do not agree on one currency. */
+  readonly fromItemPrice: Money | null;
+  readonly toItemPrice: Money | null;
+  /** How many variants the range actually covers; may be fewer than all. */
+  readonly pricedVariantCount: number;
+  readonly heroSlug: string;
+  readonly heroImage: string | null;
+  readonly variants: readonly FamilyVariant[];
+}
+
 export interface PublishedProduct {
   readonly productId: string;
   readonly slug: string;
@@ -550,6 +574,127 @@ export class PublicCatalogue {
         heroImage: pair === null || cut < 0 ? null : pair.slice(cut + 1),
       };
     });
+  }
+
+  /*
+   * THE SAME PRODUCT IN FIVE COLOURS IS ONE THING TO BUY, NOT FIVE.
+   *
+   * /products lists published products, and five colourways of the P20i are
+   * five published products, so the first screen was four near-identical
+   * AeroFit 2 Pro cards. That is an accurate listing and a poor shop.
+   *
+   * This groups them. It returns ONLY families with more than one live
+   * variant, because a family of one is a product and drawing it as a family
+   * would claim a choice the catalogue does not offer. Products whose family
+   * is unresolved are not returned at all — 129 of the 217 live products —
+   * and the caller lists those individually. That asymmetry is deliberate:
+   * wrongly joining two different products is worse than leaving a variant
+   * ungrouped, because a shopper told these are "the same thing in another
+   * colour" has been misinformed by us.
+   *
+   * The variants carry their own slugs, so every one of them stays one click
+   * from the listing. Nothing here changes a canonical URL, a GTIN, an
+   * affiliate link or a price history: this reads the same published rows
+   * /products reads, and groups them for display.
+   */
+  async families(): Promise<readonly ProductFamily[]> {
+    const live = await this.liveGeneration();
+    if (live === null) return [];
+
+    const rows = await this.db
+      .prepare(
+        `SELECT pub.product_id AS product_id, pub.slug AS slug, pub.title AS title,
+                f.normalised_value AS family, v.normalised_value AS variant
+           FROM catalog_published_product AS pub
+           JOIN catalog_classification_override AS f
+             ON f.product_id = pub.product_id AND f.subject = 'family'
+            AND f.review_state <> 'rejected'
+           LEFT JOIN catalog_classification_override AS v
+             ON v.product_id = pub.product_id AND v.subject = 'variant'
+            AND v.review_state <> 'rejected'
+          WHERE ${LIVE_WINDOW}
+            AND f.normalised_value IS NOT NULL AND f.normalised_value <> ''
+          ORDER BY f.normalised_value, v.normalised_value, pub.slug`,
+      )
+      .bind(live, live)
+      .all<Record<string, unknown>>();
+
+    /* Grouped in order, so the SQL ORDER BY is the variant order a visitor
+     * sees and there is no second sort to disagree with it. */
+    const grouped = new Map<string, Record<string, unknown>[]>();
+    for (const row of rows.results) {
+      const key = String(row.family);
+      const bucket = grouped.get(key);
+      if (bucket === undefined) grouped.set(key, [row]);
+      else bucket.push(row);
+    }
+
+    const members = [...grouped.values()].filter((group) => group.length > 1);
+    const ids = members.flat().map((row) => String(row.product_id));
+    /* The same one-query-per-page shape the listing uses: D1 bills rows read,
+     * and a lookup per variant turns one view into a hundred statements. */
+    const prices = await this.lowestItemPrices(ids);
+    const images = await this.licensedImages(ids);
+
+    const families: ProductFamily[] = [];
+    for (const group of members) {
+      const variants = group.map((row) => {
+        const productId = String(row.product_id);
+        return {
+          productId,
+          slug: String(row.slug),
+          title: String(row.title),
+          variant: row.variant === null || row.variant === undefined ? null : String(row.variant),
+          itemPrice: prices.get(productId) ?? null,
+          imageUrl: images.get(productId) ?? null,
+        };
+      });
+
+      /*
+       * A RANGE ACROSS TWO CURRENCIES IS NOT A RANGE.
+       *
+       * "From USD 27.99 to EUR 49.99" states a span that does not exist, and
+       * the arithmetic that would make it exist is a conversion this site has
+       * no rate for and no permission to invent. Where the priced variants do
+       * not agree on a currency, the family reports no range at all and the
+       * caller shows the per-variant prices instead.
+       */
+      const priced = variants.filter((variant) => variant.itemPrice !== null);
+      const currencies = new Set(priced.map((variant) => variant.itemPrice!.currency));
+      let fromItemPrice: Money | null = null;
+      let toItemPrice: Money | null = null;
+      if (priced.length > 0 && currencies.size === 1) {
+        const amounts = priced.map((variant) => variant.itemPrice!.amountMinor);
+        const currency = priced[0]!.itemPrice!.currency;
+        fromItemPrice = { amountMinor: Math.min(...amounts), currency };
+        toItemPrice = { amountMinor: Math.max(...amounts), currency };
+      }
+
+      /*
+       * The card's photograph comes from a variant that HAS one, not from
+       * whichever variant sorted first. A family whose first colourway has no
+       * licensed image would otherwise draw an empty tile beside four that
+       * could have filled it.
+       */
+      const hero = variants.find((variant) => variant.imageUrl !== null) ?? variants[0]!;
+
+      families.push({
+        family: String(group[0]!.family),
+        variantCount: variants.length,
+        fromItemPrice,
+        toItemPrice,
+        /* Not every variant is priced, so a count of what the range covers. */
+        pricedVariantCount: priced.length,
+        heroSlug: hero.slug,
+        heroImage: hero.imageUrl,
+        variants,
+      });
+    }
+
+    /* Biggest choice first, then alphabetical so the order is stable. */
+    return families.sort(
+      (a, b) => b.variantCount - a.variantCount || a.family.localeCompare(b.family),
+    );
   }
 
   async categories(): Promise<readonly { slug: string; name: string; count: number }[]> {

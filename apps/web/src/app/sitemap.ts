@@ -36,6 +36,9 @@ export default function sitemap(): MetadataRoute.Sitemap {
      */
     { url: `${BASE}/products`, changeFrequency: 'daily', priority: 1 },
     { url: `${BASE}/categories`, changeFrequency: 'weekly', priority: 0.9 },
+    /* Worker-rendered like /products and /categories, so listed by hand for
+     * the same reason: nothing here discovers it. */
+    { url: `${BASE}/families`, changeFrequency: 'daily', priority: 0.9 },
     { url: `${BASE}/price-drops`, changeFrequency: 'daily', priority: 0.9 },
     { url: `${BASE}/verified-savings`, changeFrequency: 'monthly', priority: 0.9 },
     { url: `${BASE}/commission-blind`, changeFrequency: 'monthly', priority: 0.9 },

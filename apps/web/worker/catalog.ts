@@ -36,6 +36,7 @@
 import type {
   ListQuery,
   ProductDetail,
+  ProductFamily,
   PublishedProduct,
 } from '../../../services/catalog/dist/public/read.js';
 import type { Money } from '../../../services/catalog/dist/money.js';
@@ -286,6 +287,7 @@ export async function handleCatalogPage(
     ? decodeURIComponent(url.pathname.slice(CATEGORY_PREFIX.length)).replace(/\/+$/, '')
     : null;
   const isCategories = url.pathname === '/categories' || url.pathname === '/categories/';
+  const isFamilies = url.pathname === '/families' || url.pathname === '/families/';
   const isDrops = url.pathname === '/price-drops' || url.pathname === '/price-drops/';
   const isDetail = url.pathname.startsWith('/products/') && !isList && categorySlug === null;
   /*
@@ -304,7 +306,15 @@ export async function handleCatalogPage(
    * be made honestly, which is the same fallback the listing already uses.
    */
   const isHome = url.pathname === '/' || url.pathname === '';
-  if (!isList && !isDetail && categorySlug === null && !isCategories && !isDrops && !isHome)
+  if (
+    !isList &&
+    !isDetail &&
+    categorySlug === null &&
+    !isCategories &&
+    !isFamilies &&
+    !isDrops &&
+    !isHome
+  )
     return null;
 
   if (env.CATALOG === undefined) {
@@ -322,6 +332,32 @@ export async function handleCatalogPage(
   try {
     if (categorySlug !== null) {
       return await categoryPage(categorySlug, url, catalogue, nonce);
+    }
+
+    if (isFamilies) {
+      const [families, summary] = await Promise.all([
+        catalogue.families(),
+        catalogue.summary({ withWatchdog: false }),
+      ]);
+      /*
+       * A catalogue with nothing in it falls through to the exported page,
+       * exactly as the listing does. An empty FAMILY list is different and
+       * must not fall through: 217 products with no resolved family is a
+       * legitimate state of this page, not a database failure.
+       */
+      if (summary.products === 0 && (await exportedPageExists(request, env))) {
+        return null;
+      }
+      const brandOverrides = await catalogue.classifications(
+        'brand',
+        families.flatMap((family) => family.variants.map((variant) => variant.productId)),
+      );
+      return page(
+        renderFamilies(families, summary, brandOverrides),
+        nonce,
+        200,
+        familiesMeta(families, summary),
+      );
     }
 
     if (isCategories) {
@@ -1783,6 +1819,10 @@ const DESTINATIONS: readonly {
 }[] = [
   { href: '/', label: 'Home', bar: { label: 'Home', mark: '⌂' } },
   { href: '/products', label: 'Products', bar: { label: 'Browse', mark: '▦' } },
+  /* Not in the bottom bar. The bar holds four and four is the most a 320px
+   * phone fits with 44px targets; this stays in the top nav, where the
+   * mobile layout still shows every destination the bar does not carry. */
+  { href: '/families', label: 'Families' },
   { href: '/categories', label: 'Categories', bar: { label: 'Categories', mark: '☰' } },
   { href: '/price-drops', label: 'Price drops', bar: { label: 'Drops', mark: '↓' } },
   { href: '/how-we-rank', label: 'How we rank' },
@@ -1951,6 +1991,11 @@ button:active{transform:translateY(1px)}
 .ht-stats{display:flex;flex-wrap:wrap;gap:6px 18px;padding:11px 15px;margin:18px 0 0;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi);font-size:var(--fs-sm);color:var(--muted)}
 .ht-stats strong{color:var(--ink);font-variant-numeric:tabular-nums;font-weight:680}
 .ht-stats>span{white-space:nowrap}
+.ht-variants{list-style:none;margin:10px 0 0;padding:9px 0 0;display:flex;flex-wrap:wrap;gap:6px;border-top:1px solid var(--line)}
+.ht-variants a{display:inline-flex;align-items:baseline;gap:5px;padding:5px 9px;border:1px solid var(--line);border-radius:999px;font-size:var(--fs-2xs);line-height:1.3;text-decoration:none;color:var(--muted);background:var(--surface-hi);min-height:28px}
+.ht-variants a:hover{border-color:var(--accent);color:var(--accent)}
+.ht-variants a b{font-weight:650;color:var(--ink);font-variant-numeric:tabular-nums}
+.ht-fam>a:not(.ht-shot){min-height:0}
 .ht-sec{margin:clamp(24px,2.7vw,36px) 0 0}
 .ht-sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;margin:0 0 16px}
 .ht-sec-head h2{margin:0 0 4px}
@@ -2775,6 +2820,211 @@ function renderCards(
         </li>`;
     })
     .join('')}</ul>`;
+}
+
+/*
+ * THE FAMILY-FIRST VIEW.
+ *
+ * /products answers "what is published" and answers it exactly: 217 rows, one
+ * per published product. Five of those rows are the P20i in five colours, and
+ * a shopper reading five near-identical cards is being shown the database
+ * instead of the shop.
+ *
+ * This page answers "what can I buy". Measured on the live catalogue:
+ * 29 families hold 78 of the 217 products, so this page draws 29 family cards
+ * and /products keeps every one of its 217 rows, its filters, its pagination
+ * and its canonical URL untouched. Nothing is hidden here and nothing is
+ * merged: a product whose family is unresolved — 129 of them — simply has no
+ * family card to appear on, and is found where it always was.
+ *
+ * Every variant is a direct link. That matters twice over: a shopper reaches
+ * the colour they want in one click, and no product page loses an internal
+ * link by being represented on this page by a sibling.
+ */
+function familyPrice(family: ProductFamily): string {
+  if (family.fromItemPrice === null || family.toItemPrice === null) {
+    /*
+     * Either nothing in the family is priced, or the priced variants disagree
+     * on a currency and there is no authorised rate to span them. Each
+     * variant still states its own price below, which is true on its own —
+     * this only declines to state a RANGE.
+     */
+    return '<span class="ht-unknown">Prices shown per option</span>';
+  }
+  const one = family.fromItemPrice.amountMinor === family.toItemPrice.amountMinor;
+  /*
+   * The currency is printed ONCE. `USD 27.99 – USD 32.99` is not wrong, only
+   * clumsy, and dropping the second is safe rather than a shortcut: the range
+   * exists at all only because families() established that every priced
+   * variant agrees on one currency. Where they do not, there is no range here
+   * to shorten.
+   */
+  const figure = one
+    ? money(family.fromItemPrice)
+    : `${money(family.fromItemPrice)} – ${(family.toItemPrice.amountMinor / 100).toFixed(2)}`;
+  /*
+   * THE NOTE SAYS WHAT THE RANGE COVERS, not just what it is. Where only
+   * three of four options carry a price, "USD 79.99 – 99.99" over four
+   * options would imply the fourth sits inside it. It may not.
+   */
+  const covers =
+    family.pricedVariantCount === family.variantCount
+      ? one
+        ? 'item price, every option'
+        : 'item price across every option'
+      : `item price across ${family.pricedVariantCount} of ${family.variantCount} options`;
+  return (
+    `${figure}<span class="ht-pricenote">${covers}</span>` +
+    `<span class="ht-unknown">Shipping not stated</span>`
+  );
+}
+
+function renderFamilies(
+  families: readonly ProductFamily[],
+  summary: { readonly products: number; readonly categories: number; readonly brands: number },
+  brands: ReadonlyMap<string, string | null> = NO_OVERRIDES,
+): string {
+  const grouped = families.reduce((total, family) => total + family.variantCount, 0);
+  const ungrouped = summary.products - grouped;
+
+  const head =
+    `<h1>Product families</h1>` +
+    `<p class="ht-lede">The same product in another colour is one thing to buy, not several. ` +
+    `These are the families we can group with confidence.</p>`;
+
+  /*
+   * THE TWO COUNTS ARE NAMED SEPARATELY AND BOTH ARE SHOWN.
+   *
+   * "29 families" on a site with 217 products invites the reading that the
+   * catalogue holds 29 things. It holds 217, grouped into 29 families plus
+   * the rest. Printing one number without the other is the misleading half.
+   */
+  const stats =
+    `<p class="ht-stats">` +
+    `<span><strong>${families.length}</strong> famil${families.length === 1 ? 'y' : 'ies'}</span>` +
+    `<span><strong>${grouped}</strong> products grouped</span>` +
+    `<span><strong>${ungrouped}</strong> not grouped</span>` +
+    `<span><strong>${summary.products}</strong> published in total</span>` +
+    `</p>`;
+
+  /*
+   * WHY A PRODUCT IS NOT HERE, said on the page rather than left to be
+   * guessed. A shopper who cannot find the P20i's siblings deserves to know
+   * the catalogue declined to group them, not to conclude the site is broken.
+   */
+  const rest =
+    ungrouped === 0
+      ? ''
+      : `<p class="ht-meta">${ungrouped} published product${ungrouped === 1 ? '' : 's'} ` +
+        `${ungrouped === 1 ? 'is' : 'are'} not in a family — either nothing else in the ` +
+        `catalogue is the same product in another finish, or the match was not certain ` +
+        `enough to group. ${ungrouped === 1 ? 'It is' : 'They are'} all in ` +
+        `<a href="/products">the full listing</a>, which lists every product individually.</p>`;
+
+  if (families.length === 0) {
+    return (
+      head +
+      stats +
+      `<div class="ht-empty"><strong>No family has a second variant yet.</strong>` +
+      `Every published product is listed individually in <a href="/products">the catalogue</a>.</div>`
+    );
+  }
+
+  const cards = families
+    .map((family) => {
+      const media = productImage(family.heroImage, family.heroSlug, 480);
+      const hero = `/products/${encodeURIComponent(family.heroSlug)}`;
+      /* The decision recorded for the representative variant. publishedBrand
+       * falls back to the live title rule when none was recorded, exactly as
+       * the listing cards do. */
+      const representative = family.variants.find((v) => v.slug === family.heroSlug)!;
+      const brand = publishedBrand(representative, brands);
+      /*
+       * "4 options", never "4 colours". The splitter resolves a variant NAME
+       * and does not know whether it names a colour, a size or a bundle, and
+       * a card that says "colours" over a row of capacities has invented a
+       * fact about the product.
+       */
+      const count = `${family.variantCount} option${family.variantCount === 1 ? '' : 's'}`;
+      const options = family.variants
+        .map((variant: ProductFamily['variants'][number]) => {
+          const label = variant.variant === null ? variant.title : variant.variant;
+          const price = variant.itemPrice === null ? '' : ` <b>${money(variant.itemPrice)}</b>`;
+          return (
+            `<li><a href="/products/${encodeURIComponent(variant.slug)}">` +
+            `${escapeHtml(label)}${price}</a></li>`
+          );
+        })
+        .join('');
+      return (
+        `<li class="ht-card ht-fam${media === '' ? '' : ' ht-card-media'}">` +
+        (media === ''
+          ? ''
+          : `<a class="ht-shot" href="${hero}" tabindex="-1" aria-hidden="true">${media}</a>`) +
+        `<a href="${hero}">${escapeHtml(family.family)}</a>` +
+        `<div class="ht-meta">${[brand === null ? '' : escapeHtml(brand), count]
+          .filter((part) => part !== '')
+          .join(' · ')}</div>` +
+        `<div class="ht-price">${familyPrice(family)}</div>` +
+        `<ul class="ht-variants" aria-label="Options in this family">${options}</ul>` +
+        `</li>`
+      );
+    })
+    .join('');
+
+  return head + stats + `<ul class="ht-grid">${cards}</ul>` + rest;
+}
+
+/**
+ * The family hub's own metadata.
+ *
+ * Indexable, and canonical to itself: it is a distinct hub with distinct
+ * content, not a filtered twin of /products. Its ItemList points at the
+ * representative product page of each family — URLs, not copies of prices,
+ * for the same reason /products does it that way.
+ */
+function familiesMeta(
+  families: readonly ProductFamily[],
+  summary: { readonly products: number },
+): PageMeta {
+  const grouped = families.reduce((total, family) => total + family.variantCount, 0);
+  return {
+    title: 'Product families',
+    description:
+      families.length === 0
+        ? `No product family has a second variant yet. All ${summary.products} published products are listed individually.`
+        : `${families.length} product families covering ${grouped} of ${summary.products} published products, each with every colour or option priced separately.`,
+    canonical: `${ORIGIN}/families`,
+    structuredData:
+      families.length === 0
+        ? []
+        : [
+            jsonLd({
+              '@context': 'https://schema.org',
+              '@type': 'BreadcrumbList',
+              itemListElement: [
+                {
+                  '@type': 'ListItem',
+                  position: 1,
+                  name: 'Product families',
+                  item: `${ORIGIN}/families`,
+                },
+              ],
+            }),
+            jsonLd({
+              '@context': 'https://schema.org',
+              '@type': 'ItemList',
+              name: 'Product families',
+              numberOfItems: families.length,
+              itemListOrder: 'https://schema.org/ItemListUnordered',
+              itemListElement: families.map((family, index) => ({
+                '@type': 'ListItem',
+                position: index + 1,
+                url: `${ORIGIN}/products/${family.heroSlug}`,
+              })),
+            }),
+          ],
+  };
 }
 
 function renderList(input: {
