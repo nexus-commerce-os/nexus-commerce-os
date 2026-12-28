@@ -347,6 +347,104 @@ test('UNKNOWN AVAILABILITY IS NOT IN STOCK', async () => {
   );
 });
 
+test('THE AVAILABILITY FACET COVERS THREE STATES AND THE CATALOGUE HAS FOUR', async () => {
+  /*
+   * THE BUCKET NOBODY COUNTS, PINNED DOWN BEFORE IT MOVES.
+   *
+   * The three availability predicates are mutually exclusive but they are
+   * NOT exhaustive. `in_stock` wants in_stock > 0, `out_of_stock` wants
+   * in_stock = 0 AND out_of_stock > 0, and `unknown` wants stated = 0 — so a
+   * product whose offers all say `preorder` (a value the importer accepts;
+   * see AVAILABILITY in catalog-guard) has stated = 1 with both counters at
+   * zero and satisfies none of the three.
+   *
+   * That row has never been counted in any availability facet. This test
+   * does not argue it should be: it fixes the behaviour in place, because
+   * the facet was rewritten from three serial COUNT(*)s into one grouped
+   * CASE, and a CASE without an ELSE whose group is dropped would quietly
+   * have changed which bucket this row lands in. The number to watch is the
+   * one at the bottom: the states sum to LESS than the catalogue, on
+   * purpose, and the sum must never exceed it.
+   */
+  const { db, catalogue } = await world([
+    row(1, { availability: 'in stock' }),
+    row(2, { availability: 'out of stock' }),
+    row(3, { availability: 'in stock' }),
+    row(4, { availability: 'in stock' }),
+    row(5, { availability: 'preorder' }),
+  ]);
+
+  /* Two UNKNOWNs, so that ordering by state and ordering by count differ and
+   * the order assertion below is actually testing something. Unknown is made
+   * the way production makes it — a published product whose last offer goes
+   * inactive — and by TITLE, not by position in the id list. */
+  for (const title of ['Northwind Item 3', 'Northwind Item 4']) {
+    const deactivated = await db
+      .prepare(
+        `UPDATE catalog_merchant_offer
+            SET state = 'inactive', inactive_since = '2026-11-27T12:10:00.000Z'
+          WHERE title = ?`,
+      )
+      .bind(title)
+      .run();
+    assert.equal(deactivated.meta.changes, 1, `${title} must have had exactly one offer`);
+  }
+
+  /*
+   * THE PRECONDITION, ASSERTED. If the importer had quarantined the
+   * preorder row, or normalised it to something the three states do cover,
+   * every assertion below would pass while testing nothing at all.
+   */
+  const fourth = await db
+    .prepare(
+      `SELECT COALESCE(SUM(CASE WHEN LOWER(o.availability) = 'in_stock' THEN 1 ELSE 0 END), 0) AS in_stock,
+              COALESCE(SUM(CASE WHEN LOWER(o.availability) = 'out_of_stock' THEN 1 ELSE 0 END), 0) AS out_of_stock,
+              COALESCE(SUM(CASE WHEN o.availability IS NOT NULL AND o.availability <> '' THEN 1 ELSE 0 END), 0) AS stated
+         FROM catalog_merchant_offer AS o
+        WHERE o.title = 'Northwind Item 5' AND o.state = 'active'`,
+    )
+    .first();
+  assert.deepEqual(
+    {
+      in_stock: Number(fourth.in_stock),
+      out_of_stock: Number(fourth.out_of_stock),
+      stated: Number(fourth.stated),
+    },
+    { in_stock: 0, out_of_stock: 0, stated: 1 },
+    'the preorder row must really be in the uncovered state, or this test proves nothing',
+  );
+
+  const facets = await catalogue.facets();
+
+  assert.equal(facets.total, 5, 'all five products are published');
+  assert.deepEqual(
+    facets.availability,
+    [
+      { state: 'in_stock', count: 1 },
+      { state: 'out_of_stock', count: 1 },
+      { state: 'unknown', count: 2 },
+    ],
+    'three states, in STATE order — not reordered by size the way brands are',
+  );
+  assert.equal(
+    facets.availability.reduce((sum, a) => sum + a.count, 0),
+    4,
+    'the preorder product is in NO state: the facet sums to 4 over a catalogue of 5',
+  );
+
+  /* And the filter agrees with the facet, state by state — a tally that
+   * disagreed with the listing it describes is the bug this facet exists to
+   * avoid. The preorder row is reachable from no availability filter. */
+  for (const [state, expected] of [
+    ['in_stock', 1],
+    ['out_of_stock', 1],
+    ['unknown', 2],
+  ]) {
+    const listed = await catalogue.list({ availability: state });
+    assert.equal(listed.total, expected, `the ${state} listing must match the ${state} facet`);
+  }
+});
+
 test('AN AVAILABILITY WE DO NOT MODEL MATCHES NOTHING, rather than everything', async () => {
   const { catalogue } = await world([row(1), row(2)]);
   const nonsense = await catalogue.list({ availability: 'maybe' });
