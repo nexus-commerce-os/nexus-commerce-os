@@ -19,6 +19,7 @@ trying to leave.
 
 | Deployed (UTC) | Git SHA | New version | Previous version (rollback target) |
 | --- | --- | --- | --- |
+| 2026-12-28T05:19:43Z | `95820304` | `edccf005-3974-4bc5-962b-d2c0d999c38d` | `3728c031-d633-4f49-bb29-d3bebfa604c5` |
 | 2026-12-28T04:11:04Z | `10658d9e` | `3728c031-d633-4f49-bb29-d3bebfa604c5` | `cee0c6c1-2095-4ec4-929d-fc77170abc2a` |
 | 2026-12-27T16:02:34Z | `ef9416f3` | `cee0c6c1-2095-4ec4-929d-fc77170abc2a` | `f907ebdf-743d-408c-a89c-5093f2aed9c8` |
 | 2026-12-27T12:39:29Z | `c93a2d5a` | `f907ebdf-743d-408c-a89c-5093f2aed9c8` | — |
