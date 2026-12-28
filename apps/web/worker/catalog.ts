@@ -34,6 +34,7 @@
  * reached cannot be a vulnerability.
  */
 import type {
+  CatalogueFacets,
   ListQuery,
   ProductDetail,
   ProductFamily,
@@ -249,10 +250,39 @@ function queryFrom(url: URL): ListQuery {
     return Number.isFinite(value) ? value : undefined;
   };
   const q = url.searchParams.get('q');
+  /*
+   * A PRICE TYPED IN MAJOR UNITS, STORED IN MINOR ONES.
+   *
+   * `?min=25` is 25 dollars, not 25 cents — the box a visitor types into
+   * says "25" and means the price on the card. Rounding is toward the
+   * visitor's intent at both ends: a floor rounds DOWN and a ceiling rounds
+   * UP, so a product at exactly the boundary is never excluded by a
+   * half-cent of arithmetic.
+   */
+  const major = (name: string, round: 'floor' | 'ceil'): number | undefined => {
+    const value = number(name);
+    if (value === undefined || !Number.isFinite(value) || value < 0) return undefined;
+    const minor = value * 100;
+    return round === 'floor' ? Math.floor(minor) : Math.ceil(minor);
+  };
+  /*
+   * THE CURRENCY IS NOT DEFAULTED.
+   *
+   * `?currency=` absent means the price bounds do not apply, which is what
+   * read.ts enforces. Guessing the catalogue's commonest unit here would put
+   * the guess back in by the front door.
+   */
+  const currency = url.searchParams.get('currency');
   return {
     category: url.searchParams.get('category'),
     brand: url.searchParams.get('brand'),
     q,
+    minItemPriceMinor: major('min', 'floor'),
+    maxItemPriceMinor: major('max', 'ceil'),
+    priceCurrency:
+      currency === null || currency.trim() === '' ? null : currency.trim().toUpperCase(),
+    availability: url.searchParams.get('availability'),
+    onlyDrops: url.searchParams.get('drops') === '1',
     limit: number('limit'),
     offset: number('offset'),
     /*
@@ -264,6 +294,31 @@ function queryFrom(url: URL): ListQuery {
     sort: normaliseSort(url.searchParams.get('sort'), q !== null && q.trim() !== ''),
   };
 }
+
+/**
+ * Collapse the filter drawer on a narrow screen.
+ *
+ * Runs inline, immediately after the element, so the drawer is shut before
+ * the browser paints it rather than snapping shut afterwards. 999px is the
+ * width at which the stylesheet stops showing the sidebar and starts showing
+ * the summary; the two must not disagree, or a visitor gets a closed panel
+ * with no way to open it.
+ */
+const DRAWER_DEFAULT =
+  `(function(){var d=document.currentScript.previousElementSibling;` +
+  `if(d&&d.tagName==='DETAILS'&&window.matchMedia('(max-width:999px)').matches){d.open=false;}})();`;
+
+/** What the sidebar shows when the facet read failed: nothing, drawn safely. */
+const NO_FACETS: CatalogueFacets = {
+  total: 0,
+  brands: [],
+  brandUndecided: 0,
+  categories: [],
+  categoryless: 0,
+  availability: [],
+  drops: 0,
+  price: [],
+};
 
 /* ─────────────────────────── the rendered pages ─────────────────────────── */
 
@@ -452,14 +507,32 @@ export async function handleCatalogPage(
 
     if (isList) {
       const query = queryFrom(url);
-      const [summary, listed, categories, brands, deliveredTotals] = await Promise.all([
-        // The rendered page shows counts, not the monitor's pulse.
-        catalogue.summary({ withWatchdog: false }),
-        catalogue.list({ ...query, limit: query.limit ?? 48 }),
-        catalogue.categories(),
-        catalogue.brands(),
-        catalogue.deliveredTotals(),
-      ]);
+      const [summary, listed, categories, brands, deliveredTotals, facets, families] =
+        await Promise.all([
+          // The rendered page shows counts, not the monitor's pulse.
+          catalogue.summary({ withWatchdog: false }),
+          catalogue.list({ ...query, limit: query.limit ?? 48 }),
+          catalogue.categories(),
+          catalogue.brands(),
+          catalogue.deliveredTotals(),
+          /*
+           * The SAME query the listing ran. A sidebar counted under a
+           * different predicate than the page beside it is worse than no
+           * sidebar: both look authoritative and only one is right.
+           */
+          /*
+           * A SIDEBAR IS NOT WORTH A PAGE, and neither is a view count.
+           *
+           * Both are ornaments over a listing that is already read and
+           * correct, so a failure in either renders the catalogue without
+           * them rather than returning 503. This is the same rule the drop
+           * badge follows, and the existing test for that rule is what
+           * caught the first version of this feature making an ornament
+           * load-bearing.
+           */
+          catalogue.facets(query).catch(() => NO_FACETS),
+          catalogue.families().catch(() => []),
+        ]);
       if (summary.products === 0 && (await exportedPageExists(request, env))) {
         return null;
       }
@@ -487,8 +560,11 @@ export async function handleCatalogPage(
           brands,
           deliveredTotals,
           brandOverrides,
+          facets,
+          familyCount: families.length,
           drops,
           url,
+          nonce,
         }),
         nonce,
         200,
@@ -1409,7 +1485,21 @@ function listMeta(
   url: URL,
   items: readonly PublishedProduct[] = [],
 ): PageMeta {
-  const filtered = url.searchParams.has('q') || url.searchParams.has('category');
+  /*
+   * EVERY FACETED VIEW IS noindex, AND THE LIST IS SHARED WITH THE PANEL.
+   *
+   * This read `has('q') || has('category')` while the sidebar offered brand,
+   * price, availability and drops — so four of six filters produced
+   * crawlable, near-identical, combinatorially unbounded pages, which is the
+   * thin-duplicate problem in its textbook form. Faceted navigation is the
+   * single commonest way a catalogue wastes its crawl budget.
+   *
+   * FILTER_PARAMS is the one list: a filter added to the panel without being
+   * added here would quietly become indexable, so the panel and this
+   * decision read from the same array.
+   */
+  const filtered =
+    url.searchParams.has('q') || FILTER_PARAMS.some((name) => url.searchParams.has(name));
   const counted =
     summary.products === 0
       ? 'No products are published yet.'
@@ -1996,6 +2086,72 @@ button:active{transform:translateY(1px)}
 .ht-variants a:hover{border-color:var(--accent);color:var(--accent)}
 .ht-variants a b{font-weight:650;color:var(--ink);font-variant-numeric:tabular-nums}
 .ht-fam>a:not(.ht-shot){min-height:0}
+.ht-withside{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;margin:14px 0 0}
+/*
+ * THE SIDEBAR WAITS UNTIL THERE IS ROOM FOR IT.
+ *
+ * It first appeared at 761px, where 252px of filters left about 490px of
+ * main column — enough for exactly ONE card. A tablet got a filter panel
+ * and a single file of products, which is worse than the filters being a
+ * drawer and the products being two abreast. The band BETWEEN breakpoints
+ * is where this site has been caught before.
+ *
+ * 1000px is the first width where the main column still holds two cards
+ * (1000 - 252 - 28 = 720, and a card floors at 248px).
+ */
+/*
+ * THE FILTER DRAWER'S OWN BREAKPOINT, which is NOT the navigation's.
+ *
+ * These rules first lived in the 760px block above, and widening that block
+ * to 999px for the drawer moved the mobile bottom navigation bar with it —
+ * a change to this site's navigation, made by accident, in a change about
+ * filtering. An existing nav test caught it. They are separate questions
+ * and they get separate blocks: the nav flips at 760px as it always has,
+ * and the sidebar waits for 1000px because that is where there is room for
+ * two cards beside it.
+ */
+@media (max-width:999px){
+.ht-filters{position:static}
+.ht-fdrawer>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;padding:0 14px;font-size:var(--fs-xs);font-weight:650;color:var(--ink);cursor:pointer;list-style:none}
+.ht-fdrawer>summary::-webkit-details-marker{display:none}
+.ht-fdrawer>summary::after{content:'';flex:none;width:8px;height:8px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg) translate(-2px,-2px)}
+.ht-fdrawer[open]>summary::after{transform:rotate(-135deg) translate(-2px,-2px)}
+.ht-fdrawer>summary>b{flex:none;min-width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;background:var(--accent);color:var(--accent-ink);font-size:var(--fs-2xs);font-weight:700}
+.ht-fdrawer[open]>summary{border-bottom:1px solid var(--line)}
+.ht-fdrawer[open]>.ht-fbody{max-height:min(56vh,430px);overflow-y:auto;overscroll-behavior:contain}
+.ht-viewsel{display:flex;width:100%}
+.ht-viewsel a{flex:1 1 0;justify-content:center}
+}
+@media (min-width:1000px){
+.ht-withside{grid-template-columns:252px minmax(0,1fr);gap:clamp(16px,2vw,28px)}
+}
+.ht-side-main{min-width:0}
+.ht-filters{position:sticky;top:14px}
+.ht-fdrawer{border:1px solid var(--line);border-radius:var(--r);background:var(--card);overflow:hidden}
+.ht-fdrawer>summary{display:none}
+.ht-fbody{padding:14px}
+.ht-fgroup{border:0;margin:0 0 16px;padding:0}
+.ht-fgroup:last-of-type{margin-bottom:0}
+.ht-fgroup>legend{padding:0 0 7px;font-size:var(--fs-2xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.ht-fopt{display:flex;align-items:center;gap:8px;min-height:32px;padding:3px 0;font-size:var(--fs-xs);color:var(--ink);cursor:pointer}
+.ht-fopt input{flex:none;width:15px;height:15px;accent-color:var(--accent);margin:0}
+.ht-fopt>span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ht-fopt>b{flex:none;font-weight:600;font-size:var(--fs-2xs);color:var(--muted);font-variant-numeric:tabular-nums}
+.ht-fnote{margin:7px 0 0;font-size:var(--fs-2xs);line-height:1.45;color:var(--muted)}
+.ht-fprice{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
+.ht-fprice input[type=number]{flex:1 1 0;min-width:0;width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:9px;background:var(--paper);color:var(--ink);font:inherit;font-size:var(--fs-2xs)}
+.ht-fprice select{flex:none;padding:7px 6px;border:1px solid var(--line);border-radius:9px;background:var(--paper);color:var(--ink);font:inherit;font-size:var(--fs-2xs)}
+.ht-funit{flex:none;font-size:var(--fs-2xs);font-weight:650;color:var(--muted)}
+.ht-factions{margin:14px 0 0}
+.ht-factions button{width:100%;min-height:40px;padding:0 14px;border:0;border-radius:10px;background:var(--btn-primary-bg);color:#06281c;font:inherit;font-weight:650;cursor:pointer}
+.ht-viewsel{display:inline-flex;gap:4px;margin:14px 0 0;padding:4px;border:1px solid var(--line);border-radius:999px;background:var(--surface-hi)}
+.ht-viewsel a{display:inline-flex;align-items:baseline;gap:6px;min-height:34px;padding:7px 14px;border-radius:999px;text-decoration:none;color:var(--muted);font-size:var(--fs-xs);font-weight:600}
+.ht-viewsel a[aria-current=page]{background:var(--card);color:var(--ink);box-shadow:var(--e1)}
+.ht-viewsel a>b{font-size:var(--fs-2xs);font-weight:650;font-variant-numeric:tabular-nums}
+.ht-chips-on{margin:0 0 12px}
+.ht-chip-on{display:inline-flex;align-items:center;gap:6px;background:var(--accent-wash);border-color:var(--accent);color:var(--accent-ink)}
+.ht-chip-clear{text-decoration:underline}
+.ht-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 .ht-sec{margin:clamp(24px,2.7vw,36px) 0 0}
 .ht-sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;margin:0 0 16px}
 .ht-sec-head h2{margin:0 0 4px}
@@ -2187,6 +2343,9 @@ border-radius:999px;text-decoration:none;color:var(--ink);background:var(--card)
  * the headline ended up centred on a phone and the lede beside it did not.
  */
 .ht-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+/* THE SIDEBAR BECOMES A DRAWER. One column, and <details> does the opening —
+ * no script, so it works with the nonce-CSP and is keyboard-operable because
+ * the browser implements it rather than because we remembered the aria. */
 .ht-stage{display:flex;flex-direction:column;align-items:stretch}
 .ht-stage-say{display:contents}
 /* The button fits beside the field at 390px once the field stops asking for 240. */
@@ -3027,6 +3186,313 @@ function familiesMeta(
   };
 }
 
+/*
+ * THE FILTER PANEL — ONE GET FORM, NO JAVASCRIPT.
+ *
+ * Three things follow from that choice rather than being bolted on:
+ * the URL carries the whole state, so every filtered view is shareable and
+ * bookmarkable by construction; it works under the nonce-CSP with nothing
+ * added to script-src; and a <details> drawer is keyboard- and
+ * screen-reader-operable because the browser implements it, not because we
+ * remembered the aria.
+ *
+ * Offset is deliberately NOT carried. Changing a filter while sitting on
+ * page 4 of the old result set lands you on page 4 of a set that may have
+ * three pages, which reads as "no results" for a filter that has plenty.
+ */
+/**
+ * Every parameter the filter panel can set.
+ *
+ * Read by the panel, by the chips, by "clear all", and by the indexing
+ * decision in listMeta. One array, because a filter that appears in the
+ * panel but not in the noindex test becomes a crawlable duplicate page
+ * without anybody deciding that it should.
+ */
+const FILTER_PARAMS = [
+  'brand',
+  'category',
+  'min',
+  'max',
+  'currency',
+  'availability',
+  'drops',
+] as const;
+
+function filterCount(url: URL): number {
+  return FILTER_PARAMS.filter((name) => name !== 'currency').filter((name) => {
+    const value = url.searchParams.get(name);
+    return value !== null && value !== '' && !(name === 'drops' && value !== '1');
+  }).length;
+}
+
+/** A URL with one parameter changed, and the page reset. Never offset. */
+function withParam(url: URL, name: string, value: string | null): string {
+  const next = new URL(url.toString());
+  if (value === null || value === '') next.searchParams.delete(name);
+  else next.searchParams.set(name, value);
+  next.searchParams.delete('offset');
+  const search = next.search;
+  return escapeHtml(next.pathname + search);
+}
+
+/*
+ * THE CHOSEN FILTERS, EACH WITH ITS OWN WAY OUT.
+ *
+ * A chip that only displays a filter is decoration; this one removes it.
+ * "Clear all" keeps the search text, because a visitor who typed a word and
+ * then narrowed it has not asked to lose the word.
+ */
+function selectedChips(url: URL, labels: ReadonlyMap<string, string>): string {
+  const chips: string[] = [];
+  const add = (name: string, text: string): void => {
+    chips.push(
+      `<a class="ht-chip ht-chip-on" href="${withParam(url, name, null)}">` +
+        `${escapeHtml(text)}<span aria-hidden="true">×</span>` +
+        `<span class="ht-sr">Remove this filter</span></a>`,
+    );
+  };
+  const brand = url.searchParams.get('brand');
+  if (brand) add('brand', brand);
+  const category = url.searchParams.get('category');
+  if (category) add('category', labels.get(category) ?? category);
+  const availability = url.searchParams.get('availability');
+  if (availability) add('availability', AVAILABILITY_LABELS[availability] ?? availability);
+  const currency = url.searchParams.get('currency');
+  const min = url.searchParams.get('min');
+  const max = url.searchParams.get('max');
+  if (min || max) {
+    /*
+     * The chip NAMES THE CURRENCY. "25 – 80" is not a price, and a range
+     * chip that omits the unit is the same half-truth as an item price
+     * labelled as a delivered total.
+     */
+    const unit = currency === null || currency === '' ? '' : `${currency.toUpperCase()} `;
+    const text =
+      min && max ? `${unit}${min} – ${max}` : min ? `${unit}${min} and up` : `up to ${unit}${max}`;
+    chips.push(
+      `<a class="ht-chip ht-chip-on" href="${escapeHtml(
+        (() => {
+          const next = new URL(url.toString());
+          for (const name of ['min', 'max', 'currency', 'offset']) next.searchParams.delete(name);
+          return next.pathname + next.search;
+        })(),
+      )}">${escapeHtml(text)}<span aria-hidden="true">×</span>` +
+        `<span class="ht-sr">Remove the price filter</span></a>`,
+    );
+  }
+  if (url.searchParams.get('drops') === '1') add('drops', 'Price dropped');
+
+  if (chips.length === 0) return '';
+  const cleared = new URL(url.toString());
+  for (const name of [...FILTER_PARAMS, 'offset']) cleared.searchParams.delete(name);
+  return (
+    `<div class="ht-chips ht-chips-on" role="group" aria-label="Filters you have chosen">${chips.join('')}` +
+    `<a class="ht-chip ht-chip-clear" href="${escapeHtml(cleared.pathname + cleared.search)}">Clear all</a>` +
+    `</div>`
+  );
+}
+
+const AVAILABILITY_LABELS: Readonly<Record<string, string>> = {
+  in_stock: 'In stock',
+  out_of_stock: 'Out of stock',
+  unknown: 'Stock not stated',
+};
+
+/**
+ * The sidebar, which is the same markup as the mobile drawer.
+ *
+ * A dimension with ONE value is NOT drawn. Three availability radio buttons
+ * where every product answers "in stock" is a control that cannot change a
+ * result — the decorative control this project already refused to ship for
+ * the delivered-total sort, for the same reason. It is withheld, not
+ * deleted: the count comes from the catalogue, so the moment a second state
+ * exists the control returns with no deploy.
+ */
+function renderFilterPanel(
+  facets: CatalogueFacets,
+  url: URL,
+  q: string,
+  sort: string,
+  nonce: string,
+): string {
+  const active = filterCount(url);
+  const selectedBrand = url.searchParams.get('brand');
+  const selectedCategory = url.searchParams.get('category');
+  const selectedAvailability = url.searchParams.get('availability');
+
+  const group = (title: string, body: string): string =>
+    body === ''
+      ? ''
+      : `<fieldset class="ht-fgroup"><legend>${escapeHtml(title)}</legend>${body}</fieldset>`;
+
+  /* Brands, with the count each choice would actually leave. */
+  const brands =
+    facets.brands.length < 2
+      ? ''
+      : facets.brands
+          .map(
+            (entry) =>
+              `<label class="ht-fopt"><input type="radio" name="brand" value="${escapeHtml(entry.brand)}"` +
+              `${entry.brand === selectedBrand ? ' checked' : ''}>` +
+              `<span>${escapeHtml(entry.brand)}</span><b>${entry.count}</b></label>`,
+          )
+          .join('') +
+        `<label class="ht-fopt"><input type="radio" name="brand" value=""${selectedBrand ? '' : ' checked'}>` +
+        `<span>Any brand</span><b>${facets.total}</b></label>` +
+        (facets.brandUndecided === 0
+          ? ''
+          : /*
+             * SAID OUT LOUD RATHER THAN QUIETLY MISSING. These products have
+             * no recorded brand decision, so they answer to no brand filter.
+             * A visitor who filters by every brand in turn and still cannot
+             * find one deserves to know why.
+             */
+            `<p class="ht-fnote">${facets.brandUndecided} product${
+              facets.brandUndecided === 1 ? '' : 's'
+            } ${facets.brandUndecided === 1 ? 'has' : 'have'} no brand recorded and ` +
+            `${facets.brandUndecided === 1 ? 'is' : 'are'} found without this filter.</p>`);
+
+  /*
+   * NOT A SECOND CATEGORY CONTROL — just the one already chosen, carried.
+   *
+   * The band of category chips above the results is this page's category
+   * filter and lists all of them with counts. A group here would have been
+   * the same 25 names a second time, so what remains is a hidden input:
+   * without it, applying a brand would submit the form and silently drop
+   * the category the visitor had picked from the band.
+   */
+  const cats =
+    selectedCategory === null
+      ? ''
+      : `<input type="hidden" name="category" value="${escapeHtml(selectedCategory)}">`;
+
+  const stock =
+    facets.availability.length < 2
+      ? ''
+      : facets.availability
+          .map(
+            (entry) =>
+              `<label class="ht-fopt"><input type="radio" name="availability" value="${escapeHtml(entry.state)}"` +
+              `${entry.state === selectedAvailability ? ' checked' : ''}>` +
+              `<span>${escapeHtml(AVAILABILITY_LABELS[entry.state] ?? entry.state)}</span><b>${entry.count}</b></label>`,
+          )
+          .join('') +
+        `<label class="ht-fopt"><input type="radio" name="availability" value=""${
+          selectedAvailability ? '' : ' checked'
+        }><span>Any</span><b>${facets.total}</b></label>`;
+
+  /*
+   * THE PRICE BOXES CARRY THEIR CURRENCY WITH THEM.
+   *
+   * Where the catalogue holds one currency it is a hidden input and a label,
+   * because asking somebody to choose from a list of one is a question with
+   * no information in it. Where it holds several it becomes a select, and
+   * until one is chosen the bounds do not apply — which is what read.ts
+   * enforces and what the empty state explains.
+   */
+  const price =
+    facets.price.length === 0
+      ? ''
+      : (() => {
+          const chosen = (
+            url.searchParams.get('currency') ?? facets.price[0]!.currency
+          ).toUpperCase();
+          const window =
+            facets.price.find((entry) => entry.currency === chosen) ?? facets.price[0]!;
+          const lo = (window.minMinor / 100).toFixed(2);
+          const hi = (window.maxMinor / 100).toFixed(2);
+          const unit =
+            facets.price.length === 1
+              ? `<input type="hidden" name="currency" value="${escapeHtml(window.currency)}">` +
+                `<span class="ht-funit">${escapeHtml(window.currency)}</span>`
+              : `<select name="currency" aria-label="Currency">${facets.price
+                  .map(
+                    (entry) =>
+                      `<option value="${escapeHtml(entry.currency)}"${
+                        entry.currency === chosen ? ' selected' : ''
+                      }>${escapeHtml(entry.currency)}</option>`,
+                  )
+                  .join('')}</select>`;
+          return (
+            `<div class="ht-fprice">${unit}` +
+            `<label class="ht-sr" for="ht-min">Lowest price</label>` +
+            `<input id="ht-min" type="number" name="min" inputmode="decimal" min="0" step="0.01" ` +
+            `placeholder="${lo}" value="${escapeHtml(url.searchParams.get('min') ?? '')}">` +
+            `<span aria-hidden="true">–</span>` +
+            `<label class="ht-sr" for="ht-max">Highest price</label>` +
+            `<input id="ht-max" type="number" name="max" inputmode="decimal" min="0" step="0.01" ` +
+            `placeholder="${hi}" value="${escapeHtml(url.searchParams.get('max') ?? '')}">` +
+            `</div>` +
+            `<p class="ht-fnote">Item price, before shipping. ${escapeHtml(window.currency)} ${lo} to ${hi} across ` +
+            `${window.count} product${window.count === 1 ? '' : 's'}.</p>`
+          );
+        })();
+
+  const drops =
+    facets.drops === 0
+      ? ''
+      : `<label class="ht-fopt"><input type="checkbox" name="drops" value="1"` +
+        `${url.searchParams.get('drops') === '1' ? ' checked' : ''}>` +
+        `<span>Price we watched fall</span><b>${facets.drops}</b></label>`;
+
+  const body =
+    cats +
+    group('Brand', brands) +
+    group('Price', price) +
+    group('Availability', stock) +
+    group('Price drops', drops);
+
+  if (body === '') return '';
+
+  return (
+    `<form class="ht-filters" method="get" action="/products">` +
+    (q === '' ? '' : `<input type="hidden" name="q" value="${escapeHtml(q)}">`) +
+    `<input type="hidden" name="sort" value="${escapeHtml(sort)}">` +
+    /*
+     * ALWAYS `open`, and the viewport decides what that looks like.
+     *
+     * A closed <details> hides its body, and CSS cannot open one — there is
+     * no attribute selector that writes an attribute. The first version left
+     * the drawer closed and hid the summary at desktop width, which produced
+     * an empty 252px column with nothing in it and nothing to click.
+     *
+     * Overriding the closed state from CSS was the obvious repair and is not
+     * a sound one: engines hide that content by different mechanisms
+     * (::details-content with content-visibility in current Chromium, a
+     * slot elsewhere), so the override that works here is not the override
+     * that works everywhere, and I can only test one of them.
+     *
+     * So the markup never depends on overriding the element at all. It is
+     * open, which is correct at desktop with the summary hidden; on a phone
+     * the summary shows and the body is capped and scrollable, so an open
+     * panel cannot push the products off the screen — and tapping the
+     * summary still closes it, because that is what <details> does.
+     */
+    `<details class="ht-fdrawer" open>` +
+    `<summary><span>Filters</span>${active === 0 ? '' : `<b>${active}</b>`}</summary>` +
+    `<div class="ht-fbody">${body}` +
+    `<div class="ht-factions"><button type="submit">Show results</button></div>` +
+    `</div></details>` +
+    /*
+     * A DEFAULT, NOT A DEPENDENCY.
+     *
+     * The panel is `open` in the HTML because that is the state the desktop
+     * layout needs and the one a browser running no script must end up in:
+     * CSS cannot open a closed <details>, so shipping it closed would leave
+     * a desktop visitor an empty column with nothing to click.
+     *
+     * On a narrow screen open is the wrong default — it is a drawer, and a
+     * drawer standing open puts a screen and a half of filters above the
+     * products. This closes it there, once, before first paint. It is
+     * nonce'd like the two scripts this page already carries, so script-src
+     * is untouched; and with scripts off the drawer stays open, capped at
+     * 430px and scrolling, which is exactly what it did before this line.
+     */
+    `<script nonce="${nonce}">${DRAWER_DEFAULT}</script>` +
+    `</form>`
+  );
+}
+
 function renderList(input: {
   summary: {
     generation: number | null;
@@ -3050,9 +3516,15 @@ function renderList(input: {
   drops?: VerifiedDrops;
   /** Recorded brand decisions for the products on this page. */
   brandOverrides: ReadonlyMap<string, string | null>;
+  /** What the sidebar may offer, counted under the current filters. */
+  facets: CatalogueFacets;
+  /** How many product families exist, for the view selector. */
+  familyCount: number;
   url: URL;
+  /** The page's CSP nonce, for the one line of script the drawer needs. */
+  nonce: string;
 }): string {
-  const { summary, listed, categories, deliveredTotals, url } = input;
+  const { summary, listed, categories, deliveredTotals, facets, url } = input;
   const q = url.searchParams.get('q') ?? '';
   const category = url.searchParams.get('category');
   // Resolved, not raw: the option shown as selected must be the one the rows
@@ -3099,16 +3571,50 @@ function renderList(input: {
    * would be worse than a weak link.
    */
   const withPages = new Set(eligibleCategories(categories).map((entry) => entry.slug));
+  /*
+   * THE CATEGORY CONTROL IS THIS BAND, and there is only one of it.
+   *
+   * The filter sidebar first carried a Category group of its own, which put
+   * two category controls on one page listing the same 25 names — the
+   * sidebar one worth having only because it could combine with a brand or
+   * a price, which these chips could not. So the combining moved here and
+   * the duplicate went: with another filter active, a chip keeps it and
+   * adds a category to it rather than starting over.
+   *
+   * With NO other filter active the hrefs are exactly what they were. That
+   * is deliberate: those twelve links to canonical category pages are how
+   * this site's hubs get crawled, and /products with nothing applied is the
+   * copy of this band a crawler actually sees. A filtered listing is
+   * noindex, so swapping its links for filter URLs costs no indexing.
+   */
+  const carry = filterCount(url) > 0;
+  const chipHref = (slug: string): string => {
+    if (carry) {
+      const target = new URL(url.toString());
+      target.searchParams.set('category', slug);
+      target.searchParams.delete('offset');
+      return `${target.pathname}${target.search}`;
+    }
+    return withPages.has(slug)
+      ? `${CATEGORY_PREFIX}${slug.split('/').map(encodeURIComponent).join('/')}`
+      : `/products?category=${encodeURIComponent(slug)}`;
+  };
+  const allHref = (): string => {
+    if (!carry) return '/products';
+    const target = new URL(url.toString());
+    target.searchParams.delete('category');
+    target.searchParams.delete('offset');
+    return `${target.pathname}${target.search}`;
+  };
   const chips =
     categories.length === 0
       ? ''
-      : `<ul class="ht-chips"><li><a href="/products"${category ? '' : ' aria-current="true"'}>All</a></li>` +
+      : `<ul class="ht-chips"><li><a href="${escapeHtml(allHref())}"${
+          category ? '' : ' aria-current="true"'
+        }>All</a></li>` +
         categories
           .map((entry) => {
-            const href = withPages.has(entry.slug)
-              ? `${CATEGORY_PREFIX}${entry.slug.split('/').map(encodeURIComponent).join('/')}`
-              : `/products?category=${encodeURIComponent(entry.slug)}`;
-            return `<li><a href="${escapeHtml(href)}"${
+            return `<li><a href="${escapeHtml(chipHref(entry.slug))}"${
               category === entry.slug ? ' aria-current="true"' : ''
             }>${escapeHtml(entry.name)} (${entry.count})</a></li>`;
           })
@@ -3134,9 +3640,25 @@ function renderList(input: {
           ${next < listed.total ? link(next, 'Next &rarr;') : ''}
         </div>`;
 
+  /*
+   * THE TWO WAYS TO READ THE SAME CATALOGUE, named with their own counts.
+   *
+   * "217" and "29" describe different things — individual products and
+   * families — so each number sits with the view it belongs to rather than
+   * one of them standing for the catalogue.
+   */
+  const viewSelector =
+    input.familyCount === 0
+      ? ''
+      : `<div class="ht-viewsel" role="group" aria-label="How to view the catalogue">` +
+        `<a href="/products" aria-current="page"><span>All products</span><b>${summary.products}</b></a>` +
+        `<a href="/families"><span>Product families</span><b>${input.familyCount}</b></a>` +
+        `</div>`;
+
   return `<h1>Products</h1>
     <p class="ht-lede">Every price here is one a merchant has published. Where a merchant has
     not stated shipping, we say so instead of guessing a total.</p>
+    ${viewSelector}
     ${stats}
     <form class="ht-search" method="get" action="/products">
       <input type="search" name="q" placeholder="Search products" value="${escapeHtml(q)}" aria-label="Search products">
@@ -3185,9 +3707,44 @@ function renderList(input: {
       <button type="submit">Search</button>
     </form>
     ${chips}
-    <p class="ht-meta">${listed.total} result${listed.total === 1 ? '' : 's'}</p>
-    ${cards}
-    ${pager}`;
+    <div class="ht-withside">
+      ${renderFilterPanel(facets, url, q, sort, input.nonce)}
+      <div class="ht-side-main">
+        ${selectedChips(url, new Map(categories.map((entry) => [entry.slug, entry.name])))}
+        <p class="ht-meta" role="status">${listed.total} result${listed.total === 1 ? '' : 's'}${
+          filterCount(url) === 0 ? '' : ` of ${summary.products}`
+        }</p>
+        ${listed.total === 0 ? filteredEmptyState(url) : cards}
+        ${pager}
+      </div>
+    </div>`;
+}
+
+/*
+ * NOTHING MATCHED — AND WHY, AND WHAT TO DO.
+ *
+ * renderCards() already has an empty state, but it answers a search; this
+ * answers a FILTER, where the useful thing to say is which choice to undo.
+ * A dead end with no way back out is how a visitor concludes the catalogue
+ * is empty when it holds 217 products.
+ */
+function filteredEmptyState(url: URL): string {
+  const cleared = new URL(url.toString());
+  for (const name of [...FILTER_PARAMS, 'offset']) cleared.searchParams.delete(name);
+  const kept = url.searchParams.get('q');
+  const bounds = url.searchParams.get('min') ?? url.searchParams.get('max');
+  const noCurrency = bounds !== null && !url.searchParams.get('currency');
+  return (
+    `<div class="ht-empty" role="status">` +
+    `<strong>No product matches all of those filters.</strong>` +
+    (noCurrency
+      ? `A price range needs a currency before it can be applied, and none was given. `
+      : '') +
+    `Removing one of them will bring results back` +
+    (kept ? `, and your search for “${escapeHtml(kept)}” is kept` : '') +
+    `. <a href="${escapeHtml(cleared.pathname + cleared.search)}">Clear the filters</a>` +
+    ` or <a href="/products">start again</a>.</div>`
+  );
 }
 
 /*

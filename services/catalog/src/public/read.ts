@@ -97,6 +97,126 @@ const EFFECTIVE_CATEGORY = (alias: string) =>
         THEN ${alias}.category_slug
         ELSE category_ov.normalised_value END`;
 
+/*
+ * THE BRAND A FILTER MUST USE — AND WHY IT HAS NO FALLBACK.
+ *
+ * EFFECTIVE_CATEGORY falls back to the published row's own column when no
+ * decision was recorded. The brand equivalent MUST NOT, and the asymmetry is
+ * the whole point.
+ *
+ * Measured on the live catalogue: `catalog_published_product.brand` reads
+ * "Soundcore" for all 217 rows, because the feed's brand field carries the
+ * ADVERTISER, not the maker. The resolved decisions are soundcore 116,
+ * Anker 62, eufy 9, Nebula 1, AnkerWork 1 — and 28 with no decision at all.
+ *
+ * A fallback would file those 28 under "Soundcore", which is not a weaker
+ * answer than the override but a different and wrong one, invented to make a
+ * facet look complete. A product with no brand decision matches NO brand
+ * filter, and is found without one.
+ */
+const BRAND_OVERRIDE_JOIN = (alias: string) =>
+  `LEFT JOIN catalog_classification_override AS brand_ov
+     ON brand_ov.product_id = ${alias}.product_id
+    AND brand_ov.subject = 'brand'
+    AND brand_ov.review_state <> 'rejected'`;
+
+const EFFECTIVE_BRAND = 'brand_ov.normalised_value';
+
+/*
+ * THE ITEM PRICE, IN SQL, SO IT CAN BE FILTERED BEFORE PAGINATION.
+ *
+ * This reproduces lowestItemPrices() exactly — same sale-beats-list rule,
+ * same approved-merchant restriction, same per-product minimum. A second
+ * spelling of one rule is a thing this file otherwise avoids; it exists
+ * because a price filter applied in TypeScript after the page is cut would
+ * filter 48 rows and report the total as 217.
+ *
+ * `currencies` travels with the figure deliberately. A product whose offers
+ * span two currencies has NO lowest item price — the MIN() would have
+ * compared two different units — so it must be excluded from a price range
+ * rather than silently ranked inside one.
+ */
+const ITEM_PRICE_JOIN = (alias: string) =>
+  `LEFT JOIN (
+      SELECT po.product_id AS product_id,
+             MIN(CASE
+                   WHEN o.sale_price_minor IS NOT NULL
+                    AND o.sale_price_minor < o.list_price_minor
+                   THEN o.sale_price_minor
+                   ELSE o.list_price_minor
+                 END) AS item_minor,
+             COUNT(DISTINCT o.currency) AS currencies,
+             MIN(o.currency) AS currency
+        FROM catalog_product_offer AS po
+        JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
+        JOIN catalog_merchant AS m ON m.id = o.merchant_id
+       WHERE o.state = 'active' AND m.relationship = 'approved'
+       GROUP BY po.product_id
+    ) AS ip ON ip.product_id = ${alias}.product_id`;
+
+/*
+ * STOCK, WITH "WE DO NOT KNOW" AS A FIRST-CLASS ANSWER.
+ *
+ * `stated` counts the offers that actually said something. A product no
+ * offer described is UNKNOWN, and unknown is never in stock — the same rule
+ * this site applies to shipping, for the same reason.
+ */
+const AVAILABILITY_JOIN = (alias: string) =>
+  `LEFT JOIN (
+      SELECT po.product_id AS product_id,
+             SUM(CASE WHEN LOWER(o.availability) = 'in_stock' THEN 1 ELSE 0 END) AS in_stock,
+             SUM(CASE WHEN LOWER(o.availability) = 'out_of_stock' THEN 1 ELSE 0 END) AS out_of_stock,
+             SUM(CASE WHEN o.availability IS NOT NULL AND o.availability <> '' THEN 1 ELSE 0 END) AS stated
+        FROM catalog_product_offer AS po
+        JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
+        JOIN catalog_merchant AS m ON m.id = o.merchant_id
+       WHERE o.state = 'active' AND m.relationship = 'approved'
+       GROUP BY po.product_id
+    ) AS av ON av.product_id = ${alias}.product_id`;
+
+/**
+ * The three availability states, as SQL predicates.
+ *
+ * `unknown` is "no offer said", NOT "nothing is in stock". A product whose
+ * offers are all out of stock IS out of stock, which is knowledge; a product
+ * nobody described is unknown, which is not.
+ */
+const AVAILABILITY_WHERE: Readonly<Record<string, string>> = {
+  in_stock: 'COALESCE(av.in_stock, 0) > 0',
+  out_of_stock: 'COALESCE(av.in_stock, 0) = 0 AND COALESCE(av.out_of_stock, 0) > 0',
+  unknown: 'COALESCE(av.stated, 0) = 0',
+};
+
+/*
+ * THE PRODUCTS WITH A VERIFIED PRICE DROP — the SAME rule priceDrops() uses.
+ *
+ * Reusing it rather than writing a second "is this a drop" test is the point:
+ * two rules for one claim is how a filter and a page come to disagree about
+ * whether we watched a price fall. This is priceDrops() without the ordering,
+ * the limit, or the columns a card needs — only the question of membership.
+ */
+const DROPPED_JOIN = (alias: string) =>
+  `LEFT JOIN (
+      WITH eff AS (
+        SELECT po.product_id AS pid,
+               h.observed_at AS seen,
+               COALESCE(h.sale_price_minor, h.list_price_minor) AS minor
+          FROM catalog_offer_price_history AS h
+          JOIN catalog_product_offer AS po ON po.offer_id = h.offer_id
+          ${APPROVED_HISTORY_JOIN}
+         WHERE COALESCE(h.sale_price_minor, h.list_price_minor) IS NOT NULL
+           AND ${APPROVED_HISTORY_WHERE}
+      )
+      SELECT e.pid AS product_id
+        FROM eff AS e
+       GROUP BY e.pid
+      HAVING MAX(e.minor) > (
+        SELECT x.minor FROM eff AS x
+         WHERE x.pid = e.pid
+         ORDER BY x.seen DESC LIMIT 1
+      )
+    ) AS dr ON dr.product_id = ${alias}.product_id`;
+
 /** One line of a product sitemap: the page, and when it last really changed. */
 export interface SitemapEntry {
   readonly slug: string;
@@ -148,6 +268,42 @@ export interface ProductFamily {
   readonly heroSlug: string;
   readonly heroImage: string | null;
   readonly variants: readonly FamilyVariant[];
+}
+
+/**
+ * What the sidebar may offer, and how many products each choice would leave.
+ *
+ * Every tally is computed under the OTHER active filters but not its own, so
+ * the brand list beside "Anker" still shows what soundcore would give. The
+ * alternative — obeying every filter including the one being tallied — makes
+ * each unselected option read 0 and turns the sidebar into a list of dead
+ * ends.
+ *
+ * A dimension with ONE value is reported as such rather than hidden here.
+ * Whether to draw a control is the caller's decision; this says what is
+ * true, and on the live catalogue what is true is that all 217 products are
+ * in stock and priced in USD.
+ */
+export interface CatalogueFacets {
+  readonly total: number;
+  /** Resolved brands only. `undecided` is the count with no brand decision. */
+  readonly brands: readonly { readonly brand: string; readonly count: number }[];
+  readonly brandUndecided: number;
+  readonly categories: readonly { readonly slug: string; readonly count: number }[];
+  readonly categoryless: number;
+  readonly availability: readonly { readonly state: string; readonly count: number }[];
+  readonly drops: number;
+  /**
+   * The price window the current result set actually spans, per currency.
+   * More than one entry means a range control must name its currency or say
+   * nothing — there is no rate here to collapse them.
+   */
+  readonly price: readonly {
+    readonly currency: string;
+    readonly minMinor: number;
+    readonly maxMinor: number;
+    readonly count: number;
+  }[];
 }
 
 export interface PublishedProduct {
@@ -215,13 +371,76 @@ export interface Page<T> {
 
 export interface ListQuery {
   readonly category?: string | null;
+  /**
+   * The RESOLVED brand, matched case-insensitively against the recorded
+   * decision — never the published row's brand column, which carries the
+   * advertiser. See BRAND_OVERRIDE_JOIN.
+   */
   readonly brand?: string | null;
   /** Free text. Matched against the denormalised search column. */
   readonly q?: string | null;
+  /**
+   * An item-price window in minor units, with the currency it is expressed
+   * in. The currency is REQUIRED for a bound to apply: "under 50" means
+   * nothing until it says under 50 of what, and this project holds no rate
+   * with which to span two units.
+   */
+  readonly minItemPriceMinor?: number | null;
+  readonly maxItemPriceMinor?: number | null;
+  readonly priceCurrency?: string | null;
+  /** 'in_stock' | 'out_of_stock' | 'unknown'. Unknown is never in stock. */
+  readonly availability?: string | null;
+  /** Only products whose price we have actually watched fall. */
+  readonly onlyDrops?: boolean;
   readonly limit?: number;
   readonly offset?: number;
   readonly sort?: ProductSort;
 }
+
+/*
+ * EVERY JOIN A FILTER MAY NEED, SPELLED ONCE.
+ *
+ * The count query and the page query must see the SAME rows or the pager
+ * lies — "217 results" over a page of 48 filtered differently is a bug a
+ * visitor only finds on page 5. They are two statements, so the joins are
+ * one constant rather than two lists that drift.
+ *
+ * All LEFT joins: a query with no price bound reads the rows it always did.
+ */
+const FILTER_JOINS = (need: { price?: boolean; stock?: boolean; drops?: boolean } = {}): string =>
+  [
+    CATEGORY_OVERRIDE_JOIN('catalog_published_product'),
+    BRAND_OVERRIDE_JOIN('catalog_published_product'),
+    need.price === true ? ITEM_PRICE_JOIN('catalog_published_product') : '',
+    need.stock === true ? AVAILABILITY_JOIN('catalog_published_product') : '',
+    need.drops === true ? DROPPED_JOIN('catalog_published_product') : '',
+  ]
+    .filter((join) => join !== '')
+    .join('\n           ');
+
+/**
+ * Which of the optional joins a query actually needs.
+ *
+ * AN ORNAMENT MUST NOT BE ABLE TO TAKE THE PAGE DOWN WITH IT.
+ *
+ * The first version joined all five unconditionally, which put the price-drop
+ * CTE — a scan of every price-history row — into the ordinary unfiltered
+ * listing. An existing test caught it: the suite breaks the drop query on
+ * purpose and requires the catalogue to render anyway, because a missing
+ * badge is a missing ornament and not a 500. Joined unconditionally, the
+ * ornament had become load-bearing and the page returned 503.
+ *
+ * So each join is present only when something asks a question that needs it.
+ * The unfiltered listing runs exactly the two joins it ran before this
+ * feature existed.
+ */
+const JOINS_FOR = (query: ListQuery): { price: boolean; stock: boolean; drops: boolean } => ({
+  price:
+    (query.minItemPriceMinor !== null && query.minItemPriceMinor !== undefined) ||
+    (query.maxItemPriceMinor !== null && query.maxItemPriceMinor !== undefined),
+  stock: Boolean(query.availability),
+  drops: query.onlyDrops === true,
+});
 
 /** 48 rows is one screen of cards; 100 is the ceiling a URL may ask for. */
 const DEFAULT_LIMIT = 48;
@@ -343,33 +562,84 @@ export class PublicCatalogue {
     return value === null || value === undefined ? null : exactInteger(value, 'live_generation');
   }
 
-  async list(query: ListQuery = {}): Promise<Page<PublishedProduct>> {
-    const live = await this.liveGeneration();
-    const limit = clamp(query.limit);
-    const offset = Math.max(0, Math.floor(query.offset ?? 0));
-
-    // Nothing published is an EMPTY PAGE, not an error. A catalogue with no
-    // authorised data in it is a legitimate state for this project.
-    if (live === null) {
-      return { items: [], total: 0, limit, offset, generation: null };
-    }
-
+  /*
+   * ONE DEFINITION OF "WHICH PRODUCTS MATCH", used by the page, by the count
+   * beside it, and by every facet tally.
+   *
+   * It was inline in list(). Facets need the same predicate with ONE
+   * dimension lifted out — a brand tally that obeyed the brand filter would
+   * read 0 for every brand but the chosen one, turning the sidebar into a
+   * list of dead ends. Writing that second predicate by hand is exactly how
+   * a count and a page come to disagree, so there is one builder and `omit`
+   * names the dimension to leave out.
+   */
+  private filterClause(
+    query: ListQuery,
+    live: number,
+    omit: 'brand' | 'category' | 'availability' | 'price' | 'drops' | null = null,
+  ): { clause: string; bind: unknown[]; phrase: string } {
     // Folded exactly as `search_text` was, so the phrase can match it.
     const phrase = query.q ? normaliseQuery(query.q) : '';
-
     const where: string[] = [LIVE_WINDOW];
     const bind: unknown[] = [live, live];
 
-    if (query.category) {
+    if (query.category && omit !== 'category') {
       // Prefix match, so `home` also returns `home/drinkware`. The trailing
       // separator stops `home` matching `homeware`.
       const effective = EFFECTIVE_CATEGORY('catalog_published_product');
       where.push(`(${effective} = ? OR ${effective} LIKE ?)`);
       bind.push(query.category, `${escapeLike(query.category)}/%`);
     }
-    if (query.brand) {
-      where.push('brand = ?');
+    if (query.brand && omit !== 'brand') {
+      /*
+       * The RECORDED DECISION, case-insensitively. Not `brand = ?` on the
+       * published row, which was the old behaviour and which matched the
+       * ADVERTISER: on the live catalogue `?brand=Soundcore` returned all
+       * 217 products, the eufy doorbells and the Nebula projector included.
+       * A filter that returns everything is not a filter.
+       */
+      where.push(`LOWER(${EFFECTIVE_BRAND}) = LOWER(?)`);
       bind.push(query.brand);
+    }
+
+    /*
+     * A PRICE BOUND WITHOUT A CURRENCY IS NOT APPLIED.
+     *
+     * Not clamped, not guessed, not defaulted to the catalogue's commonest
+     * unit — ignored, because "under 50" means nothing until it says under
+     * 50 of what. `ip.currencies = 1` then keeps out any product whose own
+     * offers disagree about units, which therefore has no comparable price
+     * at all.
+     */
+    const bounded =
+      (query.minItemPriceMinor !== null && query.minItemPriceMinor !== undefined) ||
+      (query.maxItemPriceMinor !== null && query.maxItemPriceMinor !== undefined);
+    if (bounded && query.priceCurrency && omit !== 'price') {
+      where.push('ip.currencies = 1 AND ip.currency = ?');
+      bind.push(query.priceCurrency);
+      if (query.minItemPriceMinor !== null && query.minItemPriceMinor !== undefined) {
+        where.push('ip.item_minor >= ?');
+        bind.push(Math.trunc(query.minItemPriceMinor));
+      }
+      if (query.maxItemPriceMinor !== null && query.maxItemPriceMinor !== undefined) {
+        where.push('ip.item_minor <= ?');
+        bind.push(Math.trunc(query.maxItemPriceMinor));
+      }
+    }
+
+    if (query.availability && omit !== 'availability') {
+      /*
+       * An unrecognised value lets NOTHING through rather than being
+       * ignored. A URL asking for a state we do not model is a question we
+       * cannot answer, and answering it with the whole catalogue would be
+       * the decorative-control bug again, wearing a different disguise.
+       */
+      const predicate = AVAILABILITY_WHERE[query.availability];
+      where.push(predicate === undefined ? '1 = 0' : `(${predicate})`);
+    }
+
+    if (query.onlyDrops === true && omit !== 'drops') {
+      where.push('dr.product_id IS NOT NULL');
     }
     if (query.q && query.q.trim() !== '') {
       /*
@@ -405,7 +675,19 @@ export class PublicCatalogue {
        */
       const terms = phrase.split(' ').filter((term) => term !== '');
       if (terms.length === 0) {
-        return { items: [], total: 0, limit, offset, generation: live };
+        /*
+         * A SEARCH WITH NOTHING SEARCHABLE IN IT MATCHES NOTHING.
+         *
+         * This was an early `return` of an empty page from list(). As a
+         * PREDICATE it has to be `1 = 0`, and that is not merely a
+         * translation — it is more correct. The early return skipped the
+         * facet tallies entirely, so a sidebar built beside it would have
+         * reported the counts of an unfiltered catalogue next to a page
+         * showing nothing. Now every tally answers the same question the
+         * page does, and answers zero.
+         */
+        where.push('1 = 0');
+        return { clause: where.join(' AND '), bind, phrase };
       }
       /*
        * A TERM ALSO MATCHES THE COLUMN WITH ITS SPACES TAKEN OUT.
@@ -437,7 +719,22 @@ export class PublicCatalogue {
       }
     }
 
-    const clause = where.join(' AND ');
+    return { clause: where.join(' AND '), bind, phrase };
+  }
+
+  async list(query: ListQuery = {}): Promise<Page<PublishedProduct>> {
+    const live = await this.liveGeneration();
+    const limit = clamp(query.limit);
+    const offset = Math.max(0, Math.floor(query.offset ?? 0));
+
+    // Nothing published is an EMPTY PAGE, not an error. A catalogue with no
+    // authorised data in it is a legitimate state for this project.
+    if (live === null) {
+      return { items: [], total: 0, limit, offset, generation: null };
+    }
+
+    // Folded exactly as `search_text` was, so the phrase can match it.
+    const { clause, bind, phrase } = this.filterClause(query, live);
     /*
      * The ORDER BY may need values bound (the search phrase, the price-drop
      * window), so it comes back as sql + bind and its binds go in BETWEEN the
@@ -449,7 +746,7 @@ export class PublicCatalogue {
     const counted = await this.db
       .prepare(
         `SELECT COUNT(*) AS n FROM catalog_published_product
-           ${CATEGORY_OVERRIDE_JOIN('catalog_published_product')}
+           ${FILTER_JOINS(JOINS_FOR(query))}
           WHERE ${clause}`,
       )
       .bind(...bind)
@@ -459,7 +756,7 @@ export class PublicCatalogue {
       .prepare(
         `SELECT ${LIST_COLUMNS('catalog_published_product')}
            FROM catalog_published_product
-           ${CATEGORY_OVERRIDE_JOIN('catalog_published_product')}
+           ${FILTER_JOINS(JOINS_FOR(query))}
           WHERE ${clause} ORDER BY ${order.sql} LIMIT ? OFFSET ?`,
       )
       .bind(...bind, ...order.bind, limit, offset)
@@ -520,6 +817,136 @@ export class PublicCatalogue {
    * with image null. It is a real category with a real count, and dropping
    * it would hide products from the catalogue to make a grid look tidier.
    */
+  async facets(query: ListQuery = {}): Promise<CatalogueFacets> {
+    const live = await this.liveGeneration();
+    const empty: CatalogueFacets = {
+      total: 0,
+      brands: [],
+      brandUndecided: 0,
+      categories: [],
+      categoryless: 0,
+      availability: [],
+      drops: 0,
+      price: [],
+    };
+    if (live === null) return empty;
+
+    const all = this.filterClause(query, live);
+    const forBrand = this.filterClause(query, live, 'brand');
+    const forCategory = this.filterClause(query, live, 'category');
+    const forAvailability = this.filterClause(query, live, 'availability');
+    const forDrops = this.filterClause(query, live, 'drops');
+    const forPrice = this.filterClause(query, live, 'price');
+
+    const need = { ...JOINS_FOR(query), price: true };
+    const count = async (
+      c: { clause: string; bind: unknown[] },
+      extra: { drops?: boolean; stock?: boolean } = {},
+    ): Promise<number> => {
+      const row = await this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM catalog_published_product
+             ${FILTER_JOINS({ ...need, ...extra })}
+            WHERE ${c.clause}`,
+        )
+        .bind(...c.bind)
+        .first<{ n: number }>();
+      return exactInteger(row?.n ?? 0, 'facet count');
+    };
+
+    const grouped = async (
+      c: { clause: string; bind: unknown[] },
+      expression: string,
+    ): Promise<{ key: string | null; n: number }[]> => {
+      const rows = await this.db
+        .prepare(
+          `SELECT ${expression} AS k, COUNT(*) AS n
+             FROM catalog_published_product
+             ${FILTER_JOINS(need)}
+            WHERE ${c.clause}
+            GROUP BY k ORDER BY n DESC, k`,
+        )
+        .bind(...c.bind)
+        .all<Record<string, unknown>>();
+      return rows.results.map((row) => ({
+        key: row.k === null || row.k === undefined ? null : String(row.k),
+        n: exactInteger(row.n, 'facet count'),
+      }));
+    };
+
+    const [total, brandRows, categoryRows, dropCount] = await Promise.all([
+      count(all),
+      grouped(forBrand, EFFECTIVE_BRAND),
+      grouped(forCategory, EFFECTIVE_CATEGORY('catalog_published_product')),
+      count(
+        { clause: `${forDrops.clause} AND dr.product_id IS NOT NULL`, bind: forDrops.bind },
+        { drops: true },
+      ),
+    ]);
+
+    /*
+     * Availability is counted per STATE rather than grouped, because the
+     * three states are predicates over several columns and "which bucket is
+     * this row in" is not a column SQLite can GROUP BY. Three cheap counts
+     * over an already-joined table, not three scans of the catalogue.
+     */
+    const availability: { state: string; count: number }[] = [];
+    for (const state of Object.keys(AVAILABILITY_WHERE)) {
+      const n = await count(
+        {
+          clause: `${forAvailability.clause} AND (${AVAILABILITY_WHERE[state]})`,
+          bind: forAvailability.bind,
+        },
+        { stock: true },
+      );
+      if (n > 0) availability.push({ state, count: n });
+    }
+
+    /*
+     * ONE WINDOW PER CURRENCY, never one window over all of them. A single
+     * MIN/MAX across two units would produce a range no product is in.
+     * Products whose own offers span currencies have no comparable price and
+     * are excluded by `ip.currencies = 1`, exactly as the filter excludes
+     * them.
+     */
+    const priceRows = await this.db
+      .prepare(
+        `SELECT ip.currency AS currency, MIN(ip.item_minor) AS lo,
+                MAX(ip.item_minor) AS hi, COUNT(*) AS n
+           FROM catalog_published_product
+           ${FILTER_JOINS(need)}
+          WHERE ${forPrice.clause}
+            AND ip.currencies = 1 AND ip.item_minor IS NOT NULL
+          GROUP BY ip.currency ORDER BY n DESC, currency`,
+      )
+      .bind(...forPrice.bind)
+      .all<Record<string, unknown>>();
+
+    return {
+      total,
+      brands: brandRows
+        .filter((row) => row.key !== null && row.key !== '')
+        .map((row) => ({ brand: row.key as string, count: row.n })),
+      brandUndecided: brandRows
+        .filter((row) => row.key === null || row.key === '')
+        .reduce((sum, row) => sum + row.n, 0),
+      categories: categoryRows
+        .filter((row) => row.key !== null && row.key !== '')
+        .map((row) => ({ slug: row.key as string, count: row.n })),
+      categoryless: categoryRows
+        .filter((row) => row.key === null || row.key === '')
+        .reduce((sum, row) => sum + row.n, 0),
+      availability,
+      drops: dropCount,
+      price: priceRows.results.map((row) => ({
+        currency: String(row.currency),
+        minMinor: exactInteger(row.lo, 'price floor'),
+        maxMinor: exactInteger(row.hi, 'price ceiling'),
+        count: exactInteger(row.n, 'priced products'),
+      })),
+    };
+  }
+
   async categoryShowcase(): Promise<
     readonly {
       slug: string;
