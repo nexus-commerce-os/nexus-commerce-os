@@ -123,6 +123,54 @@ const BRAND_OVERRIDE_JOIN = (alias: string) =>
 const EFFECTIVE_BRAND = 'brand_ov.normalised_value';
 
 /*
+ * THE LIVE GENERATION, AS A LITERAL, SO AN AGGREGATE CAN BE BOUNDED BY IT.
+ *
+ * Every join below aggregates `catalog_merchant_offer` per product. Written
+ * without this, each one aggregates offers for EVERY product the catalogue
+ * has ever published, then throws almost all of it away against a 218-row
+ * live window. Measured with `wrangler d1 insights` on 2026-12-29, the two
+ * facet statements carrying ITEM_PRICE_JOIN read 7,302 and 3,448 rows per
+ * run — 291,688 rows a day over 60 runs, against offer tables of a few
+ * hundred rows.
+ *
+ * WHY A LITERAL AND NOT A BINDING. The joins are interpolated ahead of the
+ * WHERE clause, so a bound parameter here would have to be bound BEFORE the
+ * clause's own and before ORDER BY's, across five call sites. This file
+ * already warns what that costs: "Getting that order wrong binds a date into
+ * a LIKE and returns nothing, silently." A validated integer carries no
+ * injection surface, so it is spelled into the SQL instead and the bind lists
+ * are left exactly as they were.
+ *
+ * WHY NOT READ THE POINTER IN THE SUBQUERY. Because then the aggregate and
+ * the outer WHERE could answer different generations if the pointer moved
+ * between them — the precise failure the single memoised `live` exists to
+ * prevent. One instance answers one generation, this included.
+ */
+const generationLiteral = (live: number): string => {
+  if (!Number.isSafeInteger(live) || live < 0) {
+    throw new Error(`live generation must be a non-negative safe integer, got ${String(live)}`);
+  }
+  return String(live);
+};
+
+/*
+ * The product_ids in the live window, for an IN (...) inside an aggregate.
+ *
+ * Equivalence: every statement using these joins LEFT JOINs them on
+ * product_id and filters the outer table by LIVE_WINDOW unconditionally
+ * (`filterClause` puts it in `where[0]`, always). A group this removes could
+ * therefore never have matched a surviving outer row, and no live product's
+ * group is removed — so no matched row changes and no row that was
+ * NULL-extended stops being.
+ */
+const LIVE_PRODUCT_IDS = (live: number): string => {
+  const gen = generationLiteral(live);
+  return `SELECT lw.product_id FROM catalog_published_product AS lw
+             WHERE lw.first_generation <= ${gen}
+               AND (lw.last_generation IS NULL OR lw.last_generation >= ${gen})`;
+};
+
+/*
  * THE ITEM PRICE, IN SQL, SO IT CAN BE FILTERED BEFORE PAGINATION.
  *
  * This reproduces lowestItemPrices() exactly — same sale-beats-list rule,
@@ -136,7 +184,7 @@ const EFFECTIVE_BRAND = 'brand_ov.normalised_value';
  * compared two different units — so it must be excluded from a price range
  * rather than silently ranked inside one.
  */
-const ITEM_PRICE_JOIN = (alias: string) =>
+const ITEM_PRICE_JOIN = (alias: string, live: number) =>
   `LEFT JOIN (
       SELECT po.product_id AS product_id,
              MIN(CASE
@@ -151,6 +199,7 @@ const ITEM_PRICE_JOIN = (alias: string) =>
         JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
         JOIN catalog_merchant AS m ON m.id = o.merchant_id
        WHERE o.state = 'active' AND m.relationship = 'approved'
+         AND po.product_id IN (${LIVE_PRODUCT_IDS(live)})
        GROUP BY po.product_id
     ) AS ip ON ip.product_id = ${alias}.product_id`;
 
@@ -161,7 +210,7 @@ const ITEM_PRICE_JOIN = (alias: string) =>
  * offer described is UNKNOWN, and unknown is never in stock — the same rule
  * this site applies to shipping, for the same reason.
  */
-const AVAILABILITY_JOIN = (alias: string) =>
+const AVAILABILITY_JOIN = (alias: string, live: number) =>
   `LEFT JOIN (
       SELECT po.product_id AS product_id,
              SUM(CASE WHEN LOWER(o.availability) = 'in_stock' THEN 1 ELSE 0 END) AS in_stock,
@@ -171,6 +220,7 @@ const AVAILABILITY_JOIN = (alias: string) =>
         JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
         JOIN catalog_merchant AS m ON m.id = o.merchant_id
        WHERE o.state = 'active' AND m.relationship = 'approved'
+         AND po.product_id IN (${LIVE_PRODUCT_IDS(live)})
        GROUP BY po.product_id
     ) AS av ON av.product_id = ${alias}.product_id`;
 
@@ -195,7 +245,7 @@ const AVAILABILITY_WHERE: Readonly<Record<string, string>> = {
  * whether we watched a price fall. This is priceDrops() without the ordering,
  * the limit, or the columns a card needs — only the question of membership.
  */
-const DROPPED_JOIN = (alias: string) =>
+const DROPPED_JOIN = (alias: string, live: number) =>
   `LEFT JOIN (
       WITH eff AS (
         SELECT po.product_id AS pid,
@@ -206,6 +256,7 @@ const DROPPED_JOIN = (alias: string) =>
           ${APPROVED_HISTORY_JOIN}
          WHERE COALESCE(h.sale_price_minor, h.list_price_minor) IS NOT NULL
            AND ${APPROVED_HISTORY_WHERE}
+           AND po.product_id IN (${LIVE_PRODUCT_IDS(live)})
       )
       SELECT e.pid AS product_id
         FROM eff AS e
@@ -407,13 +458,16 @@ export interface ListQuery {
  *
  * All LEFT joins: a query with no price bound reads the rows it always did.
  */
-const FILTER_JOINS = (need: { price?: boolean; stock?: boolean; drops?: boolean } = {}): string =>
+const FILTER_JOINS = (
+  live: number,
+  need: { price?: boolean; stock?: boolean; drops?: boolean } = {},
+): string =>
   [
     CATEGORY_OVERRIDE_JOIN('catalog_published_product'),
     BRAND_OVERRIDE_JOIN('catalog_published_product'),
-    need.price === true ? ITEM_PRICE_JOIN('catalog_published_product') : '',
-    need.stock === true ? AVAILABILITY_JOIN('catalog_published_product') : '',
-    need.drops === true ? DROPPED_JOIN('catalog_published_product') : '',
+    need.price === true ? ITEM_PRICE_JOIN('catalog_published_product', live) : '',
+    need.stock === true ? AVAILABILITY_JOIN('catalog_published_product', live) : '',
+    need.drops === true ? DROPPED_JOIN('catalog_published_product', live) : '',
   ]
     .filter((join) => join !== '')
     .join('\n           ');
@@ -973,7 +1027,7 @@ export class PublicCatalogue {
     const counted = await this.db
       .prepare(
         `SELECT COUNT(*) AS n FROM catalog_published_product
-           ${FILTER_JOINS(JOINS_FOR(query))}
+           ${FILTER_JOINS(live, JOINS_FOR(query))}
           WHERE ${clause}`,
       )
       .bind(...bind)
@@ -983,7 +1037,7 @@ export class PublicCatalogue {
       .prepare(
         `SELECT ${LIST_COLUMNS('catalog_published_product')}
            FROM catalog_published_product
-           ${FILTER_JOINS(JOINS_FOR(query))}
+           ${FILTER_JOINS(live, JOINS_FOR(query))}
           WHERE ${clause} ORDER BY ${order.sql} LIMIT ? OFFSET ?`,
       )
       .bind(...bind, ...order.bind, limit, offset)
@@ -1073,7 +1127,7 @@ export class PublicCatalogue {
       const row = await this.db
         .prepare(
           `SELECT COUNT(*) AS n FROM catalog_published_product
-             ${FILTER_JOINS({ ...need, ...extra })}
+             ${FILTER_JOINS(live, { ...need, ...extra })}
             WHERE ${c.clause}`,
         )
         .bind(...c.bind)
@@ -1089,7 +1143,7 @@ export class PublicCatalogue {
         .prepare(
           `SELECT ${expression} AS k, COUNT(*) AS n
              FROM catalog_published_product
-             ${FILTER_JOINS(need)}
+             ${FILTER_JOINS(live, need)}
             WHERE ${c.clause}
             GROUP BY k ORDER BY n DESC, k`,
         )
@@ -1141,7 +1195,7 @@ export class PublicCatalogue {
         `SELECT ip.currency AS currency, MIN(ip.item_minor) AS lo,
                 MAX(ip.item_minor) AS hi, COUNT(*) AS n
            FROM catalog_published_product
-           ${FILTER_JOINS(need)}
+           ${FILTER_JOINS(live, need)}
           WHERE ${forPrice.clause}
             AND ip.currencies = 1 AND ip.item_minor IS NOT NULL
           GROUP BY ip.currency ORDER BY n DESC, currency`,
