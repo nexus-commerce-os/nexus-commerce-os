@@ -1553,3 +1553,104 @@ one.
 remain banned by the class guard. `assert-feed-cycle.cjs` needed no change: it
 requires only `fs`.
 
+
+## INC-0019 — the watchdog died on an alert kind the database had never heard of
+
+**Date:** 28 December 2026 07:41 UTC – ongoing at the time of writing
+**Severity:** no customer-facing surface affected and no wrong data served; the
+site, the catalogue and the twice-daily runner were all healthy throughout. The
+damage is that the thing that watches them stopped finishing, could not close
+alerts that had become false, and silently swallowed a real content finding
+
+**1. What happened.** Every hourly watchdog run from 28 December 07:41 UTC
+onward threw before recording a heartbeat. Read from production at 10:58 UTC on
+29 December:
+
+```
+catalog_watchdog_run
+  started_at       2026-12-29T10:41:11.000Z
+  last_checked_at  2026-12-28T06:41:11.000Z   <- 28 hours stale
+  outcome          failed
+  failure_detail   D1_ERROR: CHECK constraint failed: kind IN
+                   ('missed_cron','cycle_failed','source_failing',
+                    'catalogue_shrank','permission_stale',
+                    'identity_swapped','deploy_unfinished')
+```
+
+Caught live on `wrangler tail` at the 11:41 UTC run, which is what supplied the
+input data the row does not carry:
+
+```
+{"at":"2026-12-29T11:41:11.000Z","cron":"41 * * * *","outcome":"audited","contradictions":1}
+{"at":"2026-12-29T11:41:11.000Z","cron":"41 * * * *","outcome":"failed","detail":"D1_ERROR: CHECK constraint failed: ..."}
+```
+
+**2. What the user saw.** Nothing. honesttotal.com served all five critical
+routes throughout, the scheduled runner published generation 48 with 219
+products at 02:17:12 UTC on 29 December, and no page was wrong.
+
+**3. Root cause.** `catalog_alert.kind` is constrained twice: by the
+`AlertCondition` union in `services/catalog/src/automation/watchdog.ts`, which
+the compiler enforces on every writer, and by `CHECK (kind IN (...))` in the
+migrations, which SQLite enforces at the insert. The content audit shipped on
+26 December raising conditions of kind `claim_contradicted` and widened the
+union in the same change. TypeScript was satisfied. No migration was written,
+so the database was not. The UPSERT in `runWatchdog` is rejected, and the throw
+happens **before** `recordHeartbeat`.
+
+**4. The exact statement and input.** The rejected statement is the
+`INSERT INTO catalog_alert ... ON CONFLICT (key) DO UPDATE` in `runWatchdog`.
+The input is one condition produced by `auditPublicClaims`, bound with
+`kind = 'claim_contradicted'`. The cycle is all-or-nothing rather than
+losing one alert: the three `identity_swapped` warnings written at 02:41:11 UTC
+went in before the loop reached the rejected row.
+
+**5. Why it is worse than a missing alert.** Three alerts that were true
+yesterday are not true today, and the watchdog cannot resolve them because it
+cannot finish. Two `missed_cron` alerts describe a runner that has since run.
+A watchdog that can raise alerts but not close them makes its own open list
+meaningless, which is the failure INC-0016 was about.
+
+**6. And it was hiding a real finding.** `contradictions: 1` — the audit ran,
+found something, and that finding was destroyed on the way to the table. It was
+recovered by reproducing the audit against the live site with the compiled
+module the Worker runs: the brand-label rule firing on `/products`. **The page
+was right and the rule was wrong** — it matched the brand facet's own
+"Any brand 219" row, where 219 counts products under a filter. Fixed separately
+and narrowed rather than loosened; the page was not touched.
+
+**7. The fourth time.** 0010, 0013 and 0021 are each the same fault with a
+different kind. 0021's header is an explicit warning against repeating it,
+written on 27 December — two days before it was repeated with
+`claim_contradicted`, which had in fact already been merged when that warning
+was typed.
+
+**8. The fix.** Migration 0024 rebuilds `catalog_alert` with the kind added.
+This is **not a weakened constraint**: the CHECK still rejects every string
+that is not a declared kind, which is what caught the 2026-12-20 typo. What
+changes is that the database's enumeration is made to match the one the code
+has already been type-checked against. A constraint that disagrees with its
+only writer is not stronger; it is an outage with extra steps.
+
+**9. The guard, which is the actual fix.**
+`services/catalog/test/alert-kind-drift.test.mjs` reads the TypeScript union
+and the newest `CHECK (kind IN (...))` from disk and fails when either side
+carries a kind the other lacks — in both directions, so a typo in the CHECK is
+caught as well as a missing migration. It reads both sides from disk rather
+than sharing a constant, deliberately: a shared constant would make them agree
+by construction and prove nothing about the database, which is the side that
+rejects the write. Verified by removing 0024 from the directory, which makes it
+fail with the exact production error and the remedy. Prose in a migration does
+not run in CI; this does.
+
+**10. What this incident is really about.** A type and a constraint that
+describe the same set, with nothing holding them together, will drift — and the
+drift is invisible until the first value that needs both. Three migrations said
+so in prose and it happened again. The lesson is not "remember the migration";
+it is that two sources of truth about one set need a test, not a warning.
+
+**11. Found how.** Not by the alerting — the alerting is what broke. It was
+found by reading `catalog_alert` directly while answering a question about open
+critical alerts, 28 hours after the first failure. The `cycle_failed` alert
+raised at 08:41 on 28 December did say exactly what was wrong, in words, in the
+database, from the first hour. Nobody read it.
