@@ -1721,9 +1721,38 @@ export class PublicCatalogue {
             WHERE COALESCE(h.sale_price_minor, h.list_price_minor) IS NOT NULL
               AND ${APPROVED_HISTORY_WHERE}
          ),
+         /*
+          * ONE PASS, NOT ONE PASS PER ROW.
+          *
+          * latest and peak below each used a CORRELATED subquery over
+          * eff — (SELECT MAX(seen) FROM eff AS x WHERE x.pid = e.pid) —
+          * which SQLite re-evaluates for every row of eff. Measured on
+          * production with wrangler d1 insights on 2026-12-29: this one
+          * statement read 1,242,396 rows in a rolling day across 90 calls,
+          * an average of 13,804 rows PER CALL against a
+          * catalog_offer_price_history table holding 870 rows. Sixteen
+          * times the whole table, to render one page. It was 52.6% of every
+          * row this database read that day — more than the catalogue,
+          * the facets, the ledger and the watchdog combined.
+          *
+          * MAX(...) OVER (PARTITION BY pid) computes the identical value
+          * in a single pass. It is identical and not merely similar: a
+          * window MAX returns the same number for every row of the
+          * partition, which is exactly what the correlated subquery
+          * returned, TIES INCLUDED. A product observed twice at the same
+          * instant still yields both rows here, as it did before. That
+          * matters: ROW_NUMBER() ... = 1 would have been the obvious
+          * rewrite and would have silently dropped one of them, changing
+          * what the page shows while claiming to be an optimisation.
+          */
+         ranked AS (
+           SELECT pid, minor, cur, seen,
+                  MAX(seen)  OVER (PARTITION BY pid) AS max_seen,
+                  MAX(minor) OVER (PARTITION BY pid) AS max_minor
+             FROM eff
+         ),
          latest AS (
-           SELECT pid, minor, cur, seen FROM eff AS e
-            WHERE e.seen = (SELECT MAX(seen) FROM eff AS x WHERE x.pid = e.pid)
+           SELECT pid, minor, cur, seen FROM ranked WHERE seen = max_seen
          ),
          /*
           * THE PEAK ROW, NOT THE PEAK PRICE PLUS AN UNRELATED DATE.
@@ -1739,12 +1768,12 @@ export class PublicCatalogue {
           * it there, not the first.
           */
          peak AS (
-           SELECT e.pid,
-                  e.minor,
-                  MAX(e.seen) AS seen
-             FROM eff AS e
-            WHERE e.minor = (SELECT MAX(x.minor) FROM eff AS x WHERE x.pid = e.pid)
-            GROUP BY e.pid, e.minor
+           SELECT pid,
+                  minor,
+                  MAX(seen) AS seen
+             FROM ranked
+            WHERE minor = max_minor
+            GROUP BY pid, minor
          )
          SELECT p.slug, p.title, p.brand, p.category_slug,
                 latest.cur AS currency,
