@@ -463,9 +463,23 @@ if (built !== null) {
    * /can't be reached/ and the check reported that the page never said the
    * thing it says in its first heading.
    */
+  /*
+   * THE END TAG IS NOT JUST "</script>". CodeQL's js/bad-tag-filter flagged
+   * the first version of this line as a high-severity defect and was right:
+   * HTML permits whitespace and junk before the closing bracket, so
+   * `</script >` and `</script\n>` both end a script and neither matched.
+   * A script block that is not stripped leaks its JSON payload into the text
+   * this gate reads, and the payload is full of product names and prices —
+   * exactly what the assertions below forbid. That would have failed the
+   * build rather than passed it, so it was never a false reassurance, but a
+   * gate that can be defeated by a space is not a gate. <style> and comments
+   * are stripped for the same reason, matching audit-live-claims.mjs.
+   */
   const visibleText = (html) =>
     html
-      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script[^>]*>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style[^>]*>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
       .replace(/<[^>]+>/g, ' ')
       .replace(/&(?:rsquo|#8217|#x2019);/g, "'")
       /*
