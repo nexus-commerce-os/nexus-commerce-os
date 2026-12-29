@@ -1654,3 +1654,118 @@ found by reading `catalog_alert` directly while answering a question about open
 critical alerts, 28 hours after the first failure. The `cycle_failed` alert
 raised at 08:41 on 28 December did say exactly what was wrong, in words, in the
 database, from the first hour. Nobody read it.
+
+## INC-0020 — the identity alert flapped for days and never said so
+
+**Date:** first observable 27 December 2026; diagnosed 29 December 2026; the
+underlying feed behaviour is older than the detector
+**Severity:** no wrong data was served and no price was ever misstated. Real
+product URLs that customers and search engines hold began answering 404 while
+the same item sold at a different address, and the alert raised about it
+reported each reversal as fresh news, so a condition that had persisted for
+days looked like a series of unrelated events
+
+**1. What happened.** `catalog_alert` carried `identity_swapped` warnings keyed
+on the DIRECTION of a move — `identity-swapped:<gone>-><arrived>`. The merchant
+feed changed the GTIN it reported for products it was still selling, and then
+changed it back. In the scheduled watchdog cycle at 2026-12-29T14:41:11Z,
+observed live:
+
+```
+resolved  identity-swapped:gtin:00194644035815->gtin:00194644296049
+resolved  identity-swapped:gtin:00194644035822->gtin:00194644295936
+resolved  identity-swapped:gtin:00194644318154->gtin:00194644251307
+raised    identity-swapped:gtin:00194644296049->gtin:00194644035815   seen_count 1
+raised    identity-swapped:gtin:00194644295936->gtin:00194644035822   seen_count 1
+```
+
+Three alerts closed and two mirror images opened in ONE cycle. Every reversal
+reset `seen_count` to 1, so the field that exists to say "this has been going
+on" always said "this just started".
+
+**2. What the user saw.** A product page that had worked began answering 404,
+and a few cycles later worked again. Nothing incorrect was ever displayed. The
+organic-traffic effect is UNKNOWN and is not claimed here: search impressions
+collapsed in September, months before these reversals were observed, and no
+measurement links the two. Retiring live URLs is bad practice on its own terms
+and that is the whole of the case being made.
+
+**3. Root cause, in two parts.** The first is that product identity is keyed on
+the merchant's GTIN, which the merchant rewrites. The second — the reporting
+failure this incident is named for — is that the detector keyed its alert on
+the ordered pair, so A→B and B→A were two different alerts that resolved each
+other in turn. Its comment defended this deliberately: keyed on the product
+alone, "a merchant flipping an identifier twice a day would raise one alert in
+December and nothing ever again." That fear was sound. The remedy was not: it
+traded a silent alert for an alert that could never settle, and neither tells
+an operator that a pair has been reversing.
+
+**4. And the evidence it relied on was the weakest available.** The detector
+joined candidates on `a.title = v.title`. An identical title is not evidence
+that two identifiers are one product — a merchant selling one accessory in two
+sizes produces identical titles for genuinely different items. Acting on a
+title match would merge two real products and lose a price history belonging to
+a customer.
+
+**5. The evidence that was there all along.** `catalog_merchant_offer` carries
+`merchant_offer_id`, the merchant's own stock identifier, and it is UNIQUE per
+`(merchant_id, merchant_offer_id)`. Read from production 2026-12-29:
+
+```
+A17631A1   gtin:00194644251307  +  gtin:00194644318154   SOLIX C1000
+A3949052   gtin:00194644035822  +  gtin:00194644295936   P20i Pink
+A3949062   gtin:00194644035815  +  gtin:00194644296049   P20i Light Blue
+```
+
+Every oscillating pair shares one. The colourways have DIFFERENT SKUs, which is
+what makes the field usable: it separates variants that share a title, which is
+exactly where the title match was wrong. Across the whole catalogue six SKUs map
+to two product identities each and none maps to three, so the problem is bounded
+and the evidence is sharp.
+
+**6. The schema already modelled the right thing.** Because the offer is unique
+per SKU, two product identities do not get two offers — they get two rows in
+`catalog_product_offer` pointing at THE SAME offer, each stamped
+`match_basis = 'gtin'`. The merchant's offer is already the stable record and
+the product identity is the unstable layer on top of it. This was discovered by
+a fixture hitting the UNIQUE constraint, not by reading the schema first, and
+it changed what the remaining work is: no new immutable identifier needs
+inventing.
+
+**7. The fix, as far as this change goes.** Detection only. The alert is now
+keyed on the UNORDERED pair, looks across a window of generations instead of one
+transition, counts reversals, and refuses to call two identities one product
+without a shared merchant SKU. A pair with only a matching title is reported as
+`ambiguous` and says which evidence it lacked.
+
+**8. Why changing the key is not suppression, said plainly.** `plan()` resolves
+any open alert whose key stops appearing, so the directional rows resolve the
+moment this ships — not because the condition cleared. The historical rows stay
+in `catalog_alert` with their timestamps; the replacing alert states how many
+times the pair has moved and whether it has moved back. The same instability is
+reported once instead of alternately. The pair key is only safe BECAUSE the
+count is now in the alert, and a test requires that count to rise with the
+history.
+
+**9. The guard.** `identity-evidence.test.mjs` runs the real production
+sequences and requires a flap to be distinguished from a one-way migration,
+from a settled pair, and from a one-cycle absence — that last being the trap
+that would inflate every count. Four mutations were run against it: counting an
+absence as a change, always reporting `confirmed`, never reporting oscillation,
+and a direction-sensitive key. Each failed a test. The watchdog suite keeps the
+old negative control — two different products must not be paired — and
+strengthens it with the case the old detector got wrong by construction: two
+items with byte-identical titles and different SKUs.
+
+**10. What is deliberately NOT fixed here.** Nothing is merged, no URL is
+redirected and no canonical identity is chosen. Those need a migration, a
+redirect and a review, and they are Phase B of the approved plan. A detector
+that quietly fixes things is a detector nobody can audit. The six known pairs
+remain as they are and will keep being reported until the identity architecture
+lands.
+
+**11. Found how.** By tracing the publication history of the three alerts
+manually while investigating why the alert list never settled, then predicting
+that the next scheduled cycle would resolve all three and raise two mirror
+images — and watching the 14:41:11Z cycle do exactly that. The detector itself
+could not have found this: it had no memory beyond one transition.

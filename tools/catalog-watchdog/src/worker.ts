@@ -49,6 +49,8 @@ import {
   AUDITED_PATHS,
   auditPublicClaims,
   catalogueTruth,
+  identityConditions,
+  readIdentityPairs,
   boundEnvironment,
   deliverAlerts,
   recordHeartbeat,
@@ -277,11 +279,45 @@ export default {
       log({ at, cron: event.cron, outcome: 'audit-failed', detail: (error as Error).message });
     }
 
+    /*
+     * PRODUCTS PUBLISHED UNDER TWO IDENTITIES.
+     *
+     * Wrapped exactly as the audit above is, and for the reason INC-0019
+     * taught: a throw anywhere before `recordHeartbeat` loses the whole
+     * cycle, so the watchdog stops reporting at all because one of its
+     * checks could not run. A check that cannot run must say so and let the
+     * others finish.
+     */
+    let identity: Awaited<ReturnType<typeof identityConditions>> = [];
+    try {
+      const pairs = await readIdentityPairs(db);
+      identity = identityConditions(pairs);
+      log({
+        at,
+        cron: event.cron,
+        outcome: 'identity-read',
+        pairs: pairs.findings.length,
+        oscillating: pairs.findings.filter((f) => f.oscillating).length,
+        ambiguous: pairs.findings.filter((f) => f.confidence === 'ambiguous').length,
+        generations: pairs.generationsExamined,
+      });
+    } catch (error) {
+      identity = [
+        {
+          key: 'identity-check-failed',
+          kind: 'identity_swapped',
+          severity: 'warning',
+          detail: `the identity evidence check could not run: ${(error as Error).message}`,
+        },
+      ];
+      log({ at, cron: event.cron, outcome: 'identity-failed', detail: (error as Error).message });
+    }
+
     try {
       const result = await runWatchdog(
         db,
         new Date(event.scheduledTime),
-        claims,
+        [...claims, ...identity],
         evidence,
         priorRun,
       );

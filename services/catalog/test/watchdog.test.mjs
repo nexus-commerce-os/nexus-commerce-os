@@ -29,6 +29,10 @@ import {
   recordRunStarted,
   recordRunFailed,
   runWatchdog,
+  analyseIdentityPairs,
+  identityConditions,
+  identityPairKey,
+  readIdentityPairs,
 } from '../dist/index.js';
 import { createSqliteD1, d1Schema } from './helpers/sqlite-d1.mjs';
 
@@ -652,46 +656,93 @@ test('an unreadable verified_at is never silently treated as recent', () => {
  * was missing was anyone noticing, which is what these tests are for.
  */
 
-const swap = {
-  gone: 'gtin:00194644035815',
-  arrived: 'gtin:00194644296049',
-  title: 'soundcore P20i True Wireless Earbuds, 10mm Drivers with Big Bass Light Blue',
-};
+/*
+ * WHAT CHANGED HERE, AND WHY IT IS NOT A TEST BENT TO FIT THE CODE.
+ *
+ * Three tests in this block asserted the OLD detector, and one of them —
+ * "THE SWAP BACK IS ITS OWN ALERT, not a resolution of the first" — asserted
+ * exactly the behaviour that has now been deliberately inverted. Deleting a
+ * test because the code stopped satisfying it is how a regression ships, so
+ * the reasoning is written down rather than assumed.
+ *
+ * That test was right about the danger and wrong about the unit. Its comment
+ * said: keyed on the product alone, "a merchant flipping an identifier twice
+ * a day would raise one alert in December and nothing ever again." The fear
+ * was that a pair key would HIDE repetition. The directional key avoided that
+ * by raising a fresh alert each way — and production then showed the cost: on
+ * 2026-12-29 three directional alerts resolved and two mirror-image ones were
+ * raised in the SAME scheduled cycle, and nothing in the list said the pair
+ * had been reversing for days.
+ *
+ * So the pair key is only safe BECAUSE the replacement counts the reversals
+ * and says so. The danger the old test named is now covered by
+ * `identity-evidence.test.mjs`, which requires the count to rise with the
+ * history and a flapping pair to be told from a settled one. The assertion
+ * below replaces the old one: the pair key must be stable, and the alert must
+ * carry the repetition the key no longer encodes.
+ *
+ * The judgement itself moved to `identity-evidence.ts`, so `assess()` no
+ * longer has an identity branch to test.
+ */
 
-test('AN IDENTITY SWAP IS RAISED, naming both identities', () => {
-  const conditions = assess({ ...healthy, identitySwaps: [swap] }, NOW);
-  assert.equal(conditions.length, 1, JSON.stringify(conditions));
-  const [only] = conditions;
-  assert.equal(only.kind, 'identity_swapped');
-  assert.equal(only.severity, 'warning');
-  assert.ok(only.detail.includes(swap.gone), 'the identity that left');
-  assert.ok(only.detail.includes(swap.arrived), 'the identity that arrived');
-  assert.ok(only.detail.includes('404'), 'and what it costs a customer');
-});
+const LIGHT_BLUE_OLD = 'gtin:00194644035815';
+const LIGHT_BLUE_NEW = 'gtin:00194644296049';
+const P20I_TITLE = 'soundcore P20i True Wireless Earbuds, 10mm Drivers with Big Bass Light Blue';
 
-test('NO SWAP RAISES NOTHING, and an omitted field is not a swap', () => {
+test('ASSESS NO LONGER JUDGES IDENTITY, and raises nothing for it', () => {
   /*
-   * Both spellings, because the healthy fixture omits the field entirely and
-   * a JavaScript caller may too. A watchdog that throws on a missing field
-   * reports nothing at all, which looks exactly like health.
+   * The field is gone from the observation, so a caller that still sets it
+   * must not quietly get an alert from somewhere. Both spellings, as before:
+   * a watchdog that throws on an unexpected field reports nothing at all,
+   * which looks exactly like health.
    */
   assert.deepEqual(assess({ ...healthy, identitySwaps: [] }, NOW), []);
   assert.deepEqual(assess(healthy, NOW), []);
+  assert.deepEqual(
+    assess({ ...healthy, identitySwaps: [{ gone: 'a', arrived: 'b', title: 't' }] }, NOW),
+    [],
+    'identity is judged by identity-evidence.ts now; a stale field must not ' +
+      'raise a second, unmerged alert from here',
+  );
 });
 
-test('THE SWAP BACK IS ITS OWN ALERT, not a resolution of the first', () => {
-  /*
-   * The key carries the direction. Keyed on the product alone, the return
-   * trip would match the open alert and be treated as "still the same
-   * fault" — so a merchant flipping an identifier twice a day would raise
-   * one alert in December and nothing ever again.
-   */
-  const out = assess({ ...healthy, identitySwaps: [swap] }, NOW);
-  const back = assess(
-    { ...healthy, identitySwaps: [{ ...swap, gone: swap.arrived, arrived: swap.gone }] },
-    NOW,
+test('THE PAIR KEY IS STABLE, and the alert carries what it no longer encodes', () => {
+  const pair = {
+    a: LIGHT_BLUE_OLD,
+    b: LIGHT_BLUE_NEW,
+    sharedSkus: [{ merchant: 'soundcore', sku: 'A3949062' }],
+    titleA: P20I_TITLE,
+    titleB: P20I_TITLE,
+  };
+  const history = [
+    { generation: 46, productId: LIGHT_BLUE_NEW },
+    { generation: 47, productId: LIGHT_BLUE_OLD },
+    { generation: 48, productId: LIGHT_BLUE_NEW },
+  ];
+
+  const [finding] = analyseIdentityPairs([pair], history);
+  const [condition] = identityConditions({
+    findings: [finding],
+    omitted: 0,
+    generationsExamined: 3,
+  });
+
+  assert.equal(condition.kind, 'identity_swapped');
+  assert.equal(condition.severity, 'warning');
+  assert.equal(
+    condition.key,
+    identityPairKey(LIGHT_BLUE_NEW, LIGHT_BLUE_OLD),
+    'the same two identities must key the same whichever way the feed moved',
   );
-  assert.notEqual(out[0].key, back[0].key, 'the two directions are different alerts');
+  assert.ok(condition.detail.includes(LIGHT_BLUE_OLD), 'one identity');
+  assert.ok(condition.detail.includes(LIGHT_BLUE_NEW), 'the other');
+  assert.match(
+    condition.detail,
+    /changed 2 times and has changed BACK/,
+    'the repetition the directional key used to carry must now be IN the alert, ' +
+      'or collapsing the two directions really would hide it',
+  );
+  assert.match(condition.detail, /retires a URL/, 'and what it costs a customer');
 });
 
 /*
@@ -743,45 +794,178 @@ async function candidateWriter(db) {
   };
 }
 
-test('A SWAP IS FOUND THROUGH THE DATABASE, and a quiet generation is not', async () => {
+/*
+ * Sells a product under a merchant's own SKU.
+ *
+ * `merchant_offer_id` is the field that decides whether two product
+ * identities are one item, so a fixture that omits it cannot exercise the
+ * check at all — which is why the identity tests below write offers and not
+ * only candidates. One approved merchant is enough: the question is whether
+ * two identities share ITS SKU, not how many merchants carry them.
+ */
+async function offerWriter(db) {
+  let n = 0;
+  let merchantReady = false;
+  let runReady = false;
   /*
-   * The SQL, not the judgement. This is the half that cannot be unit-tested
-   * away: the query joins on exact title across the two newest generations,
-   * and it was checked against production both ways before it shipped — one
-   * row for the real P20i transition, zero for the stable 43→44 one.
+   * ONE OFFER PER SKU, REUSED — because the schema enforces exactly that:
+   * `catalog_merchant_offer` is UNIQUE on (merchant_id, merchant_offer_id).
+   *
+   * This is the shape of the real thing, and discovering it here changed what
+   * the identity work is. Two product identities do not get two offers; they
+   * get TWO ROWS IN `catalog_product_offer` pointing at the SAME offer. The
+   * merchant's offer is already the stable record and the product identity is
+   * the unstable layer sitting on top of it, which is why the pair can be
+   * detected at all. A fixture that gave each identity its own offer would
+   * have tested a database that cannot exist.
+   */
+  const offerBySku = new Map();
+  return async function sell(productId, sku, merchantId = 'northwind') {
+    if (!merchantReady) {
+      merchantReady = true;
+      await db
+        .prepare(
+          `INSERT INTO catalog_merchant (id, name, network, relationship, destination_url)
+           VALUES (?, 'Northwind Trading', 'test', 'approved', 'https://northwind.invalid/shop')`,
+        )
+        .bind(merchantId)
+        .run();
+    }
+    if (!runReady) {
+      runReady = true;
+      await db
+        .prepare(
+          `INSERT INTO catalog_import_run (id, merchant_id, source_feed, content_sha256,
+             started_at, finished_at, status)
+           VALUES ('run-identity', ?, 'test:identity', 'sha-identity', ?, ?, 'applied')`,
+        )
+        .bind(merchantId, hoursAgo(4), hoursAgo(4))
+        .run();
+    }
+    const skuKey = `${merchantId}/${sku}`;
+    let offerId = offerBySku.get(skuKey);
+    if (offerId === undefined) {
+      n += 1;
+      offerId = `offer-${n}`;
+      offerBySku.set(skuKey, offerId);
+      await db
+        .prepare(
+          `INSERT INTO catalog_merchant_offer
+             (id, merchant_id, merchant_offer_id, title, list_price_minor, currency,
+              state, snapshot_at, source_feed, first_seen_run, last_seen_run, last_seen_at)
+           VALUES (?,?,?,'offer title',1999,'USD','active',?, 'test:identity',
+                   'run-identity','run-identity',?)`,
+        )
+        .bind(offerId, merchantId, sku, hoursAgo(3), hoursAgo(3))
+        .run();
+    }
+    await db
+      .prepare(
+        /*
+         * `match_basis` is 'gtin' because that is how the pipeline really
+         * links these, and it is the fact the identity work turns on: the
+         * link was made on the identifier the merchant keeps rewriting.
+         */
+        `INSERT INTO catalog_product_offer (product_id, offer_id, match_basis, confidence, matched_at)
+         VALUES (?,?,'gtin','high',?)`,
+      )
+      .bind(productId, offerId, hoursAgo(3))
+      .run();
+  };
+}
+
+test('A FLAP IS FOUND THROUGH THE DATABASE, and a quiet generation is not', async () => {
+  /*
+   * The SQL, not the judgement — the half no unit test can reach. The old
+   * version of this test checked a join on exact title across two
+   * generations. The replacement checks the thing that actually decides a
+   * pair: whether the merchant lists both identities under its own SKU.
    */
   const db = createSqliteD1(await d1Schema());
   const candidate = await candidateWriter(db);
+  const sell = await offerWriter(db);
 
   /* A quiet pair of generations: the same identity in both. */
-  await candidate(44, swap.gone, swap.title);
-  await candidate(45, swap.gone, swap.title);
-  const quiet = await observe(db);
-  assert.deepEqual(quiet.identitySwaps, [], 'nothing moved, so nothing is reported');
+  await candidate(44, LIGHT_BLUE_OLD, P20I_TITLE);
+  await candidate(45, LIGHT_BLUE_OLD, P20I_TITLE);
+  await sell(LIGHT_BLUE_OLD, 'A3949062');
+  const quiet = await readIdentityPairs(db);
+  assert.deepEqual(quiet.findings, [], 'one identity, one SKU: nothing to report');
 
-  /* Generation 46 carries the same title under a different id. */
-  await candidate(46, swap.arrived, swap.title);
-  const moved = await observe(db);
-  assert.equal(moved.identitySwaps.length, 1, JSON.stringify(moved.identitySwaps));
-  assert.equal(moved.identitySwaps[0].gone, swap.gone);
-  assert.equal(moved.identitySwaps[0].arrived, swap.arrived);
+  /* Generation 46 publishes a DIFFERENT identity under the SAME merchant SKU. */
+  await candidate(46, LIGHT_BLUE_NEW, P20I_TITLE);
+  await sell(LIGHT_BLUE_NEW, 'A3949062');
+  const moved = await readIdentityPairs(db);
+  assert.equal(moved.findings.length, 1, JSON.stringify(moved.findings));
+  const [found] = moved.findings;
+  assert.equal(found.a, LIGHT_BLUE_OLD);
+  assert.equal(found.b, LIGHT_BLUE_NEW);
+  assert.equal(found.confidence, 'confirmed', 'the shared SKU is what confirms it');
+  assert.equal(found.swaps, 1, 'it has moved once so far');
+  assert.equal(found.oscillating, false, 'and has not yet moved back');
+
+  /* And back again in 47 — now it is a flap, and the count must say so. */
+  await candidate(47, LIGHT_BLUE_OLD, P20I_TITLE);
+  const flapped = await readIdentityPairs(db);
+  assert.equal(flapped.findings.length, 1, 'still ONE alert, not a third one');
+  assert.equal(flapped.findings[0].key, found.key, 'and the same key as before');
+  assert.equal(flapped.findings[0].swaps, 2);
+  assert.equal(flapped.findings[0].oscillating, true, 'changed and changed back');
 });
 
 test('TWO DIFFERENT PRODUCTS ARE NOT PAIRED, however alike their generations', async () => {
   /*
-   * The negative control the production check could not give: a product that
-   * genuinely left and an unrelated one that genuinely arrived. Joined on a
-   * slug stem rather than the full title, this would pair them and report a
-   * swap that never happened — withdrawing attention from the real ones.
+   * PRESERVED FROM THE OLD SUITE, because it is the control that matters
+   * most: a product that genuinely left and an unrelated one that genuinely
+   * arrived must not be reported as one item. Pairing them would withdraw
+   * attention from the real ones and, if ever acted on, would merge two
+   * products and lose a price history belonging to a customer.
+   *
+   * Now stricter than before. The old check relied on their titles differing.
+   * This one gives them DIFFERENT SKUs as well, so neither kind of evidence
+   * links them, and then — in the second half — gives them identical titles
+   * while keeping the SKUs apart, which is the case the old detector got
+   * wrong by construction.
    */
   const db = createSqliteD1(await d1Schema());
   const candidate = await candidateWriter(db);
+  const sell = await offerWriter(db);
 
   await candidate(45, 'gtin:00000000000001', 'soundcore P20i True Wireless Earbuds, Pink');
   await candidate(46, 'gtin:00000000000002', 'soundcore P20i True Wireless Earbuds, Navy Blue');
+  await sell('gtin:00000000000001', 'SKU-PINK');
+  await sell('gtin:00000000000002', 'SKU-NAVY');
 
-  const seen = await observe(db);
-  assert.deepEqual(seen.identitySwaps, [], 'different titles are different products');
+  assert.deepEqual(
+    (await readIdentityPairs(db)).findings,
+    [],
+    'different titles and different SKUs are different products',
+  );
+
+  /*
+   * THE HARDER HALF. Two products with BYTE-IDENTICAL titles, published in
+   * the same generation, with different merchant SKUs — two real colourways
+   * sold under one marketing name. The old detector had only the title, so it
+   * could not tell this from a genuine identity change.
+   */
+  await candidate(47, 'gtin:00000000000003', 'Northwind Cable, 1m');
+  await candidate(47, 'gtin:00000000000004', 'Northwind Cable, 1m');
+  await sell('gtin:00000000000003', 'SKU-CABLE-A');
+  await sell('gtin:00000000000004', 'SKU-CABLE-B');
+
+  const alike = (await readIdentityPairs(db)).findings;
+  const cable = alike.find((f) => f.a === 'gtin:00000000000003');
+  assert.ok(cable, 'an identical-title pair is still worth REPORTING for review');
+  assert.equal(
+    cable.confidence,
+    'ambiguous',
+    'but it must never be called confirmed on a title alone — that is the ' +
+      'claim this whole module exists to stop making',
+  );
+  assert.ok(
+    cable.evidence.some((e) => e.includes('no merchant SKU is shared')),
+    'and it must say which evidence it lacked',
+  );
 });
 
 /* ───────────────── a deploy that never said how it ended ───────────────── */
