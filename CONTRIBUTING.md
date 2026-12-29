@@ -60,6 +60,50 @@ The [PR template](.github/PULL_REQUEST_TEMPLATE.md) is your checklist. In short:
 - [ ] Security impact considered (secrets, IAM, exposure).
 - [ ] Tests added/updated where behavior changed.
 
+## Measuring D1 row reads
+
+The free tier allows 5,000,000 row reads per **calendar** day, reset at 00:00
+UTC. INC-0015 exhausted it and the site served a two-product fallback for
+hours, so before changing any query that runs on a public route, measure it.
+
+**Do not difference `rows_read_24h`.** `wrangler d1 info` reports a *rolling*
+24-hour total, so its trailing edge moves while you sample. Measured on
+2026-12-29: ten consecutive page views produced a delta of **minus 181,886**,
+an idle minute produced 0, and a search produced 0. More samples do not fix a
+window that slides. The figure is usable only as a daily absolute, sampled
+near 23:5x UTC, and not as a per-request cost.
+
+Use `tools/scripts/d1-row-cost.mjs` instead. It wraps the two measurements
+that come from Cloudflare's own data, through wrangler's own session, with no
+token read, printed or requested:
+
+```sh
+# which statement is expensive, and how often it runs
+node tools/scripts/d1-row-cost.mjs insights --limit 12
+node tools/scripts/d1-row-cost.mjs insights --all      # every D1 in the account
+
+# exact rows_read for one statement, from D1's own meta
+node tools/scripts/d1-row-cost.mjs cost "SELECT ..."
+```
+
+**The rule of thumb that found both INC-0015 regressions:** if a statement's
+rows-per-run exceeds its table's row count, it is reading the table more than
+once. Look for a correlated subquery before looking at anything else. The
+price-drop query read 13,804 rows per call from an 870-row table; the
+unfinished-deploy check read 8,921 from 244 rows.
+
+**When you rewrite a query, prove equivalence before quoting the saving.** Run
+the old SQL and the new SQL against the same fixture and require identical
+rows — see `services/catalog/test/price-drop-equivalence.test.mjs` and
+`test/unfinished-deploy-equivalence.test.mjs`, both of which keep the old
+statement verbatim for exactly this. A faster query that returns different
+rows is not an optimisation.
+
+State the limits with the number. `insights` buckets by query shape, so
+attributing a statement to a route is inference; `--days 1` is a rolling
+window, fine for a ratio and wrong for a daily total; and `cost` runs against
+production and spends the rows it measures.
+
 ## Reporting bugs & security issues
 
 - Functional bugs → [open a Bug report](https://github.com/nexus-commerce-os/nexus-commerce-os/issues/new/choose).
