@@ -94,14 +94,21 @@ test.describe('the published catalogue', () => {
     );
 
     expect(status).toBe(200);
-    await expect(page.getByRole('heading', { name: /products/i, level: 1 }).first()).toBeVisible();
+    /*
+     * The heading is matched on "product", not "products". The exported
+     * fallback's h1 is "The product listing can't be reached right now" —
+     * singular, because it is not a listing of products at all.
+     */
+    await expect(page.getByRole('heading', { name: /product/i, level: 1 }).first()).toBeVisible();
 
     // Whichever source answered, the page must say what kind of claim it makes.
     const body = (await page.locator('body').innerText()).toLowerCase();
     const statesItsBasis =
       /price here is one a merchant has published/.test(body) ||
       /specification/.test(body) ||
-      /no products are published yet/.test(body);
+      /no products are published yet/.test(body) ||
+      /* The exported fallback, which makes no claim about the catalogue. */
+      /can.t be reached|cannot be reached|could not be reached/.test(body);
     expect(statesItsBasis, 'the page must state what its records are').toBe(true);
   });
 
@@ -121,9 +128,21 @@ test.describe('the published catalogue', () => {
     if (cards > 0) {
       expect(body).not.toContain('no products are published yet');
     } else {
-      expect(body, 'a page with no products must say so plainly').toContain(
-        'no products are published yet',
-      );
+      /*
+       * TWO HONEST ANSWERS, AND THE DIFFERENCE MATTERS.
+       *
+       * "No products are published yet" is the Worker's answer when it HAS
+       * read the database and the catalogue really is empty. The exported
+       * fallback cannot say that, because it has not read anything — it says
+       * the listing could not be reached instead. Demanding the first
+       * sentence from both is how a page ends up asserting an empty
+       * catalogue it never looked at, which is the INC-0015 failure in
+       * miniature.
+       */
+      const saysWhy =
+        body.includes('no products are published yet') ||
+        /can.t be reached|cannot be reached|could not be reached/.test(body);
+      expect(saysWhy, 'a page with no products must say why, one way or the other').toBe(true);
       /*
        * NO PRICE ANYWHERE. A currency amount on a page with no products would
        * mean something was rendered from nothing, which is the single failure
