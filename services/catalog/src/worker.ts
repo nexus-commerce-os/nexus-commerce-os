@@ -1,4 +1,27 @@
 export type { AuditEvidence } from './automation/watchdog.js';
+/*
+ * Exported from BOTH entrypoints, which is not redundancy. INC-0001: esbuild
+ * resolves a named export this file omits to `undefined` rather than failing,
+ * so the Worker typechecks, dry-runs and deploys, then throws on the first
+ * call. The watchdog Worker imports from worker.js; the tests import from
+ * index.js.
+ */
+export {
+  analyseIdentityPairs,
+  describeIdentityPair,
+  identityConditions,
+  identityPairKey,
+  orderPair,
+  readIdentityPairs,
+} from './automation/identity-evidence.js';
+export type {
+  GenerationPublication,
+  IdentityConfidence,
+  IdentityPairFinding,
+  IdentityPairInput,
+  IdentityPairRead,
+  PublishedSide,
+} from './automation/identity-evidence.js';
 export {
   AUDITED_PATHS,
   auditPublicClaims,
