@@ -134,6 +134,43 @@ title-derived slug collides, and the suffix protects against title edits — but
 the suffix comes from `identity_id` instead of the GTIN. The function does not
 change; what is passed to it does.
 
+### 5.5 The backfill must not renumber 218 working URLs
+
+Stated separately because the first draft of this design got it wrong, and the
+error is the kind that reads as progress.
+
+If `identity_id` were minted fresh for every product, the slug suffix would
+change for **every** product, and the site would serve 218 redirects to fix a
+problem affecting six. That is the opposite of "preserve existing canonical URLs
+wherever practical", and it would put the entire catalogue through the exact
+churn this work exists to stop.
+
+So the backfill **seeds `identity_id` from the product's current key** —
+`gtin:00194644035815` becomes identity `gtin:00194644035815`, as an opaque
+string. From that moment the value is frozen and never recomputed: it merely
+happens to have been minted from the GTIN that was current on the day. The slug
+function receives the same input it receives today, so:
+
+- **Every existing URL is byte-identical after the backfill.** Zero redirects.
+- A later GTIN change adds an alias and does **not** move the identity, so no
+  URL changes for it either.
+- Only the six known pairs have two identities, and only they need a merge.
+
+The identity is opaque because of how it is TREATED, not because of how it
+looks. A reader who sees a GTIN in an `identity_id` may assume it can be
+re-derived from the feed, which is the assumption that caused all of this — so
+the column carries a comment saying it must never be recomputed, and the
+backfill is the only code permitted to write it.
+
+### 5.6 Which identity survives a merge
+
+The one whose slug is live in the current generation. That keeps the URL a
+customer or a crawler holds today working, and retires the one that is already
+404 or about to be. The retired identity's slug answers 301 to the survivor.
+
+For the six known pairs this is decided by reading generation 49, not by
+preferring the lower GTIN, the older identity, or whichever the feed last sent.
+
 ## 6. Redirects (Phase C)
 
 A retired slug must answer **301 to the live one**, not 404.
@@ -196,16 +233,30 @@ It should not ship in the same deployment as the schema.
 
 ## 10. The decisions this needs before implementation
 
-1. **Backfill.** Mint one identity per existing `catalog_product` row and attach
-   its current GTIN as a `confirmed` alias — or mint identities only for the six
-   known pairs and leave the rest until they move? The first is uniform and
-   touches every row; the second is small and leaves two schemes running.
-2. **The six known pairs.** Merge them on the SKU evidence as part of this work,
-   or record them as `confirmed` aliases and let a reviewer approve each merge?
-   The evidence is strong, but merging is the step that cannot be undone
-   silently.
-3. **Retired URLs.** 301 only for identities retired from now on, or also for
-   the GTINs already retired in generations 45–49, whose URLs are 404 today?
+Two of the three questions the first draft listed have answers in the approved
+plan itself, and are recorded here as settled rather than asked again:
 
-None of these is a technical blocker. Each changes how much of production this
-touches, which is why they are listed rather than assumed.
+- **Backfill shape** — settled by §5.5. Seeding `identity_id` from the current
+  product key satisfies "preserve existing canonical URLs wherever practical"
+  exactly, because it changes no URL at all.
+- **Retired URLs** — the plan requires historical URLs to be tested "in both
+  directions across repeated feed cycles", which only means anything if the
+  already-retired GTINs from generations 45–49 redirect too. They do.
+
+What genuinely remains:
+
+1. **Whether the six known pairs merge automatically on SKU evidence, or wait
+   for a recorded human approval each.** The plan says to implement 301s "only
+   for verified equivalent product identities" and these six are verified by the
+   merchant's own SKU — which reads as authorisation to merge them. It is listed
+   anyway because a merge is the one step here that cannot be undone silently,
+   and six is few enough that approving them individually costs almost nothing.
+   **Recommendation: merge on the evidence, and record the evidence against each
+   merge** — a review queue of six items that always ends in the same answer is
+   ceremony, and the alias table already keeps what a reviewer would have read.
+
+2. **Whether the two power banks withdrawn at generation 35 are restored.** Out
+   of scope for this design and listed so it is not quietly forgotten: their
+   URLs have answered 404 since, the cause is understood, and restoring them is a
+   data decision with its own evidence requirement rather than part of the
+   identity architecture.
