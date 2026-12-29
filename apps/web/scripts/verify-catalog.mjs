@@ -22,13 +22,14 @@
 //
 // Same reasoning, same no-new-dependency choice, as verify-merchants.mjs and
 // verify-preview.mjs.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '..');
 const read = (p) => readFileSync(join(webRoot, p), 'utf8');
+const exists = (p) => existsSync(join(webRoot, p));
 
 /** Comments explain these rules at length; a scan matching its own prose is theatre. */
 const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -55,6 +56,7 @@ console.log('verify-catalog:');
 const data = await import('../src/data/catalog.ts');
 const {
   ALL_RECORDS,
+  ELIGIBLE_RECORDS,
   PRODUCTS,
   CATEGORIES,
   PRICE_STATUS,
@@ -66,6 +68,22 @@ const {
   productBySlug,
 } = data;
 
+/*
+ * WHAT THIS GATE AUDITS, now that the static catalogue publishes nothing.
+ *
+ * PRODUCTS is empty by the decision recorded in src/data/catalog.ts: the two
+ * manufacturer specification records stopped being a catalogue the moment a
+ * real merchant catalogue existed beside them, and during INC-0015 they were
+ * briefly served as if they were the whole shop.
+ *
+ * Every record-quality check below would therefore pass over an empty list
+ * while proving nothing — the exact failure that makes a gate decorative. So
+ * they run over AUDITED, the records that WOULD be published, and the fact
+ * that none of them is published is asserted separately and in both
+ * directions.
+ */
+const AUDITED = ELIGIBLE_RECORDS;
+
 // ---------------------------------------------------------------------------
 // 1. The data module's own invariants, executed rather than read.
 // ---------------------------------------------------------------------------
@@ -73,52 +91,66 @@ check('catalog integrity invariants hold', () => {
   assertCatalogIntegrity();
 });
 
-check('every category has at least one product (no empty grid)', () => {
-  const empty = CATEGORIES.filter(
-    (c) => PRODUCTS.filter((p) => p.categorySlug === c.slug).length === 0,
-  );
-  return empty.length === 0 ? true : `empty: ${empty.map((c) => c.slug).join(', ')}`;
+check('the static dataset publishes NOTHING, and says so in both directions', () => {
+  /*
+   * The invariant this gate exists to hold now. Asserted both ways on
+   * purpose: "nothing is published" is trivially true of a file somebody
+   * emptied by accident, so the records and the audit must still be here.
+   */
+  if (PRODUCTS.length !== 0) {
+    return `the static fallback publishes ${PRODUCTS.length} product(s): ${PRODUCTS.map((p) => p.slug).join(', ')}`;
+  }
+  if (CATEGORIES.length !== 0) {
+    return `categories are derived from PRODUCTS and should be empty too, but has ${CATEGORIES.length}`;
+  }
+  if (ALL_RECORDS.length < 10) {
+    return `the records themselves were deleted, not unpublished: ${ALL_RECORDS.length} left`;
+  }
+  if (AUDITED.length < 2) {
+    return `the source-terms audit lost its eligible records: ${AUDITED.length} left`;
+  }
+  return true;
 });
 
-check('every published category is populated, and none is published empty', () => {
-  // This check used to name all five declared categories. It cannot any more,
-  // and the reason is the point: three of them (televisions, storage, laptops)
-  // have no eligible product after the 26 November source-terms audit, so
-  // publishing them would render an empty grid and a filter that never
-  // narrows. CATEGORIES is now DERIVED from what is publishable, and what must
-  // be asserted is the invariant — every published category has products —
-  // rather than a count that was only true of one dataset.
-  const bare = CATEGORIES.filter(
-    (c) => PRODUCTS.filter((p) => p.categorySlug === c.slug).length === 0,
-  );
-  if (bare.length > 0) return `published but empty: ${bare.map((c) => c.slug).join(', ')}`;
-  // Every published product's category must itself be published, or a detail
-  // page links to a category page that does not exist.
-  const orphans = PRODUCTS.filter((p) => !CATEGORIES.some((c) => c.slug === p.categorySlug));
-  if (orphans.length > 0)
-    return `product in an unpublished category: ${orphans.map((p) => p.slug).join(', ')}`;
-  return CATEGORIES.length > 0 ? true : 'no category is publishable at all';
+check('the two demonstration URLs cannot be reached by guessing', () => {
+  /*
+   * Named explicitly because these two are the ones that were live. Any
+   * route that could still resolve them is the bug this change is about.
+   */
+  const gone = ['sennheiser-hd-600', 'das-keyboard-4-professional'];
+  const reachable = gone.filter((slug) => productBySlug(slug) !== undefined);
+  return reachable.length === 0 ? true : `still resolves: ${reachable.join(', ')}`;
 });
 
-check('product slugs are unique', () => {
+check('the pages that rendered them are gone, not merely unreferenced', () => {
+  /*
+   * "Do not merely hide them." A component left in the tree is one import
+   * away from being published again, and a reviewer reading the diff cannot
+   * tell a dormant page from a live one.
+   */
+  const shouldNotExist = [
+    'src/app/products/[slug]/page.tsx',
+    'src/app/products/ProductsBrowser.tsx',
+    'src/components/CatalogCard.tsx',
+  ];
+  const present = shouldNotExist.filter((f) => exists(f));
+  return present.length === 0 ? true : `still present: ${present.join(', ')}`;
+});
+
+check('every audited record still has a unique slug', () => {
   const seen = new Set();
-  const dupes = PRODUCTS.filter((p) => (seen.has(p.slug) ? true : (seen.add(p.slug), false)));
+  const dupes = AUDITED.filter((p) => (seen.has(p.slug) ? true : (seen.add(p.slug), false)));
   return dupes.length === 0 ? true : dupes.map((p) => p.slug).join(', ');
-});
-
-check('every product slug resolves back to its record', () => {
-  const broken = PRODUCTS.filter((p) => productBySlug(p.slug)?.slug !== p.slug);
-  return broken.length === 0 ? true : broken.map((p) => p.slug).join(', ');
 });
 
 // ---------------------------------------------------------------------------
 // 2. Provenance. The release dataset must be real, sourced and dated.
 // ---------------------------------------------------------------------------
 check('NO demonstration records remain in the release dataset', () => {
-  const demo = PRODUCTS.filter((p) => p.provenance !== 'manufacturer-specification');
+  const demo = AUDITED.filter((p) => p.provenance !== 'manufacturer-specification');
   if (demo.length > 0) return `non-manufacturer provenance: ${demo.map((p) => p.slug).join(', ')}`;
   // Belt and braces: the words themselves must not survive in a shipped record.
-  const worded = PRODUCTS.filter((p) =>
+  const worded = AUDITED.filter((p) =>
     /\bdemo(nstration)?\b/i.test(`${p.brand} ${p.name} ${p.summary}`),
   );
   return worded.length === 0 ? true : `"demo" wording in: ${worded.map((p) => p.slug).join(', ')}`;
@@ -126,7 +158,7 @@ check('NO demonstration records remain in the release dataset', () => {
 
 check('every source URL is https and well formed', () => {
   const bad = [];
-  for (const p of PRODUCTS) {
+  for (const p of AUDITED) {
     try {
       const u = new URL(p.sourceUrl);
       if (u.protocol !== 'https:') bad.push(`${p.slug}: ${u.protocol}`);
@@ -142,7 +174,7 @@ check('every source host belongs to the manufacturer named in the record', () =>
   // appear in the host. "Das Keyboard" -> "daskeyboard" matches
   // www.daskeyboard.com; "Sennheiser" matches us.sennheiser-hearing.com.
   const bad = [];
-  for (const p of PRODUCTS) {
+  for (const p of AUDITED) {
     const brand = p.brand.toLowerCase().replace(/[^a-z0-9]/g, '');
     const host = new URL(p.sourceUrl).hostname.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!host.includes(brand))
@@ -154,9 +186,9 @@ check('every source host belongs to the manufacturer named in the record', () =>
 check('no source URL is a marketplace, reseller or affiliate link', () => {
   const banned =
     /(amazon|ebay|walmart|bestbuy|newegg|target|aliexpress|dpbolvw|anrdoezrs|jdoqocy|tkqlhce|kqzyfj|emjcd|qksrv|shareasale|awin|impact|skimresources)\./i;
-  const bad = PRODUCTS.filter((p) => banned.test(new URL(p.sourceUrl).hostname));
+  const bad = AUDITED.filter((p) => banned.test(new URL(p.sourceUrl).hostname));
   if (bad.length > 0) return `non-manufacturer host: ${bad.map((p) => p.slug).join(', ')}`;
-  const tagged = PRODUCTS.filter((p) =>
+  const tagged = AUDITED.filter((p) =>
     /[?&](tag|aff|affid|utm_|ref|clickid|subid)=/i.test(p.sourceUrl),
   );
   return tagged.length === 0
@@ -180,7 +212,7 @@ check('no source URL is a marketplace, reseller or affiliate link', () => {
 check('every product carries a source-terms verdict', () => {
   // A missing verdict is the dangerous case: it is a record nobody audited,
   // and it must fail the build rather than default to publishable.
-  // ALL_RECORDS, not PRODUCTS. PRODUCTS is already filtered to eligible
+  // ALL_RECORDS, not AUDITED. AUDITED is already filtered to eligible
   // records, so a record with no verdict is dropped from it — and checking the
   // filtered set meant an unaudited product vanished from the site in silence
   // instead of failing the build. Found by deleting a verdict and watching
@@ -216,7 +248,7 @@ check('every source-terms verdict is a recognised value with a reason and a date
 check('a quarantined record is never published', () => {
   // The whole point. `gate-catalog.mjs` decides whether the catalog ships at
   // all; this decides which records may be in it when it does.
-  const published = PRODUCTS.filter((p) => p.sourceTerms?.verdict !== 'eligible');
+  const published = AUDITED.filter((p) => p.sourceTerms?.verdict !== 'eligible');
   return published.length === 0
     ? true
     : `quarantined records are in the published dataset: ${published.map((p) => p.slug).join(', ')}`;
@@ -228,7 +260,7 @@ check('every verification date is a real, non-future ISO date', () => {
   // fourteen hours a day, which is how this check first failed.
   const today = latestDateOnEarth();
   const bad = [];
-  for (const p of PRODUCTS) {
+  for (const p of AUDITED) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(p.verifiedOn)) {
       bad.push(`${p.slug}: "${p.verifiedOn}" is not YYYY-MM-DD`);
       continue;
@@ -245,7 +277,7 @@ check('no displayed title says the brand twice', () => {
   // "LG" + "LG C4 65 Inch Class…" rendered as "LG LG C4…" before displayName()
   // existed. The maker's product name is transcribed verbatim, so the fix is
   // at render time and this is its regression test.
-  const bad = PRODUCTS.filter((p) => {
+  const bad = AUDITED.filter((p) => {
     const words = displayName(p).toLowerCase().split(/\s+/);
     const brand = p.brand.toLowerCase().split(/\s+/);
     return words.slice(0, brand.length).join(' ') === brand.join(' ')
@@ -256,7 +288,7 @@ check('no displayed title says the brand twice', () => {
 });
 
 check('a model number is either printed exactly or honestly recorded as absent', () => {
-  const bad = PRODUCTS.filter(
+  const bad = AUDITED.filter(
     (p) => p.model !== null && (typeof p.model !== 'string' || p.model.trim() === ''),
   );
   return bad.length === 0 ? true : bad.map((p) => p.slug).join(', ');
@@ -279,7 +311,7 @@ check('no record carries a price, stock, rating or merchant field', () => {
     'discount',
   ];
   const offenders = [];
-  for (const p of PRODUCTS) {
+  for (const p of AUDITED) {
     for (const key of Object.keys(p)) {
       if (banned.some((b) => key.toLowerCase().includes(b))) offenders.push(`${p.slug}.${key}`);
     }
@@ -289,7 +321,7 @@ check('no record carries a price, stock, rating or merchant field', () => {
 
 check('no specification value states a currency amount or a star rating', () => {
   const offenders = [];
-  for (const p of PRODUCTS) {
+  for (const p of AUDITED) {
     for (const s of p.specs) {
       if (/[$€£¥]\s?\d/.test(s.value) || /\bUSD\b/.test(s.value)) {
         offenders.push(`${p.slug}: ${s.label}`);
@@ -302,7 +334,7 @@ check('no specification value states a currency amount or a star rating', () => 
 });
 
 check('no record carries an image URL', () => {
-  const offenders = PRODUCTS.filter((p) =>
+  const offenders = AUDITED.filter((p) =>
     Object.keys(p).some((k) => /image|photo|img|thumb/i.test(k)),
   );
   return offenders.length === 0 ? true : offenders.map((p) => p.slug).join(', ');
@@ -315,182 +347,108 @@ check('the unverified-status strings contain no number', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. Search behaviour.
+// 4. Search, which no longer exists here.
 // ---------------------------------------------------------------------------
-check('search returns everything for an empty query and narrows for a real one', () => {
-  if (searchProducts('').length !== PRODUCTS.length) return 'empty query did not return all';
-  if (searchProducts('   ').length !== PRODUCTS.length)
-    return 'whitespace query did not return all';
-  // Derived from the published data rather than hard-coded: this check used
-  // 'OLED', which matched the LG television until that record was quarantined.
-  // A fixture that names a specific product goes stale the moment the dataset
-  // changes, and a stale search test is worse than none.
-  const needle = PRODUCTS[0].brand;
-  const narrowed = searchProducts(needle);
-  if (narrowed.length === 0) return `"${needle}" is in the data but matched nothing`;
-  if (PRODUCTS.length > 1 && narrowed.length >= PRODUCTS.length)
-    return `"${needle}" did not narrow the set`;
-  if (searchProducts('zzzzzznothing').length !== 0) return 'a nonsense query matched something';
-  return true;
-});
-
-check('every query the search box suggests actually returns something', () => {
-  // WHY. The placeholder read "e.g. OLED, NVMe, tenkeyless". Those terms
-  // matched the LG television, the Samsung SSD and a keyboard — all three
-  // quarantined by the source-terms audit. Measured on production after the
-  // deploy: OLED 0 results, NVMe 0, tenkeyless 0. The search worked perfectly;
-  // it was the box's own advice that matched nothing, which is the same
-  // dishonesty as a decorative control and is not caught by testing search.
-  const source = read('src/app/products/ProductsBrowser.tsx');
-
-  // A hard-coded literal is the failure mode, so refuse one outright rather
-  // than checking whatever it happens to say today.
-  const literal = source.match(/placeholder="e\.g\.([^"]*)"/);
-  if (literal) {
-    return `the placeholder hard-codes examples ("e.g.${literal[1]}") — derive them from PRODUCTS instead`;
+/*
+ * This section used to hold five checks over `searchProducts`, including one
+ * that caught the search box advertising "e.g. OLED, NVMe, tenkeyless" when
+ * all three matched nothing. They were good checks about a box that is gone:
+ * the catalogue's search is the Worker's, over D1, and is covered by the
+ * catalogue suite in services/catalog.
+ *
+ * What is left is the one thing worth asserting about the removed box — that
+ * it has not quietly come back with an empty dataset behind it, which would
+ * be exactly the decorative control this project refuses to ship.
+ */
+check('no search control is rendered over an empty dataset', () => {
+  const listPageSource = read('src/app/products/page.tsx');
+  if (/type="search"|placeholder=/.test(stripComments(listPageSource))) {
+    return 'the fallback page renders a search control, and it has nothing to search';
   }
-
-  // And assert the derived hints really do match, so the deriving function
-  // cannot quietly start producing dead terms either.
-  const hints = [...new Set(PRODUCTS.map((p) => p.brand))].slice(0, 3);
-  const dead = hints.filter((h) => searchProducts(h).length === 0);
-  return dead.length === 0
-    ? true
-    : `the search box would suggest terms that match nothing: ${dead.join(', ')}`;
-});
-
-check('search matches whole words, not letters inside other words', () => {
-  // ORIGINALLY: "actively cooled" contains the letters o-l-e-d, so a substring
-  // search returned laptops for "OLED". That fixture died when the television
-  // and the laptop were both quarantined by the source-terms audit, so the
-  // same property is now asserted against the published data instead. A
-  // fixture naming one product goes stale the moment eligibility changes, and
-  // a stale search test is worse than no search test.
-  //
-  // "open" appears in the HD 600 as a whole word. "pen" sits inside it and is
-  // not a word of its own, so a substring search returns the HD 600 for "pen"
-  // while a whole-word search returns nothing.
-  const inner = searchProducts('pen');
-  if (inner.length > 0) {
-    return `"pen" matched inside a word: ${inner.map((p) => p.slug).join(', ')}`;
-  }
-
-  const whole = /\bopen\b/i;
-  const hits = searchProducts('open');
-  if (hits.length === 0) return '"open" is in the published data but matched nothing';
-  // "open" is legitimately in the name and the summary, not only the specs —
-  // the HD 600 is an "Open-Back" headphone. A hit is wrong only if the word
-  // appears nowhere in that record as a whole word.
-  const wrong = hits.filter(
-    (p) =>
-      !whole.test(p.name) &&
-      !whole.test(p.summary) &&
-      !p.specs.some((x) => whole.test(x.value) || whole.test(x.label)),
-  );
-  if (wrong.length > 0) {
-    return `"open" matched a record that does not contain it: ${wrong.map((p) => p.slug).join(', ')}`;
-  }
-
-  const prefix = PRODUCTS[0].brand.slice(0, 5).toLowerCase();
-  if (searchProducts(prefix).length === 0) return `prefix query "${prefix}" matched nothing`;
-  // Two tokens that never co-occur must match nothing, whatever the dataset.
-  if (searchProducts('open 104-key').length !== 0) {
-    return 'two tokens from different products matched something';
-  }
-  return true;
-});
-
-check('search finds a product by its brand and by its model number', () => {
-  const withModel = PRODUCTS.find((p) => p.model);
-  if (!withModel) return 'no record carries a model number to test with';
-  if (!searchProducts(withModel.model).some((p) => p.slug === withModel.slug)) {
-    return `model ${withModel.model} did not find ${withModel.slug}`;
-  }
-  if (!searchProducts(withModel.brand).some((p) => p.slug === withModel.slug)) {
-    return `brand ${withModel.brand} did not find ${withModel.slug}`;
+  if (searchProducts('').length !== 0) {
+    return `searchProducts returns ${searchProducts('').length} results from a dataset that publishes none`;
   }
   return true;
 });
 
 // ---------------------------------------------------------------------------
-// 5. The pages. Source scans — weaker evidence, and labelled as such.
+// 5. The fallback page. Source scan — weaker evidence, and labelled as such.
 // ---------------------------------------------------------------------------
 const listPage = stripComments(read('src/app/products/page.tsx'));
-const detailPage = stripComments(read('src/app/products/[slug]/page.tsx'));
-const card = stripComments(read('src/components/CatalogCard.tsx'));
 
-check('source scan: the list page and the sitemap agree on indexability', () => {
+check('source scan: the fallback page claims nothing about the catalogue', () => {
+  /*
+   * INC-0009's standing rule, and the reason this page was rewritten: it
+   * cannot see the catalogue, so any number it prints about the catalogue is
+   * a guess that happened to be right once. "2 products" went out to every
+   * visitor for hours on 2026-12-28 while 219 were live.
+   */
+  if (/\b\d+\s*(products?|items?|records?)\b/i.test(listPage)) {
+    return 'the fallback page states a catalogue size';
+  }
+  if (/empty catalogue|catalogue is empty|catalog is empty|\bno products\b|\b0 products\b/i.test(listPage)) {
+    return 'the fallback page asserts the catalogue is empty, which it cannot know';
+  }
+  return true;
+});
+
+check('source scan: the fallback page says the listing could not be read', () => {
+  /*
+   * The other half. Saying nothing is not honest either — a visitor during
+   * an outage must be able to tell this from the whole shop.
+   */
+  if (!/can&rsquo;t be reached|cannot be reached|could not be reached/i.test(listPage)) {
+    return 'the fallback page does not say the listing could not be reached';
+  }
+  if (!/Nothing has been removed/i.test(listPage)) {
+    return 'the fallback page does not reassure that nothing was removed';
+  }
+  return true;
+});
+
+check('source scan: the fallback page is not indexable and not in the sitemap as a product list', () => {
   const noindex = /robots:\s*\{[^}]*index:\s*false/.test(listPage);
-  const inSitemap = /['"`]\/products/.test(stripComments(read('src/app/sitemap.ts')));
-  if (noindex && inSitemap) return 'page says noindex but the sitemap lists /products';
-  if (!noindex && !inSitemap) return 'page is indexable but absent from the sitemap';
+  return noindex ? true : 'the unavailability page is indexable';
+});
+
+check('source scan: the fallback page names no merchant and no product', () => {
+  const names = ['soundcore', 'anker', 'eufy', 'amazon', 'best buy', 'walmart', 'ebay', 'newegg',
+                 'sennheiser', 'das keyboard'];
+  const found = names.filter((n) => listPage.toLowerCase().includes(n));
+  return found.length === 0 ? true : `names: ${found.join(', ')}`;
+});
+
+check('source scan: no product or offer JSON-LD is emitted', () => {
+  if (/"@type":\s*['"]Product['"]/.test(listPage)) return 'Product JSON-LD emitted';
+  if (/"@type":\s*['"]Offer['"]/.test(listPage)) return 'Offer JSON-LD emitted';
   return true;
 });
 
-check('source scan: detail pages carry the same indexing decision as the list', () => {
-  const a = /robots:\s*\{[^}]*index:\s*false/.test(listPage);
-  const b = /robots:\s*\{[^}]*index:\s*false/.test(detailPage);
-  return a === b ? true : 'list and detail pages disagree about indexing';
-});
-
-check('source scan: the card renders no <img> and no absolute URL', () => {
-  if (/<img/.test(card)) return 'the card renders an <img>';
-  if (/https?:\/\//.test(card)) return 'the card contains an absolute URL';
-  return true;
-});
-
+// ---------------------------------------------------------------------------
+// 6. The built output. One page now, and the absence of the rest.
+// ---------------------------------------------------------------------------
 /*
- * The three checks below lock in the 9 Nov 2026 polish pass. Each one is a
- * regression test for something the page actually did and that looked broken
- * rather than principled — see the comments at the top of CatalogCard.tsx.
+ * This section used to walk every exported product page. There are none, and
+ * that is the thing worth checking: a gate that reads files which no longer
+ * exist passes by iterating an empty list, which is how a removal quietly
+ * un-removes itself later.
+ *
+ * So the strongest assertions here are about ABSENCE, and they scan the whole
+ * export rather than the pages we remembered to look at.
  */
-check('source scan: the card renders no empty image frame', () => {
-  if (/pc-media/.test(card)) return 'the card still renders the design system image frame';
-  if (/No image/i.test(card)) return 'the card still renders a "No image" placeholder';
-  return true;
-});
+import { readdirSync, statSync } from 'node:fs';
 
-check('source scan: the card states price plainly, not as a warning badge', () => {
-  if (/pc-unverified/.test(card)) {
-    return 'the card uses the amber pc-unverified pill; "price not verified" is the normal state here, not a fault';
+const outRoot = join(webRoot, 'out');
+
+function everyFile(dir, acc = []) {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) everyFile(full, acc);
+    else acc.push(full);
   }
-  return true;
-});
+  return acc;
+}
 
-check('source scan: availability is on the detail page but not on the card', () => {
-  if (/AVAILABILITY_STATUS|Availability/.test(card)) {
-    return 'availability is back on the listing card; stock is not something this catalog establishes';
-  }
-  if (!/AVAILABILITY_STATUS/.test(detailPage)) {
-    return 'the detail page no longer states the availability position at all';
-  }
-  return true;
-});
-
-check('source scan: the detail page cites the source and the verification date', () => {
-  if (!/sourceUrl/.test(detailPage)) return 'detail page never references sourceUrl';
-  if (!/verifiedOn/.test(detailPage)) return 'detail page never references verifiedOn';
-  if (!/nofollow/.test(detailPage)) return 'the outbound source link is not rel="nofollow"';
-  return true;
-});
-
-check('source scan: no product JSON-LD asserts price or availability', () => {
-  const both = `${listPage}\n${detailPage}`;
-  if (/"@type":\s*['"]Product['"]/.test(both)) return 'Product JSON-LD emitted';
-  if (/"@type":\s*['"]Offer['"]/.test(both)) return 'Offer JSON-LD emitted';
-  return true;
-});
-
-check('source scan: the catalog pages name no merchant', () => {
-  const both = `${listPage}\n${detailPage}\n${card}`;
-  const names = ['soundcore', 'anker', 'eufy', 'amazon', 'best buy', 'walmart', 'ebay', 'newegg'];
-  const found = names.filter((n) => both.toLowerCase().includes(n));
-  return found.length === 0 ? true : `names a merchant: ${found.join(', ')}`;
-});
-
-// ---------------------------------------------------------------------------
-// 6. The built output, when there is one.
-// ---------------------------------------------------------------------------
 let built = null;
 try {
   built = read('out/products.html');
@@ -500,211 +458,122 @@ try {
 
 if (built !== null) {
   /*
-   * Scan the VISIBLE text only. Next's inline Flight payload is full of
-   * `"$6"` and `"$L8"` module references, so a naive /\$\s?\d/ over the whole
-   * file reports every page and means nothing — which is exactly what the
-   * first version of this check did. Strip <script> blocks first.
+   * Entities are decoded before matching. The first version of this did not,
+   * so the page's own sentence — "can&rsquo;t be reached" — did not match
+   * /can't be reached/ and the check reported that the page never said the
+   * thing it says in its first heading.
    */
-  const visibleText = (html) => html.replace(/<script\b[\s\S]*?<\/script>/gi, ' ');
-
-  check('built HTML: every product name appears on the list page', () => {
-    const missing = PRODUCTS.filter((p) => !built.includes(p.name));
-    return missing.length === 0 ? true : `${missing.length} missing, e.g. ${missing[0].slug}`;
-  });
-
-  check('built HTML: a detail page exists for every product', () => {
-    const missing = [];
-    for (const p of PRODUCTS) {
-      try {
-        read(`out/products/${p.slug}.html`);
-      } catch {
-        missing.push(p.slug);
-      }
-    }
-    return missing.length === 0 ? true : `missing: ${missing.slice(0, 3).join(', ')}`;
-  });
-
-  check('built HTML: every detail page prints its source URL and verification date', () => {
-    const bad = [];
-    for (const p of PRODUCTS) {
-      const html = read(`out/products/${p.slug}.html`);
-      if (!html.includes(p.sourceUrl)) bad.push(`${p.slug}: no source URL`);
-      if (!html.includes(p.verifiedOn)) bad.push(`${p.slug}: no verification date`);
-    }
-    return bad.length === 0 ? true : bad.slice(0, 3).join('; ');
-  });
-
-  check('built HTML: every outbound source link is rel="nofollow"', () => {
-    const bad = [];
-    for (const p of PRODUCTS) {
-      const html = read(`out/products/${p.slug}.html`);
-      const anchor = new RegExp(
-        `<a[^>]+href="${p.sourceUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>`,
-      );
-      const m = html.match(anchor);
-      if (!m) bad.push(`${p.slug}: no anchor to the source`);
-      else if (!/nofollow/.test(m[0])) bad.push(`${p.slug}: anchor is not nofollow`);
-    }
-    return bad.length === 0 ? true : bad.slice(0, 3).join('; ');
-  });
-
-  check('built HTML: no page states a currency amount in its visible text', () => {
-    const offenders = [];
-    const hasCurrency = (html) => {
-      const text = visibleText(html);
-      return /\$\s?\d/.test(text) || /\bUSD\b/.test(text) || /[€£¥]\s?\d/.test(text);
-    };
-    for (const p of PRODUCTS) {
-      if (hasCurrency(read(`out/products/${p.slug}.html`))) offenders.push(p.slug);
-    }
-    if (hasCurrency(built)) offenders.push('products.html');
-    return offenders.length === 0 ? true : `currency on: ${offenders.slice(0, 3).join(', ')}`;
-  });
-
-  check('built HTML: no page states how big the catalogue is', () => {
-    /*
-     * THE FALLBACK MUST NOT DESCRIBE THE SHOP.
-     *
-     * These pages are what the Worker serves when D1 cannot be read. They
-     * are built from the two specification-only records that survived the
-     * source-terms audit, so they know nothing about the live catalogue.
-     *
-     * On 2026-12-28 D1 refused reads for hours and /products answered with
-     * this file, whose heading read "Catalog · 2 products", while 226 were
-     * live and merely unreadable. Every visitor and every crawler was told
-     * the shop had two products in it, with a 200.
-     *
-     * The rule is older than that incident (INC-0009) and this page was
-     * quietly breaking it. So it is a build gate now rather than a rule in a
-     * document: a deploy that reintroduces the sentence does not ship.
-     */
-    /*
-     * REACT SPLITS TEXT WITH COMMENTS. The heading renders as
-     * "Catalog · <!-- -->2<!-- --> products", so the first version of this
-     * check matched nothing and passed while the sentence it exists to
-     * forbid was sitting in the file. Comments and tags come out first, then
-     * whitespace collapses, and only then is the text read.
-     *
-     * STRIPPED TO A FIXED POINT, not once.
-     *
-     * A single pass is the flaw CodeQL calls
-     * `js/incomplete-multi-character-sanitization`: removing a multi-character
-     * sequence can put that sequence back. `<!<!-- -->--` has one comment in
-     * it, and taking that comment out leaves `<!--` behind. Here that is not
-     * an injection — nothing this script reads is ever rendered — but it is
-     * a hole in the gate, because a product title carrying the right
-     * characters could hide the very sentence this is here to find.
-     *
-     * Each pass is strictly shorter than the last, so this terminates.
-     */
-    const toFixedPoint = (text, pattern, replacement) => {
-      let current = text;
-      for (;;) {
-        const next = current.replace(pattern, replacement);
-        if (next === current) return current;
-        current = next;
-      }
-    };
-    const readable = (html) =>
-      toFixedPoint(toFixedPoint(visibleText(html), /<!--[\s\S]*?-->/g, ''), /<[^>]+>/g, ' ')
-        .replace(/&middot;/g, '·')
-        .replace(/\s+/g, ' ');
-    const claims = [
-      /\bcatalog(?:ue)?\s*[·:-]\s*\d/i,
-      /\b\d+\s+products?\s+(?:published|live|in the catalog(?:ue)?)/i,
-      /\bcatalog(?:ue)?\s+of\s+\d/i,
-    ];
-    const offenders = [];
-    for (const [name, html] of [
-      ['products.html', built],
-      ...PRODUCTS.map((p) => [p.slug, read(`out/products/${p.slug}.html`)]),
-    ]) {
-      const text = readable(html);
-      if (claims.some((pattern) => pattern.test(text))) offenders.push(name);
-    }
-    return offenders.length === 0
-      ? true
-      : `a static page states a catalogue size: ${offenders.slice(0, 3).join(', ')}`;
-  });
-
-  check('built HTML: no page claims stock, a rating or a review count', () => {
-    const banned = [
-      /\bin stock\b/i,
-      /\bout of stock\b/i,
-      /\b\d(\.\d)?\s*(?:\/\s*5|stars?)\b/i,
-      /\b\d+\s+reviews?\b/i,
-    ];
-    const offenders = [];
-    const scan = (name, html) => {
-      const text = visibleText(html);
-      if (banned.some((re) => re.test(text))) offenders.push(name);
-    };
-    for (const p of PRODUCTS) scan(p.slug, read(`out/products/${p.slug}.html`));
-    scan('products.html', built);
-    return offenders.length === 0 ? true : offenders.slice(0, 3).join(', ');
-  });
-
-  check('built HTML: the listing page shows no empty image frame', () => {
-    const text = visibleText(built);
-    if (/No image/i.test(text)) return 'the rendered listing still says "No image"';
-    if (/class="pc-media"/.test(built)) return 'the rendered listing still has the image frame';
-    return true;
-  });
-
-  check('built HTML: the listing states price once per product, plainly', () => {
-    const count = (built.match(/Price not verified/g) || []).length;
-    if (count !== PRODUCTS.length) {
-      return `"Price not verified" appears ${count} times for ${PRODUCTS.length} products`;
-    }
-    if (/class="pc-unverified"/.test(built)) return 'the listing still renders amber warning pills';
-    return true;
-  });
-
-  check('built HTML: the intro stays short enough to leave products visible', () => {
-    /*
-     * The first version of this check measured `visibleText()`, which strips
-     * <script> but leaves every tag in place — so it counted markup and
-     * reported 3505 characters for an intro that is actually 474. Strip tags
-     * before measuring, or the number means nothing.
-     *
-     * 900 characters of READING TEXT before the first product name is roughly
-     * a phone screen of prose. The intro that prompted this pass was well past
-     * it; the replacement sits at about 470.
-     */
-    const reading = built
-      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+  /*
+   * THE END TAG IS NOT JUST "</script>". CodeQL's js/bad-tag-filter flagged
+   * the first version of this line as a high-severity defect and was right:
+   * HTML permits whitespace and junk before the closing bracket, so
+   * `</script >` and `</script\n>` both end a script and neither matched.
+   * A script block that is not stripped leaks its JSON payload into the text
+   * this gate reads, and the payload is full of product names and prices —
+   * exactly what the assertions below forbid. That would have failed the
+   * build rather than passed it, so it was never a false reassurance, but a
+   * gate that can be defeated by a space is not a gate. <style> and comments
+   * are stripped for the same reason, matching audit-live-claims.mjs.
+   */
+  const visibleText = (html) =>
+    html
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script[^>]*>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style[^>]*>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
       .replace(/<[^>]+>/g, ' ')
+      .replace(/&(?:rsquo|#8217|#x2019);/g, "'")
+      /*
+       * AND THE CHARACTER ITSELF. React emits U+2019 directly, not the
+       * entity, so decoding entities alone still left "can\u2019t" unmatched
+       * by /can't/ — the check reported that the page never said the thing
+       * printed in its own first heading.
+       */
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201c\u201d]/g, '"')
+      .replace(/&(?:mdash|#8212);/g, '\u2014')
+      .replace(/&amp;/g, '&')
       .replace(/\s+/g, ' ')
       .trim();
-    const first = reading.indexOf(displayName(PRODUCTS[0]));
-    if (first < 0) return 'the first product does not appear in the rendered text at all';
-    return first < 900 ? true : `first product starts ${first} characters of text into the page`;
-  });
 
-  check('built HTML: no catalog page renders a product image', () => {
-    const offenders = [];
-    for (const p of PRODUCTS) {
-      const html = read(`out/products/${p.slug}.html`);
-      if (/<img[^>]+class="pc-img"/.test(html)) offenders.push(p.slug);
+  check('built HTML: no product detail page was exported at all', () => {
+    if (exists('out/products')) {
+      const left = readdirSync(join(outRoot, 'products')).slice(0, 5);
+      return `out/products/ exists and holds ${left.join(', ')}`;
     }
-    if (/<img[^>]+class="pc-img"/.test(built)) offenders.push('products.html');
-    return offenders.length === 0 ? true : offenders.slice(0, 3).join(', ');
+    return true;
   });
 
-  check('built HTML: no page contains an affiliate tracking domain', () => {
+  check('built HTML: no file anywhere in out/ mentions a withdrawn demo product', () => {
+    /*
+     * The whole export, not the pages we thought to check. A guide, the
+     * sitemap, a stale JSON payload or a prefetch manifest could each carry
+     * one of these slugs, and any of them would keep the URL discoverable.
+     */
+    const needles = ['sennheiser-hd-600', 'das-keyboard-4-professional', 'Das Keyboard', 'HD 600'];
+    const offenders = [];
+    for (const file of everyFile(outRoot)) {
+      if (!/\.(html|xml|txt|json|js)$/i.test(file)) continue;
+      const body = readFileSync(file, 'utf8');
+      const hit = needles.find((n) => body.includes(n));
+      if (hit) offenders.push(`${file.slice(outRoot.length + 1)} (${hit})`);
+    }
+    return offenders.length === 0 ? true : offenders.slice(0, 4).join('; ');
+  });
+
+  check('built HTML: the fallback page says the listing could not be reached', () => {
+    const text = visibleText(built);
+    if (!/ca(?:n'|nno)t be reached|could ?n'?t be reached|could not be reached/i.test(text)) {
+      return 'the rendered page never says the listing could not be reached';
+    }
+    if (!/Nothing has been removed/i.test(text)) {
+      return 'the rendered page does not say that nothing has been removed';
+    }
+    return true;
+  });
+
+  check('built HTML: the fallback page states no catalogue size', () => {
+    /*
+     * INC-0009. React splits text nodes with comments — the old heading
+     * rendered as "Catalog · <!-- -->2<!-- --> products" and the first
+     * version of this check matched nothing and passed while the sentence it
+     * exists to forbid was on the page. Measure the stripped text.
+     */
+    const text = visibleText(built);
+    const m = text.match(/\b\d+\s*(products?|items?|records?|categories)\b/i);
+    return m === null ? true : `the page says "${m[0]}"`;
+  });
+
+  check('built HTML: the fallback page names no product and no merchant', () => {
+    const text = visibleText(built).toLowerCase();
+    const names = ['sennheiser', 'das keyboard', 'soundcore', 'anker', 'eufy', 'amazon',
+                   'best buy', 'walmart', 'ebay', 'newegg'];
+    const found = names.filter((n) => text.includes(n));
+    return found.length === 0 ? true : `names: ${found.join(', ')}`;
+  });
+
+  check('built HTML: the fallback page states no price, stock, rating or review count', () => {
+    const text = visibleText(built);
+    if (/\$\s?\d/.test(text) || /\bUSD\b/.test(text) || /[€£¥]\s?\d/.test(text)) {
+      return 'a currency amount is on the page';
+    }
+    if (/\bin stock\b|\bout of stock\b/i.test(text)) return 'a stock claim is on the page';
+    if (/\b\d(\.\d)?\s*(out of 5|stars?|\/\s*5)\b/i.test(text)) return 'a rating is on the page';
+    if (/\b\d+\s*reviews?\b/i.test(text)) return 'a review count is on the page';
+    return true;
+  });
+
+  check('built HTML: the fallback page renders no image and no affiliate domain', () => {
+    if (/<img\b/i.test(built)) return 'the page renders an <img>';
     const banned = /(dpbolvw|anrdoezrs|jdoqocy|tkqlhce|kqzyfj|emjcd|qksrv)\.net/i;
-    const offenders = [];
-    for (const p of PRODUCTS) {
-      if (banned.test(read(`out/products/${p.slug}.html`))) offenders.push(p.slug);
-    }
-    if (banned.test(built)) offenders.push('products.html');
-    return offenders.length === 0 ? true : offenders.slice(0, 3).join(', ');
+    if (banned.test(built)) return 'an affiliate tracking domain is in the page';
+    return true;
   });
 }
 
 console.log(
   failures === 0
-    ? `verify-catalog: OK — all checks passed, ${PRODUCTS.length} verified products, ${CATEGORIES.length} categories`
+    ? `verify-catalog: OK — all checks passed, ${PRODUCTS.length} published, ` +
+      `${AUDITED.length} audited records retained, ${ALL_RECORDS.length} on file`
     : `verify-catalog: ${failures} check(s) failed`,
 );
 process.exit(failures === 0 ? 0 : 1);

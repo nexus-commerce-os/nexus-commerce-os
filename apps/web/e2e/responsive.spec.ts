@@ -316,56 +316,31 @@ test.describe('the waitlist form is reachable at this width', () => {
   });
 });
 
-test.describe('the published catalog is real', () => {
-  test('search narrows, a nonsense query says so, and sources are cited', async ({
-    page,
-  }, info) => {
-    const response = await page.goto('/products');
-    await assertWidth(page, info.project.name);
-
-    // The catalog is only in the artifact when PUBLISH_CATALOG=1 was set for
-    // the build. Skipping is correct; pretending to test it is not.
-    if (!response || response.status() === 404) {
-      test.skip(true, 'catalog not published in this build (PUBLISH_CATALOG unset)');
-    }
-
-    const cards = page.locator('[data-product-slug], article');
-    const total = await cards.count();
-    expect(total, 'no product cards rendered').toBeGreaterThan(0);
-
-    const search = page.locator('input[type="search"], input[name="q"]').first();
-    if ((await search.count()) === 0) {
-      test.skip(true, 'no search control on the catalog page');
-    }
-
-    await search.fill('zzzzzznothing');
-    // A search control that returns everything for nonsense is decorative.
-    await expect.poll(async () => cards.count(), { timeout: 5_000 }).toBeLessThan(total);
-
-    await search.fill('');
-    await expect.poll(async () => cards.count(), { timeout: 5_000 }).toBe(total);
-
-    // Every published record must show where it came from and when it was read.
-    const body = await page.locator('body').innerText();
-    expect(body, 'the catalog must say it is specifications only').toMatch(/specification/i);
-  });
-});
-
-test.describe('the catalog pages hold up at this width', () => {
+test.describe('/products is the honest fallback, not a smaller shop', () => {
   /*
-   * The layout suite used to load the home page and nothing else, so a
-   * horizontal overflow on /products would have gone unseen — and /products
-   * is the page with the widest content: specification rows of label/value
-   * pairs that do not wrap the way prose does.
+   * WHAT THIS BLOCK USED TO TEST, AND WHY IT NO LONGER CAN.
    *
-   * The catalog is only in the artifact when PUBLISH_CATALOG=1 was set for the
-   * build. Skipping is honest; pretending to have tested it is not.
+   * There were two suites here: one that searched the static catalogue and
+   * followed a card through to a detail page, and one that checked those
+   * pages for overflow at every width. Both described a surface that has
+   * been withdrawn.
+   *
+   * /products/sennheiser-hd-600 and /products/das-keyboard-4-professional
+   * were two manufacturer specification sheets standing beside 219 real
+   * merchant listings, with no price and nothing to buy. During INC-0015 the
+   * Worker fell back to that export and offered them as the whole shop for
+   * hours. They are gone, the route that rendered them is deleted, and the
+   * static dataset publishes nothing.
+   *
+   * So what is left to hold is the opposite claim: that this page says it
+   * cannot see the catalogue, says nothing about how big the catalogue is,
+   * and offers no control that does not work.
    */
-  async function openCatalog(page: Page, projectName: string) {
+  async function openProducts(page: Page, projectName: string) {
     const response = await page.goto('/products');
     const width = await assertWidth(page, projectName);
     if (!response || response.status() === 404) {
-      test.skip(true, 'catalog not published in this build (PUBLISH_CATALOG unset)');
+      test.skip(true, '/products not in this build (PUBLISH_CATALOG unset)');
     }
     return width;
   }
@@ -402,97 +377,67 @@ test.describe('the catalog pages hold up at this width', () => {
     );
   }
 
-  test('the product list renders, fits, and says what it is', async ({ page }, info) => {
-    const width = await openCatalog(page, info.project.name);
+  test('it says the listing could not be reached, and fits', async ({ page }, info) => {
+    const width = await openProducts(page, info.project.name);
     await assertNoOverflow(page, width, '/products');
 
-    const cards = page.locator('[data-product-slug], article');
-    expect(await cards.count(), 'no product cards rendered').toBeGreaterThan(0);
-
-    // Specifications only — no price, no merchant, no buy link. This is the
-    // claim the whole catalog rests on, so it is checked on every width.
     const body = await visibleText(page);
-    expect(body).toMatch(/specification/i);
-    expect(body, 'a currency amount appeared on a spec-only page').not.toMatch(/[$£€]\s?\d/);
+    expect(body, 'the page never says the listing could not be reached').toMatch(
+      /can.t be reached|cannot be reached|could not be reached/i,
+    );
+    expect(body, 'the page does not reassure that nothing was removed').toMatch(
+      /nothing has been removed/i,
+    );
   });
 
-  test('search and the category filter actually narrow the list', async ({ page }, info) => {
-    const width = await openCatalog(page, info.project.name);
+  test('it claims no catalogue size and shows no product', async ({ page }, info) => {
+    await openProducts(page, info.project.name);
+    const body = await visibleText(page);
+
+    /*
+     * INC-0009. This file cannot see the catalogue, so any number it prints
+     * about the catalogue is a guess. "Catalog · 2 products" went out to
+     * every visitor for hours on 2026-12-28 while 219 were live. "0
+     * products" would be false for exactly the same reason.
+     */
+    expect(body, 'the fallback states a catalogue size').not.toMatch(
+      /\b\d+\s*(products?|items?|records?|categories)\b/i,
+    );
+    expect(body, 'a currency amount is on a page that can see no prices').not.toMatch(/[$£€]\s?\d/);
+    for (const name of ['Sennheiser', 'Das Keyboard', 'HD 600']) {
+      expect(body, `the withdrawn demo product ${name} is still named`).not.toContain(name);
+    }
+
     const cards = page.locator('[data-product-slug], article');
-    const total = await cards.count();
-
-    const search = page.locator('input[type="search"], input[name="q"]').first();
-    await expect(search, `search must be reachable at ${width}px`).toBeVisible();
-
-    // Every term the box SUGGESTS must return something. The placeholder once
-    // read "e.g. OLED, NVMe, tenkeyless" — three terms that, after the
-    // source-terms audit quarantined those products, matched nothing at all.
-    const placeholder = (await search.getAttribute('placeholder')) ?? '';
-    for (const term of placeholder.replace(/^e\.g\.\s*/i, '').split(',')) {
-      const q = term.trim();
-      if (!q) continue;
-      await search.fill(q);
-      await expect.poll(async () => cards.count(), { timeout: 5_000 }).toBeGreaterThan(0);
-    }
-
-    await search.fill('zzzzzznothing');
-    await expect.poll(async () => cards.count(), { timeout: 5_000 }).toBeLessThan(total);
-
-    await search.fill('');
-    await expect.poll(async () => cards.count(), { timeout: 5_000 }).toBe(total);
-
-    // The category filter must narrow to a real subset, not merely exist.
-    const category = page.locator('select').first();
-    if ((await category.count()) > 0) {
-      const values = await category
-        .locator('option')
-        .evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
-      const real = values.find((v) => v && v !== 'all');
-      if (real) {
-        await category.selectOption(real);
-        await expect.poll(async () => cards.count(), { timeout: 5_000 }).toBeGreaterThan(0);
-        await expect.poll(async () => cards.count(), { timeout: 5_000 }).toBeLessThanOrEqual(total);
-      }
-    }
+    expect(await cards.count(), 'a product card rendered on the fallback page').toBe(0);
   });
 
-  test('a product detail page fits and cites its source', async ({ page }, info) => {
-    await openCatalog(page, info.project.name);
-    const first = page.locator('a[href^="/products/"]').first();
-    await expect(first).toBeVisible();
-    await first.click();
-    await page.waitForURL(/\/products\/[a-z0-9-]+/);
-    const width = await assertWidth(page, info.project.name);
-
-    await assertNoOverflow(page, width, 'product detail');
-
+  test('it offers no control that cannot work', async ({ page }, info) => {
     /*
-     * Provenance is the product here: a specification with no source and no
-     * date is just an assertion.
-     *
-     * Asserted with LOCATORS rather than `body.innerText()`. The first
-     * version read the whole body as a string and failed at every width even
-     * though the page plainly renders "Verified on 8 Nov 2026" - innerText
-     * returns *rendered* text and is not a dependable way to ask "is this on
-     * the page". toBeVisible() scrolls the element into view and asks the
-     * question that actually matters: can a visitor SEE the date.
+     * The decorative control this project refuses to ship. A search box on a
+     * page with nothing to search is worse than no box: it invites a visitor
+     * to type and then tells them nothing.
      */
-    await expect(
-      page.getByText(/verified on/i).first(),
-      'the detail page must show when the page was read',
-    ).toBeVisible();
+    await openProducts(page, info.project.name);
+    expect(
+      await page.locator('input[type="search"], input[name="q"]').count(),
+      'a search box is rendered over a dataset that publishes nothing',
+    ).toBe(0);
 
-    const sourceLink = page.locator('a[href^="https://"]').first();
-    await expect(sourceLink, 'the detail page must link its source').toBeVisible();
+    const productLinks = await page.locator('a[href^="/products/"]').count();
+    expect(productLinks, 'the fallback links to a product page that cannot exist').toBe(0);
+  });
 
+  test('the withdrawn demo URLs answer 404, not a page', async ({ page }) => {
     /*
-     * The price check reads the whole rendered DOM rather than one locator,
-     * the opposite way round on purpose: a currency amount must be absent
-     * everywhere, not merely out of sight. A hidden price is still a price we
-     * are not allowed to publish.
+     * The assertion the whole change rests on. These two answered 200 on
+     * production until 2026-12-29.
      */
-    const domText = await visibleText(page);
-    expect(domText, 'a currency amount appeared on a spec-only page').not.toMatch(/[$£€]\s?\d/);
+    for (const slug of ['sennheiser-hd-600', 'das-keyboard-4-professional']) {
+      const response = await page.goto(`/products/${slug}`);
+      expect(response, `no response for /products/${slug}`).not.toBeNull();
+      expect(response!.status(), `/products/${slug} still answers`).toBe(404);
+    }
   });
 });
 

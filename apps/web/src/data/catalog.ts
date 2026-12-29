@@ -518,8 +518,50 @@ export const ALL_RECORDS: readonly Product[] = [
  */
 const isPublishable = (p: Product): boolean => p.sourceTerms?.verdict === 'eligible';
 
-/** The published dataset: eligible records only. */
-export const PRODUCTS: readonly Product[] = ALL_RECORDS.filter(isPublishable);
+/*
+ * AND NOTHING FROM THIS FILE IS PUBLISHED AT ALL ANY MORE.
+ *
+ * Two records passed the audit above — the Sennheiser HD 600 and the Das
+ * Keyboard 4 Professional — and for a year they were the whole of /products.
+ * Then the merchant catalogue arrived in D1 and they became something else
+ * without anyone deciding it: two manufacturer specification sheets sitting
+ * at /products/<slug> beside 219 real merchant listings, with no price, no
+ * availability and no link to buy anything.
+ *
+ * Each page said so, carefully and in words. That was not enough. A visitor
+ * who follows a search result to /products/sennheiser-hd-600 has arrived at
+ * a product page on a price-comparison site, and the first thing it tells
+ * them is that we do not know the price. The honesty of the wording does not
+ * repair the dishonesty of the placement.
+ *
+ * On 2026-12-28 the point stopped being theoretical. D1 refused reads, the
+ * Worker fell back to this export, and the site offered a two-product
+ * catalogue to every visitor for hours while 219 products were live and
+ * merely unreadable (INC-0015).
+ *
+ * So the static fallback now publishes NOTHING, and /products says plainly
+ * that the catalogue cannot be read rather than showing a smaller one.
+ *
+ * THE RECORDS ARE NOT DELETED. All ten stay in ALL_RECORDS with their
+ * sources, dates and audit verdicts, and QUARANTINED_PRODUCTS still names
+ * every withheld one with its reason. docs/engineering/source-terms-audit.md
+ * is untouched. The evidence of what was decided, and why, is the thing
+ * worth keeping; the pages are not.
+ *
+ * To publish from this dataset again, set this to true and say in the commit
+ * message what changed about the placement problem above. The gate in
+ * scripts/verify-catalog.mjs asserts the current answer in BOTH directions,
+ * so this cannot drift back on quietly.
+ */
+const STATIC_CATALOGUE_PUBLISHED = false;
+
+/** The published dataset: nothing, by the decision recorded above. */
+export const PRODUCTS: readonly Product[] = STATIC_CATALOGUE_PUBLISHED
+  ? ALL_RECORDS.filter(isPublishable)
+  : [];
+
+/** What WOULD be published if the switch above were on. Audit surface only. */
+export const ELIGIBLE_RECORDS: readonly Product[] = ALL_RECORDS.filter(isPublishable);
 
 /** Withheld records, kept with their verdicts so the decision is auditable. */
 export const QUARANTINED_PRODUCTS: readonly Product[] = ALL_RECORDS.filter(

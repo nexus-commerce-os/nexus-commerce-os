@@ -483,12 +483,25 @@ test('A PUBLISHED PRODUCT HAS A DETAIL PAGE, and an unpublished slug still does 
 
 test('A LIVE GENERATION MUST NOT 404 THE EXPORTED DETAIL PAGES', async () => {
   /*
-   * honesttotal.com has two exported, INDEXED detail pages —
-   * /products/sennheiser-hd-600 and /products/das-keyboard-4-professional.
-   * They belong to a different catalogue: the specification-only records that
-   * passed the source-terms audit. An unrelated merchant's first generation
-   * going live would have started answering 404 for both of them, because the
-   * fallback asked only whether anything was published at all.
+   * THE EXPORT NO LONGER CONTAINS ANY DETAIL PAGE, and this test is still
+   * about the Worker rather than about the export.
+   *
+   * It was written when honesttotal.com served two exported detail pages —
+   * /products/sennheiser-hd-600 and /products/das-keyboard-4-professional,
+   * the specification-only records that passed the source-terms audit. An
+   * unrelated merchant's first generation going live started answering 404
+   * for both, because the fallback asked only whether anything was published
+   * at all. Those two pages have since been withdrawn: a specification sheet
+   * with no price and nothing to buy stopped being honest the moment it stood
+   * beside a real merchant catalogue.
+   *
+   * The RULE it pins is not about those two slugs. It is that a slug this
+   * pipeline has never published is not thereby proven absent — the Worker
+   * must step aside and let the asset handler answer, whatever the export
+   * happens to hold. Today the asset handler will 404, which is correct and
+   * is asserted by the build gate rather than here. If the Worker ever
+   * decides for itself that an unknown slug cannot exist, every future
+   * exported page breaks at once and this test is what says so.
    */
   const db = await publishedD1();
   const exported = assets(true);

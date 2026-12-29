@@ -1,27 +1,34 @@
-// Keeps the product catalog out of the deployed artifact until the founder
-// decides to publish it.
+// WHAT REACHES out/ UNDER /products, AND WHAT MUST NEVER.
 //
-// WHY THIS EXISTS. The catalog shipped `noindex` and absent from the sitemap,
-// with nothing on the site linking to it. That is an instruction to search
-// engines, not an access control: `/products` and all ten product pages
-// answered 200 to anyone who typed the URL. `verify-catalog.mjs` already says
-// the catalog "stays out of the index until the founder decides otherwise" --
-// this makes that true of the artifact rather than only of the robots meta.
+// THIS GATE HAS CHANGED SIDES, so the history matters. It was written to keep
+// a ten-product specification catalogue OUT of the artifact until the founder
+// chose to publish it, because `noindex` is an instruction to search engines
+// and not an access control: the URLs answered 200 to anyone who typed them.
+// Two records later passed the source-terms audit and PUBLISH_CATALOG=1
+// shipped them.
 //
-// The pages themselves are honest and finished for what they claim to be:
-// specifications read off each manufacturer's own page, with the source URL
-// and the date, no price, no merchant, no buy link, no ordering. What is not
-// finished is the product AROUND them -- there is no price verification, no
-// merchant relationship and no ranking -- so publishing them would invite a
-// visitor to expect a comparison site and find a spec sheet.
+// Then the real merchant catalogue arrived in D1, and those two pages stopped
+// being a small honest catalogue and became two manufacturer spec sheets
+// standing at /products/<slug> beside 219 live listings, with no price and
+// nothing to buy. On 2026-12-28, when D1 refused reads, the Worker fell back
+// to this export and served a two-product shop for hours (INC-0015).
 //
-// TO PUBLISH THEM, set one environment variable:
+// So the rule is now the other way round:
 //
-//     PUBLISH_CATALOG=1 pnpm --filter @nexus/web build
+//   out/products.html   MUST ship. It is the fallback the Worker serves when
+//                       D1 cannot be read, and it says exactly that. A build
+//                       without it leaves the outage with no page at all.
 //
-// Nothing else changes: the pages are still built, still checked by
-// `verify-catalog`, and still carry their own `noindex` until that is removed
-// deliberately. This script only decides whether they reach `out/`.
+//   out/products/       MUST NOT EXIST. Every file in it is a product detail
+//                       page from the static dataset, and there is no longer
+//                       any such thing — src/data/catalog.ts publishes none
+//                       and the route that rendered them is deleted.
+//
+// Both are asserted after the fact rather than assumed, because the whole
+// point of the second rule is that those URLs must not answer.
+//
+// PUBLISH_CATALOG=1 still selects "ship the /products surface". What that
+// surface now contains is one honest page about an unreadable catalogue.
 
 import { rm, access, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -41,47 +48,43 @@ async function exists(p) {
   }
 }
 
+/*
+ * DETAIL PAGES ARE REMOVED IN EVERY BUILD, published or not. If one appears,
+ * something re-published the static dataset; that is a bug and not a
+ * configuration choice, so the flag does not get a say.
+ */
+if (await exists(DIR)) {
+  const pages = (await readdir(DIR)).filter((f) => f.endsWith('.html'));
+  await rm(DIR, { recursive: true });
+  console.log(
+    `gate-catalog: removed out/products/ (${pages.length} page(s): ${pages.slice(0, 3).join(', ')}` +
+      `${pages.length > 3 ? ', …' : ''}). The static dataset must publish no product pages.`,
+  );
+}
+if (await exists(DIR)) {
+  console.error('gate-catalog: out/products/ is still present after removal — refusing to ship.');
+  process.exit(1);
+}
+
 if (publish) {
-  // Fail loudly rather than publishing an empty section: if someone sets the
-  // flag and the pages are missing, that is a broken build, not a quiet no-op.
-  const missing = [];
-  if (!(await exists(INDEX))) missing.push('out/products.html');
-  if (!(await exists(DIR))) missing.push('out/products/');
-  if (missing.length > 0) {
-    console.error(`gate-catalog: PUBLISH_CATALOG=1 but ${missing.join(' and ')} not built.`);
+  if (!(await exists(INDEX))) {
+    console.error(
+      'gate-catalog: PUBLISH_CATALOG=1 but out/products.html was not built. ' +
+        'That page is the D1-down fallback; shipping without it leaves an outage with no page.',
+    );
     process.exit(1);
   }
-  const pages = (await readdir(DIR)).filter((f) => f.endsWith('.html')).length;
-  console.log(`gate-catalog: PUBLISHING the catalog — index + ${pages} product pages.`);
+  console.log('gate-catalog: shipping out/products.html — the unavailability fallback, no product pages.');
   process.exit(0);
 }
 
-const removed = [];
 if (await exists(INDEX)) {
   await rm(INDEX);
-  removed.push('products.html');
-}
-if (await exists(DIR)) {
-  const pages = (await readdir(DIR)).filter((f) => f.endsWith('.html')).length;
-  await rm(DIR, { recursive: true });
-  removed.push(`products/ (${pages} pages)`);
-}
-
-// Assert the result rather than trusting the delete, because the whole point
-// is that these URLs must not answer.
-for (const [label, path] of [
-  ['out/products.html', INDEX],
-  ['out/products/', DIR],
-]) {
-  if (await exists(path)) {
-    console.error(`gate-catalog: ${label} is still present after removal — refusing to ship.`);
+  if (await exists(INDEX)) {
+    console.error('gate-catalog: out/products.html is still present after removal — refusing to ship.');
     process.exit(1);
   }
+  console.log('gate-catalog: /products withheld from the artifact. Set PUBLISH_CATALOG=1 to ship it.');
+} else {
+  console.log('gate-catalog: no /products page in out/ — nothing to withhold.');
 }
-
-console.log(
-  removed.length > 0
-    ? `gate-catalog: catalog withheld from the artifact — removed ${removed.join(', ')}. ` +
-        `Set PUBLISH_CATALOG=1 to ship it.`
-    : 'gate-catalog: no catalog pages in out/ — nothing to withhold.',
-);
