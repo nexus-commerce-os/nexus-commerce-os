@@ -698,16 +698,38 @@ export async function observe(
    */
   const unfinished = await db
     .prepare(
+      /*
+       * ONE GROUPED PASS, NOT A SCAN PER CANDIDATE.
+       *
+       * This was a correlated NOT EXISTS, re-evaluated for every 'started'
+       * row. Measured on production 2026-12-29 with wrangler d1 insights:
+       * 8,921 rows read per call over 17 calls in a rolling day, against a
+       * catalog_deployment table of 244 rows — 36 times the table, to
+       * answer a question whose answer was zero. Second only to the price
+       * drops query, which had the same shape.
+       *
+       * Rewritten as a LEFT JOIN onto the highest terminal id per
+       * (worker, git_sha). Same measurement after: 910 rows, 0.56 ms.
+       *
+       *     before   8,921 rows   3.74 ms
+       *     after      910 rows   0.56 ms      -89.8%
+       *
+       * It is equivalent and not merely similar. NOT EXISTS(t with
+       * t.id > s.id) is exactly "no terminal row is newer", which is
+       * MAX(t.id) IS NULL OR MAX(t.id) < s.id. The ids cannot be equal:
+       * s is 'started' and every t is not.
+       */
       `SELECT s.id AS id, s.worker AS worker, s.git_sha AS sha, s.recorded_at AS at
          FROM catalog_deployment AS s
+         LEFT JOIN (
+               SELECT worker, git_sha, MAX(id) AS closed_id
+                 FROM catalog_deployment
+                WHERE outcome <> 'started'
+                GROUP BY worker, git_sha
+              ) AS c ON c.worker = s.worker AND c.git_sha = s.git_sha
         WHERE s.outcome = 'started'
           AND s.recorded_at < ?
-          AND NOT EXISTS (
-                SELECT 1 FROM catalog_deployment AS t
-                 WHERE t.worker = s.worker
-                   AND t.git_sha = s.git_sha
-                   AND t.outcome <> 'started'
-                   AND t.id > s.id)
+          AND (c.closed_id IS NULL OR c.closed_id < s.id)
         ORDER BY s.id`,
     )
     .bind(new Date(now.getTime() - UNFINISHED_DEPLOY_AFTER_MS).toISOString())
