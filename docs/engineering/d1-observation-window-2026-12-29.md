@@ -111,7 +111,21 @@ Merged during the window, **none of it deployed** — `deploy-web.yml` is
 So the closing figure measures the Worker version deployed at
 `2026-12-29T13:04:57Z` — `a095cd6e-b68d-41f8-a1aa-7c881541b1c6`, tag
 `5b245c17` — and **not** the #296 optimisation, which is merged but not live.
-The ~291,688 rows a day that #296 removes are therefore still being spent
-throughout this window and will still be present in the closing figure. That is
-the correct reading and not a disappointment: a window that measured an
-undeployed change would measure nothing.
+**CORRECTION, 2026-12-29T22:5xZ.** An earlier revision of this paragraph said
+"the ~291,688 rows a day that #296 removes". That figure is not #296's. It
+belongs to the two facet `COUNT(*)` statements recorded in
+`open-findings-2026-12-29.md`, which this very document lists two sections above
+as STILL UNFIXED and the next target. #296 bounds the per-product offer
+aggregates, which is a different statement. The number was borrowed from the
+wrong finding and attached to this PR, here and in the pull request that
+introduced this file.
+
+**What #296's production saving actually is: unmeasured.** It cannot be measured
+until it is deployed, and its laboratory result does not extrapolate to a row
+count. See `d1-296-impact-protocol.md` for the measurement that will settle it
+and for why the honest expectation at today's catalogue size is *small*.
+
+Whatever #296 saves is therefore still being spent throughout this window and
+will still be present in the closing figure. That remains the correct reading
+and not a disappointment: a window that measured an undeployed change would
+measure nothing.
