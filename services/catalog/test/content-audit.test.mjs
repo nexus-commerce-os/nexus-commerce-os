@@ -248,3 +248,65 @@ test('A SCRIPT CLOSED AS "</script >" STILL HIDES ITS CONTENTS', async () => {
   });
   assert.deepEqual(styled, [], 'and neither is a stylesheet');
 });
+
+/*
+ * ───────────────────── the rule that fired on a correct page ─────────────────
+ *
+ * Added 2026-12-29. While diagnosing why every watchdog cycle had died since
+ * 28 December, the audit was reproduced against the live site and reported
+ * exactly one contradiction — the brand-label rule, on a page that was right.
+ *
+ * The rule asked only whether a digit stood near the word "brand" and whether
+ * more than one manufacturer existed. Once the brand facet was rebuilt from
+ * the classification overrides, both are permanently true, so the alert was
+ * permanently true: the alarm that cried wolf, which is main's own INC-0016.
+ */
+test('THE BRAND FACET\u2019S OWN "Any brand 219" ROW IS NOT A CLAIM ABOUT BRANDS', async () => {
+  /*
+   * Lifted from https://honesttotal.com/products on 2026-12-29. The numbers
+   * beside each brand are PRODUCT counts under that filter, and "Any brand
+   * 219" is the unfiltered row. None of them states how many brands exist.
+   */
+  const live =
+    '<p>Filters Brand soundcore 117 Anker 64 eufy 8 AnkerWork 1 Nebula 1 ' +
+    'Any brand 219 28 products have no brand recorded</p>';
+  const found = await audit(
+    { '/products': live },
+    { ...TRUTH, products: 219, pricedOffers: 219, manufacturers: 5 },
+  );
+  const brandLabel = found.filter((c) => c.key.startsWith('claim:brand-label'));
+  assert.deepEqual(
+    brandLabel.map((c) => c.detail),
+    [],
+    'the live brand facet was reported as a false claim about brands',
+  );
+});
+
+test('BUT A PAGE THAT STATES THE WRONG NUMBER OF BRANDS IS STILL CAUGHT', async () => {
+  /* Both English forms, because the original fault used the plural label. */
+  for (const body of ['<p>brands 1</p>', '<p>1 brand</p>', '<p>brands 2</p>']) {
+    const found = await audit({ '/products': body });
+    const brandLabel = found.filter((c) => c.key.startsWith('claim:brand-label'));
+    assert.equal(brandLabel.length, 1, `${body} raised ${brandLabel.length} findings`);
+    assert.match(brandLabel[0].detail, /counts advertisers, not brands/);
+  }
+});
+
+test('AND A PAGE THAT STATES THE RIGHT NUMBER SAYS NOTHING WRONG', async () => {
+  /*
+   * The negative control that makes the two tests above mean something: if
+   * the rule had simply been deleted, the test above would pass too.
+   */
+  const found = await audit({ '/products': '<p>5 brands</p>' });
+  assert.deepEqual(
+    found.filter((c) => c.key.startsWith('claim:brand-label')),
+    [],
+    'the correct brand count was reported as a contradiction',
+  );
+  const wrong = await audit({ '/products': '<p>4 brands</p>' });
+  assert.equal(
+    wrong.filter((c) => c.key.startsWith('claim:brand-label')).length,
+    1,
+    'a count one short of the truth was not caught, so the rule is not comparing anything',
+  );
+});

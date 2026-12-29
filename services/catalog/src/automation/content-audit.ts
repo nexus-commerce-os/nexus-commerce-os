@@ -304,16 +304,45 @@ export async function auditPublicClaims(input: AuditInput): Promise<readonly Ale
         }
       }
 
-    /* ── "brands" used as the label for what is really one merchant ── */
-    if (/\bbrands?\b\s*\d+|\d+\s*\bbrands?\b/i.test(text) && input.truth.manufacturers > 1) {
+    /*
+     * ── a STATED NUMBER OF BRANDS that is not the number of brands ──
+     *
+     * The fault this catches is real: the published `brand` column carries
+     * the ADVERTISER, so a page built from it said "brands 1" while five
+     * manufacturers were classified underneath.
+     *
+     * THE FIRST VERSION OF THIS RULE FIRED ON THE FIXED PAGE TOO, and that
+     * is the more interesting half. It matched any digit beside the word
+     * "brand" and then only asked whether more than one manufacturer
+     * existed — which, once the brand facet was built from the
+     * classification overrides, is permanently true. So it matched the
+     * facet's own "Any brand 219" row, where 219 is a count of PRODUCTS
+     * under a filter and says nothing about brands at all.
+     *
+     * It was caught on 2026-12-29 by reproducing the audit against the live
+     * site while diagnosing why every watchdog cycle was dying: this was the
+     * one contradiction it found, and the page was right. An alert that is
+     * permanently true is the alarm that cried wolf — main's own INC-0016 —
+     * so the rule is narrowed rather than the page changed.
+     *
+     * Two things changed. The number must be a COUNT OF BRANDS, which in
+     * English is either "1 brand" or the plural label "brands 1"; the
+     * singular label form "brand 219" is a filter row, never a count. And
+     * the number is now COMPARED with the manufacturers actually
+     * classified, so a page that states the right number says nothing
+     * wrong.
+     */
+    for (const match of text.matchAll(/(\d+)\s*\bbrands?\b|\bbrands\b\s*(\d+)/gi)) {
+      const claimed = Number(match[1] ?? match[2]);
+      if (claimed === input.truth.manufacturers) continue;
       conditions.push({
-        key: `claim:brand-label:${path}`,
+        key: `claim:brand-label:${path}:${claimed}`,
         kind: 'claim_contradicted',
         severity: 'warning',
         detail:
-          `${path} labels a count "brands" while ${input.truth.manufacturers} manufacturers ` +
-          `are classified across ${input.truth.merchants} merchant(s) — the figure on that ` +
-          'page counts advertisers, not brands',
+          `${path} states ${claimed} brand(s) while ${input.truth.manufacturers} manufacturers ` +
+          `are classified across ${input.truth.merchants} merchant(s) — a figure built from ` +
+          'the published brand column counts advertisers, not brands',
       });
     }
 
