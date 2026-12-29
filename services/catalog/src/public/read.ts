@@ -638,28 +638,58 @@ export class PublicCatalogue {
    *     merchant (two today), so looking is close to free, and the digest
    *     covers every column the licence gate reads — id, domain, verdict,
    *     images_permitted — rather than only the two that state the verdict.
+   *   - `catalog_merchant` has no write path either. Suspending a programme,
+   *     or pasting in a tracking url, is manual SQL in exactly the same way,
+   *     and it closes the OTHER HALF OF THE IMAGE GATE:
+   *     `m.relationship = 'approved' AND sp.verdict = 'eligible' AND
+   *     sp.images_permitted = 1`. Asking only the licence half left a
+   *     SUSPENDED merchant's photographs on the page for a whole TTL, which
+   *     is the same exposure the licence question exists to prevent — the
+   *     gate is an AND, so half of it is not most of it.
+   *
+   * WHICH MERCHANT COLUMNS, and why the list is written out.
+   *
+   * The digest names `id, relationship, name, destination_url,
+   * affiliate_url` — every column of that table this service renders, and no
+   * others. `network`, `advertiser_id` and `verified_at` are bookkeeping; a
+   * change to one would mint a new epoch for a page that cannot look
+   * different, which is a free miss bought for nothing. The cost of naming
+   * them is that a column added to a rendered query LATER would not be
+   * covered and nothing would say so, so there is a test that reads this
+   * file and fails when a `m.`/`hm.` column appears in a query without
+   * appearing here.
+   *
+   * The two url columns are NULLABLE and so are wrapped in `COALESCE(…, '')`.
+   * That is not cosmetic: without it the whole concatenation for that row
+   * goes NULL and `group_concat` SKIPS the row — a merchant with no tracking
+   * url would simply not be watched, silently. It does mean NULL and `''` mint
+   * the same digest, which is correct, because `firstUrl()` treats them the
+   * same way.
    *
    * WHAT IS STILL NOT COVERED, stated rather than glossed:
    *
-   *   - `catalog_merchant.relationship`. The image gate is
-   *     `m.relationship = 'approved' AND sp.verdict = 'eligible' AND
-   *     sp.images_permitted = 1`, and that first clause reads a table with no
-   *     write path either — suspending a merchant is manual SQL too. It is
-   *     the same shape of gap as the licence and would cost the same nothing
-   *     to close; it is simply not closed here, and a reader who assumes this
-   *     epoch covers the whole gate would be wrong.
    *   - A decision BACKDATED by hand. `MAX(decided_at)` moves only forward,
    *     so an edit that writes an earlier timestamp than the newest row is
    *     invisible. The classifier always writes `now`; a human correcting a
-   *     row by hand may not.
+   *     row by hand may not. That is the one remaining case the TTL bounds
+   *     rather than eliminates.
    *
-   * Those remain bounded by the cache TTL rather than eliminated.
+   * THE COST IS STILL ONE STATEMENT AND ABOUT SEVEN ROWS: the pointer (1),
+   * the last import rowid (1), the last `decided_at` (1, via 0023's index),
+   * the permission table in full (2 today) and the merchant table in full
+   * (2 today). There is a test that asserts the statement count exactly,
+   * because one extra statement is under every cost ceiling in the suite and
+   * would not otherwise be noticed.
    *
-   * THE COST IS STILL ONE STATEMENT AND ABOUT FIVE ROWS: the pointer (1), the
-   * last import rowid (1), the last `decided_at` (1, via 0023's index), and
-   * the permission table in full (2 today). There is a test that asserts the
-   * statement count exactly, because one extra statement is under every cost
-   * ceiling in the suite and would not otherwise be noticed.
+   * THE TWO FULL SCANS ARE O(MERCHANTS), which is the one thing here that
+   * does not stay free. Both tables hold one row per programme, so at a
+   * hundred merchants this reads ~200 rows per render instead of ~4. At the
+   * site's traffic that is still nothing, but it is the number to watch: past
+   * roughly fifty merchants the right answer is a single digest row these
+   * tables maintain, not two scans. That is deliberately NOT done now — it
+   * means triggers, and a trigger that a migration forgets to install fails
+   * silently in exactly the way INC-0002 describes, which is a worse bug than
+   * the one it would save a few hundred row reads on.
    */
   async cacheEpoch(): Promise<string | null> {
     if (this.options.pinGeneration !== true) return this.readCacheEpoch();
@@ -671,8 +701,8 @@ export class PublicCatalogue {
     const row = await this.db
       .prepare(
         /*
-         * FOUR SCALAR SUBQUERIES, ONE ROW, ONE ROUND TRIP. Asking them
-         * separately would be four round trips for one cache key.
+         * FIVE SCALAR SUBQUERIES, ONE ROW, ONE ROUND TRIP. Asking them
+         * separately would be five round trips for one cache key.
          *
          * `char(31)` is the unit separator: it cannot occur in a domain, a
          * verdict or an id, so the digest below can split the concatenation
@@ -693,13 +723,19 @@ export class PublicCatalogue {
                 (SELECT COALESCE(
                           group_concat(id || '|' || domain || '|' || verdict || '|' ||
                                        images_permitted, char(31)), '')
-                   FROM catalog_source_permission) AS licences`,
+                   FROM catalog_source_permission) AS licences,
+                (SELECT COALESCE(
+                          group_concat(id || '|' || relationship || '|' || name || '|' ||
+                                       COALESCE(destination_url, '') || '|' ||
+                                       COALESCE(affiliate_url, ''), char(31)), '')
+                   FROM catalog_merchant) AS merchants`,
       )
       .first<{
         gen: number | null;
         imports: number | null;
         decided: string | null;
         licences: string | null;
+        merchants: string | null;
       }>();
     const generation = row?.gen;
     if (generation === null || generation === undefined) {
@@ -730,7 +766,18 @@ export class PublicCatalogue {
        * separates segments or anything a URL path would have to escape.
        */
       (row?.decided ?? '').replace(/[^0-9A-Za-z]/g, '') || '0',
+      /*
+       * TWO DIGESTS, NOT ONE OVER BOTH TABLES. Folding them together would be
+       * sixteen characters shorter and would lose the only thing a cache key
+       * can tell you for free: WHICH manual table moved. A page that will not
+       * refresh is reported by a human, and the first question is always
+       * which signal changed — the same reason the decision segment above is
+       * left readable. Separate digests also mean neither table's rows can be
+       * mistaken for the other's, which a shared concatenation would have to
+       * guarantee with yet another separator rule.
+       */
       digest(row?.licences ?? ''),
+      digest(row?.merchants ?? ''),
     ].join('.');
   }
 

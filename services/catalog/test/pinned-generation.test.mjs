@@ -18,6 +18,7 @@
  * and the cost of pinning is written down rather than discovered later.
  */
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import {
@@ -156,12 +157,12 @@ test('AND AN UNPINNED INSTANCE SEES A ROLLBACK, while a pinned one does not', as
 
 test('THE EPOCH IS ONE STATEMENT, and it primes the generation memo', async () => {
   /*
-   * A cache key needs FOUR things, and every one of them is something a
+   * A cache key needs FIVE things, and every one of them is something a
    * republish cannot be relied on to move: the generation, the import-run
-   * count (prices), the newest classification decision, and the image-licence
-   * table. Asking for them separately would be four round trips for one cache
-   * key, so they come from one SELECT and the generation memo is filled in on
-   * the way past.
+   * count (prices), the newest classification decision, the image-licence
+   * table and the merchant table. Asking for them separately would be five
+   * round trips for one cache key, so they come from one SELECT and the
+   * generation memo is filled in on the way past.
    *
    * This caught nothing when it did not exist: unpinning the epoch added a
    * read per request and every cost ceiling still passed, because one extra
@@ -175,8 +176,8 @@ test('THE EPOCH IS ONE STATEMENT, and it primes the generation memo', async () =
   const epoch = await catalogue.cacheEpoch();
   assert.match(
     epoch,
-    /^\d+\.\d+\.[0-9A-Za-z]+\.[0-9a-f]{16}$/,
-    `the epoch must be <generation>.<imports>.<decided>.<licences>, got ${epoch}`,
+    /^\d+\.\d+\.[0-9A-Za-z]+\.[0-9a-f]{16}\.[0-9a-f]{16}$/,
+    `the epoch must be <generation>.<imports>.<decided>.<licences>.<merchants>, got ${epoch}`,
   );
 
   /* The render path asks for both. Together they must still cost one read. */
@@ -365,8 +366,9 @@ test('AND AN UNCHANGED TABLE MINTS THE SAME EPOCH TWICE', async () => {
   /*
    * The other half of the requirement, and the one a careless digest fails:
    * an epoch that moved on every read would be a cache that never hits. This
-   * is also the assertion that would fail if the licence digest depended on
-   * the order `group_concat` happened to return.
+   * is also the assertion that would fail if EITHER digest depended on the
+   * order `group_concat` happened to return — so there is more than one row
+   * in both tables by the time it is asked.
    */
   const db = await published();
   for (const id of ['a', 'b', 'c']) {
@@ -379,6 +381,11 @@ test('AND AN UNCHANGED TABLE MINTS THE SAME EPOCH TWICE', async () => {
       .bind(id, `${id}.example`)
       .run();
   }
+  await db
+    .prepare(
+      "INSERT INTO catalog_merchant (id, name, relationship) VALUES ('second','Second','pending')",
+    )
+    .run();
   await applyClassifications(db, { now: new Date(AT), subject: 'brand' });
 
   const once = await new PublicCatalogue(db).cacheEpoch();
@@ -461,4 +468,170 @@ test('THE LICENCE ROWS COME BACK IN KEY ORDER, which is why the digest also sort
     [...ids].sort(),
     `inserted last-first-middle and read back ${ids.join(',')}: the digest's sort is now load-bearing`,
   );
+});
+
+test('THE EPOCH MOVES WHEN A MERCHANT CHANGES, which closes the other half of the image gate', async () => {
+  /*
+   * `catalog_merchant` has no write path in the code either — grep it: the
+   * service only ever JOINs that table. Suspending a programme, correcting a
+   * display name or pasting in a tracking url are all manual SQL, so this
+   * test performs them the way they are actually performed.
+   *
+   * WHY THE GATE HALF MATTERS. Images are shown when
+   * `m.relationship = 'approved' AND sp.verdict = 'eligible' AND
+   * sp.images_permitted = 1`. The licence digest closed the second and third
+   * clauses; until the merchant digest existed, suspending a programme left
+   * its photographs on the page for a whole TTL. An AND gate is not half
+   * closed by watching half of it.
+   *
+   * Each change is made and asserted ON ITS OWN, because a digest over the
+   * wrong columns catches some of these and not others, and a test that
+   * changed four things at once would pass on any one of them.
+   */
+  const db = await published();
+
+  /*
+   * THE PRECONDITION THAT MAKES THE NEXT STEP MEAN SOMETHING. Both url
+   * columns start NULL. That is the case `COALESCE(…, '')` exists for: without
+   * it this row's whole concatenation is NULL, `group_concat` SKIPS it, and
+   * the only merchant on the site is not watched at all — the epoch would sit
+   * still through every change below. Asserting the NULLs is what stops this
+   * test from quietly becoming a test of a row that had urls all along.
+   */
+  const seeded = await db
+    .prepare(
+      "SELECT destination_url AS d, affiliate_url AS a FROM catalog_merchant WHERE id = 'nw'",
+    )
+    .first();
+  assert.equal(
+    seeded.d,
+    null,
+    'the fixture merchant was expected to start with no destination url',
+  );
+  assert.equal(seeded.a, null, 'the fixture merchant was expected to start with no affiliate url');
+
+  const steps = [
+    [
+      'a destination url appearing on a merchant that had none',
+      "UPDATE catalog_merchant SET destination_url = 'https://northwind.example/' WHERE id = 'nw'",
+    ],
+    [
+      'a tracking url being pasted in',
+      "UPDATE catalog_merchant SET affiliate_url = 'https://track.example/nw' WHERE id = 'nw'",
+    ],
+    [
+      'a tracking url being retracted',
+      "UPDATE catalog_merchant SET affiliate_url = NULL WHERE id = 'nw'",
+    ],
+    /*
+     * The retraction comes BEFORE the suspension on purpose. The table's own
+     * CHECK (affiliate_url IS NULL OR relationship = 'approved') refuses to
+     * hold a tracking url for a merchant that is not approved, so suspending
+     * first would be rejected by the schema — which is the schema being right.
+     */
+    [
+      'the merchant being suspended',
+      "UPDATE catalog_merchant SET relationship = 'suspended' WHERE id = 'nw'",
+    ],
+    [
+      'the merchant being renamed',
+      "UPDATE catalog_merchant SET name = 'Northwind Trading' WHERE id = 'nw'",
+    ],
+    [
+      'a second merchant appearing at all',
+      "INSERT INTO catalog_merchant (id, name, relationship) VALUES ('other','Other','pending')",
+    ],
+  ];
+
+  let previous = await new PublicCatalogue(db).cacheEpoch();
+  for (const [what, sql] of steps) {
+    await db.prepare(sql).run();
+    const next = await new PublicCatalogue(db).cacheEpoch();
+    assert.notEqual(next, previous, `the epoch did not move for ${what}`);
+    previous = next;
+  }
+});
+
+test('BOOKKEEPING COLUMNS DO NOT MOVE THE EPOCH, because a free miss is still a miss', async () => {
+  /*
+   * The digest names the columns the pages render and stops there. `network`,
+   * `advertiser_id` and `verified_at` change nothing a visitor can see, so a
+   * digest that covered them would throw the whole cache away to re-render an
+   * identical page — correct, and wasteful, and the sort of waste nobody
+   * notices because the result is right.
+   *
+   * This is the test that fails if somebody "fixes" the digest by reaching for
+   * `SELECT *`. It is deliberately the inverse of the drift test below: that
+   * one requires every RENDERED column to be watched, this one requires the
+   * unrendered ones not to be.
+   */
+  const db = await published();
+  const before = await new PublicCatalogue(db).cacheEpoch();
+
+  await db
+    .prepare(
+      `UPDATE catalog_merchant
+          SET network = 'cj', advertiser_id = '7210525', verified_at = '2026-12-29T00:00:00.000Z'
+        WHERE id = 'nw'`,
+    )
+    .run();
+
+  const after = await new PublicCatalogue(db).cacheEpoch();
+  assert.equal(after, before, 'bookkeeping columns threw the cache away for an identical page');
+});
+
+test('EVERY MERCHANT COLUMN THE PUBLIC QUERIES READ IS IN THE DIGEST', async () => {
+  /*
+   * THE DRIFT THIS CATCHES IS A FUTURE ONE, and it is the price of naming
+   * columns instead of taking all of them. Today the digest covers exactly
+   * what the pages render. The failure mode is somebody adding `m.network` to
+   * a rendered query in a year's time: the page would then depend on a column
+   * the cache key cannot see, nothing would be wrong in review, and the
+   * staleness would come back with no test failing.
+   *
+   * So this reads the source rather than the behaviour. Across the whole
+   * public read surface the aliases `m` and `hm` bind ONLY to
+   * `catalog_merchant` — that is checked here too, because the moment one of
+   * them is reused for another table this test starts measuring the wrong
+   * thing and would say so by passing.
+   *
+   * A column named only in a COMMENT counts as rendered. That is the
+   * conservative direction: the comments here quote the real gate, and a
+   * false failure costs a reader one line of thought, while a false pass
+   * costs a stale page nobody can explain.
+   */
+  const files = ['../src/public/read.ts', '../src/public/sort.ts'];
+  const sources = await Promise.all(
+    files.map(async (file) => readFile(new URL(file, import.meta.url), 'utf8')),
+  );
+  const source = sources.join('\n');
+
+  const aliased = [...source.matchAll(/([A-Za-z_]+) AS (m|hm)\b/g)].map((hit) => hit[1]);
+  assert.ok(aliased.length > 0, 'no `AS m` / `AS hm` join was found — the regex has gone stale');
+  for (const table of aliased) {
+    assert.equal(
+      table,
+      'catalog_merchant',
+      `the alias m/hm is bound to ${table}, so this test is no longer reading merchant columns`,
+    );
+  }
+
+  const marker = 'FROM catalog_merchant) AS merchants';
+  const end = source.indexOf(marker);
+  assert.ok(end > 0, 'the merchant subquery was not found in read.ts');
+  const subquery = source.slice(Math.max(0, end - 500), end);
+
+  const read = new Set([...source.matchAll(/\b(?:m|hm)\.([a-z_]+)/g)].map((hit) => hit[1]));
+  assert.ok(
+    read.has('relationship'),
+    'the column regex found no `relationship` — it has gone stale',
+  );
+  for (const column of [...read].sort()) {
+    assert.match(
+      subquery,
+      new RegExp(`\\b${column}\\b`),
+      `the public queries read catalog_merchant.${column} but the cache epoch does not digest it, ` +
+        `so a change to it would be invisible until the TTL expired`,
+    );
+  }
 });
