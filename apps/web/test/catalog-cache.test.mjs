@@ -329,14 +329,23 @@ test('EVERY PAGE THAT WENT 503 IN THE OUTAGE IS CACHED', async () => {
      * suite with no cost axis, so this is the cost axis: a change that makes
      * a cold render cost more than this has to come and edit the number, in
      * a diff someone reads.
+     *
+     * THE NUMBERS ARE THE MEASURED MAXIMA, WITH NO SLACK. They were 22 and 5
+     * against a measured 20 and 3 — two statements of room on each. Then the
+     * availability facet went from three serial COUNT(*)s to one grouped
+     * CASE and /products fell to 18, and two spare statements turned out to
+     * be exactly enough room for that whole saving to come back unnoticed. A
+     * ceiling with slack in it is not a ceiling, so these are now the
+     * numbers the routes actually cost: cold, /products 18 and / 11; warm,
+     * / 3 and /products 2. Raising either is allowed and has to be deliberate.
      */
     assert.ok(
-      first.log.length <= 22,
-      `${path} costs ${first.log.length} statements cold — the ceiling is 22 (see INC-0015)`,
+      first.log.length <= 18,
+      `${path} costs ${first.log.length} statements cold — the ceiling is 18 (see INC-0015)`,
     );
     assert.ok(
-      second.log.length <= 5,
-      `${path} costs ${second.log.length} statements warm — the ceiling is 5 (see INC-0015)`,
+      second.log.length <= 3,
+      `${path} costs ${second.log.length} statements warm — the ceiling is 3 (see INC-0015)`,
     );
     assert.ok(
       second.log.length < first.log.length,

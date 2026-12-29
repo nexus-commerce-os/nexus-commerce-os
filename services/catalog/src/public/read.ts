@@ -188,6 +188,31 @@ const AVAILABILITY_WHERE: Readonly<Record<string, string>> = {
 };
 
 /*
+ * THE SAME THREE PREDICATES AS ONE GROUPABLE EXPRESSION.
+ *
+ * Built from AVAILABILITY_WHERE rather than written out again, so a change
+ * to a predicate cannot leave the filter and the facet disagreeing about
+ * what "out of stock" means. The state names are literals from the map above
+ * and never user input, which is why they can be interpolated as SQL text.
+ *
+ * THE THREE STATES DO NOT COVER EVERY ROW. A product whose offers all state
+ * `preorder` or `backorder` has stated > 0 with both counters at zero, so it
+ * satisfies none of the three, and no availability facet has ever counted
+ * it. SQL would give it a null key with no ELSE at all; the ELSE is written
+ * out anyway so the fourth bucket is visible to whoever edits this next,
+ * rather than being an implicit default nobody knew was in use. What keeps
+ * that row uncounted is the caller dropping the null key — which is the
+ * behaviour public-filters.test.mjs pins down, with a product in each of the
+ * four states and the facet summing to less than the catalogue.
+ */
+const AVAILABILITY_CASE = `CASE
+                 ${Object.entries(AVAILABILITY_WHERE)
+                   .map(([state, predicate]) => `WHEN ${predicate} THEN '${state}'`)
+                   .join('\n                 ')}
+                 ELSE NULL
+               END`;
+
+/*
  * THE PRODUCTS WITH A VERIFIED PRICE DROP — the SAME rule priceDrops() uses.
  *
  * Reusing it rather than writing a second "is this a drop" test is the point:
@@ -967,12 +992,13 @@ export class PublicCatalogue {
     const grouped = async (
       c: { clause: string; bind: unknown[] },
       expression: string,
+      extra: { drops?: boolean; stock?: boolean } = {},
     ): Promise<{ key: string | null; n: number }[]> => {
       const rows = await this.db
         .prepare(
           `SELECT ${expression} AS k, COUNT(*) AS n
              FROM catalog_published_product
-             ${FILTER_JOINS(need)}
+             ${FILTER_JOINS({ ...need, ...extra })}
             WHERE ${c.clause}
             GROUP BY k ORDER BY n DESC, k`,
         )
@@ -984,7 +1010,26 @@ export class PublicCatalogue {
       }));
     };
 
-    const [total, brandRows, categoryRows, dropCount] = await Promise.all([
+    /*
+     * ALL FOUR FACETS AT ONCE, AND AVAILABILITY AS ONE GROUPED QUERY.
+     *
+     * This used to run the three availability states as three COUNT(*)s in a
+     * `for` loop, on the reasoning that "which bucket is this row in" is not
+     * a column SQLite can GROUP BY. That was wrong: a CASE expression is
+     * groupable, and `grouped` already takes an arbitrary expression. Three
+     * serial round trips over the same joined set became one, which is two
+     * statements off every cold render of /products — the page INC-0015 was
+     * measured on.
+     *
+     * THE CASE IS STRICTLY BETTER THAN THE LOOP, not merely equivalent. The
+     * three predicates are mutually exclusive today, so both forms return
+     * the same counts; but if that ever stopped being true the loop would
+     * count one row in two buckets and the sidebar would add up to more than
+     * the catalogue, whereas a CASE takes the first match and the facet can
+     * never exceed the total. Neither form counts the preorder/backorder
+     * rows the three states do not cover — see AVAILABILITY_CASE.
+     */
+    const [total, brandRows, categoryRows, dropCount, availabilityRows] = await Promise.all([
       count(all),
       grouped(forBrand, EFFECTIVE_BRAND),
       grouped(forCategory, EFFECTIVE_CATEGORY('catalog_published_product')),
@@ -992,25 +1037,26 @@ export class PublicCatalogue {
         { clause: `${forDrops.clause} AND dr.product_id IS NOT NULL`, bind: forDrops.bind },
         { drops: true },
       ),
+      grouped(forAvailability, AVAILABILITY_CASE, { stock: true }),
     ]);
 
     /*
-     * Availability is counted per STATE rather than grouped, because the
-     * three states are predicates over several columns and "which bucket is
-     * this row in" is not a column SQLite can GROUP BY. Three cheap counts
-     * over an already-joined table, not three scans of the catalogue.
+     * ORDERED BY STATE, NOT BY COUNT. `grouped` sorts by size, which is what
+     * a brand list wants and an availability list does not: these three are
+     * a scale from "you can buy it" to "we do not know", and a sidebar that
+     * reorders them as stock moves is a sidebar nobody can scan. Reading the
+     * keys back out of AVAILABILITY_WHERE restores the order the loop had,
+     * and dropping the zeroes keeps an empty state out of the sidebar, as
+     * the loop's `if (n > 0)` did.
      */
-    const availability: { state: string; count: number }[] = [];
-    for (const state of Object.keys(AVAILABILITY_WHERE)) {
-      const n = await count(
-        {
-          clause: `${forAvailability.clause} AND (${AVAILABILITY_WHERE[state]})`,
-          bind: forAvailability.bind,
-        },
-        { stock: true },
-      );
-      if (n > 0) availability.push({ state, count: n });
-    }
+    const counted = new Map(
+      availabilityRows
+        .filter((row) => row.key !== null)
+        .map((row) => [row.key as string, row.n] as const),
+    );
+    const availability = Object.keys(AVAILABILITY_WHERE)
+      .map((state) => ({ state, count: counted.get(state) ?? 0 }))
+      .filter((row) => row.count > 0);
 
     /*
      * ONE WINDOW PER CURRENCY, never one window over all of them. A single
