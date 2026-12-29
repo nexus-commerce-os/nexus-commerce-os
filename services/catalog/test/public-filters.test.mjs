@@ -489,8 +489,25 @@ test('THE DROP FILTER AGREES WITH THE DROP PAGE — one rule, not two', async ()
 
 test('A PRODUCT WITH TWO OFFERS IS COUNTED ONCE IN EVERY FACET TALLY', async () => {
   /*
-   * Production has 253 offers for 226 products, so some products carry more
-   * than one. Several facet tallies are `COUNT(*)` rather than
+   * MEASURED ON PRODUCTION 2026-12-29, and stated carefully because the
+   * earlier wording here ("253 offers for 226 products") was read as a count
+   * of the LIVE CATALOGUE and is not one. Three different populations:
+   *
+   *   catalog_product                            256 rows  every product ever matched
+   *   distinct products with an active offer     224       the join this test is about
+   *   catalog_published_product, last_generation
+   *     IS NULL  ==  generation 48's count       219       THE LIVE CATALOGUE
+   *
+   * Only the third may ever be called "products on the site". The live count
+   * has been 206-219 across generations 39-48 and has never been 226.
+   *
+   * 224 exceeds the 219 active offers because an offer can be matched to more
+   * than one product row: when a merchant changes a listing's GTIN, the old
+   * product id and the new one both point at it until the old one ages out.
+   * Three such swaps were raised as `identity_swapped` on 2026-12-29T02:41Z.
+   *
+   * So some products carry more than one offer. Several facet tallies are
+   * `COUNT(*)` rather than
    * `COUNT(DISTINCT product_id)`, which is only correct because every join
    * in FILTER_JOINS yields at most one row per product: the override joins
    * are unique on (subject, product_id), and `ip`, `av` and `dr` are derived
