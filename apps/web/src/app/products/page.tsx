@@ -1,9 +1,6 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
-import { PRODUCTS } from '@/data/catalog';
-
-import { ProductsBrowser } from './ProductsBrowser';
 
 /*
  * /products — the informational catalog.
@@ -37,79 +34,66 @@ const BASE = 'https://honesttotal.com';
 export const metadata: Metadata = {
   title: 'Products — HonestTotal',
   description:
-    'Product specifications read from the manufacturer’s own pages and linked back to them. No prices, no stock claims and no merchant links.',
+    'The product catalogue is served from a database. When this fallback page is what you see, that database could not be read.',
   robots: { index: false, follow: false },
   alternates: { canonical: null },
   openGraph: {
     type: 'website',
     url: `${BASE}/products`,
-    title: 'Product specifications, without the price theatre',
-    description:
-      'What a product is, with the maker’s own page cited. Not what somebody wants you to pay for it.',
+    title: 'HonestTotal',
+    description: 'The product listing could not be reached. Nothing has been removed.',
   },
 };
 
 export default function ProductsPage() {
+  /*
+   * THE FALLBACK SAYS IT IS A FALLBACK.
+   *
+   * This file is what the Worker serves when it cannot read D1. It used to
+   * render the two specification records as though they were the shop. On
+   * 2026-12-28, during the INC-0015 read-quota outage, that is exactly what
+   * visitors got: a two-product catalogue, for hours, while 219 products
+   * were live and merely unreadable.
+   *
+   * An empty grid would be no better. "0 products" is a claim about the
+   * catalogue, and it would be false for the same reason the "2" was.
+   *
+   * So this page now makes no claim about the catalogue at all. It says the
+   * listing cannot be reached and offers the routes that do not depend on
+   * the same read. That sentence is true whether D1 is down, slow or simply
+   * not reached yet, which is what lets a static file say it honestly.
+   *
+   * PRODUCTS is empty by the decision in src/data/catalog.ts and this page
+   * does not branch on it: there is no path here that renders a product.
+   * A listing that must not lie about its size is a listing this file
+   * cannot draw, because this file cannot see the catalogue.
+   */
   return (
     <>
       <main id="main-content" tabIndex={-1}>
         <section>
-          <div className="wrap" style={{ paddingTop: 24, paddingBottom: 4 }}>
-            {/*
-              THIS PAGE MUST NOT STATE HOW BIG THE CATALOGUE IS.
-
-              It is the fallback the Worker serves when D1 cannot be read, and
-              it is built at deploy time from the two specification-only
-              records that survived the source-terms audit. It therefore knows
-              nothing about the live catalogue.
-
-              It used to read "Catalog · 2 products". On 2026-12-28, when D1
-              began refusing reads, that sentence went out to every visitor
-              for hours while 226 products were live and merely unreadable:
-              the site described itself as a two-product shop. The number was
-              true about this file and false about the catalogue, which is the
-              worst kind of number to print.
-
-              The standing rule from INC-0009 — no static page states the
-              catalogue size — exists for exactly this, and this page was
-              breaking it.
-            */}
-            <p className="eyebrow">Catalog · manufacturer specifications</p>
-            <h1 style={{ fontSize: 'clamp(1.9rem,4vw,2.8rem)' }}>Products</h1>
+          <div className="wrap" style={{ paddingTop: 24, paddingBottom: 48 }}>
+            <p className="eyebrow">Catalogue</p>
+            <h1 style={{ fontSize: 'clamp(1.9rem,4vw,2.8rem)' }}>
+              The product listing can&rsquo;t be reached right now
+            </h1>
             <p className="lede">
-              Specifications taken from each manufacturer&rsquo;s own page — every product here
-              links the exact page its values came from and the date we read it.{' '}
-              <strong>We do not verify prices</strong>, so none is shown.
-            </p>
-            {/*
-              AND IT MUST SAY WHAT IT IS.
-
-              A visitor who lands here during a database outage otherwise has
-              no way to tell this from the whole shop. This sentence is true
-              whether they arrived because the catalogue is empty or because
-              it could not be read, so it does not need to know which.
-            */}
-            <p className="muted">
-              This page lists only the records published from manufacturer specifications. It is not
-              the live merchant catalogue.
+              Our catalogue is served from a database this page cannot read. Rather than show you
+              part of it, or an empty page that looks like an answer, we would rather say so.
             </p>
             <p className="muted">
-              No merchant, no buy links, no manufacturer imagery, and no ordering applied.{' '}
-              <a href="/how-we-rank">Why nothing is ranked yet</a>.
+              Nothing has been removed and no prices have changed. Please try again shortly &mdash;
+              reloading is usually enough.
+            </p>
+            <p className="muted">
+              In the meantime: <a href="/how-we-rank">how we rank</a>,{' '}
+              <a href="/commission-blind">why we are commission-blind</a>, and{' '}
+              <a href="/verified-savings">what we mean by a verified saving</a>.
             </p>
           </div>
-
-          {/*
-            The browser lives INSIDE this section rather than in one of its
-            own. Two sections meant two 80px paddings plus a border between
-            the intro and the search box — 169px of nothing, which pushed the
-            first product card to 837px on a 812px-tall phone, i.e. entirely
-            below the fold. One section puts it around 650px.
-          */}
-          <ProductsBrowser products={PRODUCTS} />
         </section>
       </main>
-      <SiteFooter note={<>Maker-sourced specs · no prices · no merchant links</>} />
+      <SiteFooter note={<>Save first. We earn later.</>} />
     </>
   );
 }
