@@ -84,9 +84,16 @@ test('A FILTERED VIEW PUBLISHES NO ITEMLIST', () => {
    * action, and noindex is not a reason to stop being careful.
    */
   const meta = between('function listMeta(', 'A product page, described by', source);
+  /*
+   * The condition widened when pagination joined it: page two carries the
+   * same risk for a different reason — its ItemList would describe products
+   * 49 to 60 under a canonical naming the page that shows 1 to 48 — and an
+   * empty listing should describe nothing at all. `filtered` is still the
+   * first term and still does this test's original job.
+   */
   assert.match(
     meta,
-    /const structuredData = filtered\s*\?\s*\[\]/,
+    /const structuredData =\s*\n?\s*filtered \|\| paged \|\| empty\s*\n?\s*\?\s*\[\]/,
     'a filtered or searched view must emit no structured data',
   );
 });

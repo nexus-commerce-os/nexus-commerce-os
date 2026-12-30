@@ -268,6 +268,26 @@ export async function handleCatalogApi(
  */
 const MAX_OFFSET = 100_000;
 
+/*
+ * THE LISTING'S PAGE SIZE, MIRRORED FROM THE CATALOGUE SERVICE.
+ *
+ * DEFAULT_LIMIT and MAX_LIMIT are private to services/catalog's reader, and
+ * exporting them to translate a query parameter would widen that module's
+ * surface for one caller. They are copied here instead, and
+ * test/pagination.test.mjs parses both files and fails if the numbers ever
+ * disagree — the same guard design-tokens.test.mjs uses for the palette,
+ * and for the same reason: a silent copy is the risk, so the copy is
+ * checked rather than trusted.
+ */
+const LIST_PAGE_SIZE = 48;
+const LIST_MAX_PAGE_SIZE = 100;
+
+/** The page size a request will actually be served, given its `?limit=`. */
+function listLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return LIST_PAGE_SIZE;
+  return Math.min(LIST_MAX_PAGE_SIZE, Math.max(1, Math.floor(limit)));
+}
+
 function boundedOffset(value: number | undefined): number | undefined {
   if (value === undefined) return undefined;
   return Math.min(Math.max(0, Math.floor(value)), MAX_OFFSET);
@@ -322,6 +342,27 @@ function queryFrom(url: URL): ListQuery {
    * the guess back in by the front door.
    */
   const currency = url.searchParams.get('currency');
+  /*
+   * `?page=2` MEANT NOTHING AND SAID NOTHING. Measured 2026-12-30: the
+   * listing pages with `?offset=`, so a visitor or a crawler that guessed
+   * `?page=2` — the commonest pagination parameter on the web — was served
+   * page one at an address that promised page two, with no redirect and no
+   * error. Silently wrong is the worst of the three available answers.
+   *
+   * It is translated rather than supported as a second URL shape: the links
+   * this site writes still use `?offset=`, the canonical of every listing
+   * page is still /products, and `?page=` is only ever an inbound guess.
+   *
+   * `offset` wins when both are present, because that is the form our own
+   * markup emits and a hand-typed page number should not override a link
+   * the visitor actually clicked.
+   */
+  const pageParam = number('page');
+  const fromPage =
+    pageParam === undefined || !Number.isFinite(pageParam) || pageParam < 2
+      ? undefined
+      : Math.floor(pageParam - 1) * listLimit(number('limit'));
+
   return {
     category: url.searchParams.get('category'),
     brand: url.searchParams.get('brand'),
@@ -339,7 +380,7 @@ function queryFrom(url: URL): ListQuery {
      * honest answer is "no results" either way, so the cap changes nothing a
      * visitor could observe and removes a way to mint keys.
      */
-    offset: boundedOffset(number('offset')),
+    offset: boundedOffset(number('offset') ?? fromPage),
     /*
      * One resolver, shared with the menu. An unknown `?sort=` value falls back
      * rather than erroring — a URL someone typed wrong should still show the
@@ -1468,6 +1509,55 @@ const HOME_META: PageMeta = {
   description:
     'A price comparison that records what merchants publish, shows the dates it saw them, and never lets a commission change where a product ranks.',
   canonical: `${ORIGIN}/`,
+  /*
+   * THE HOME PAGE DESCRIBED ITSELF TO NOBODY. /products carries an ItemList
+   * and a BreadcrumbList, a product page carries Product and
+   * BreadcrumbList, and the one page every link on the internet points at
+   * emitted no structured data at all — measured 2026-12-30
+   * (PREMIUM-4.5-AUDIT.md §5).
+   *
+   * WHAT IS CLAIMED HERE IS DELIBERATELY SMALL. A WebSite with a search
+   * action that genuinely works, and an Organization that is the name, the
+   * address of the site and its own logo. No rating, no review count, no
+   * employee count, no founding date, no sameAs: every one of those is a
+   * fact a search engine will display beside our name, and we have none of
+   * them to give that would be true.
+   *
+   * No ranking claim is being made for this. Structured data is how a page
+   * states what it is in a form a machine can read; whether any engine does
+   * anything with it is not something this repository can measure, and
+   * PREMIUM-4.5-AUDIT.md §5 says so in the same words.
+   */
+  structuredData: [
+    jsonLd({
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: SITE_NAME,
+      url: `${ORIGIN}/`,
+      /*
+       * The query parameter is the one the catalogue actually reads —
+       * queryFrom() takes `q` — so this describes a search that works
+       * rather than one that would 404 the moment anybody followed it.
+       */
+      potentialAction: {
+        '@type': 'SearchAction',
+        target: {
+          '@type': 'EntryPoint',
+          urlTemplate: `${ORIGIN}/products?q={search_term_string}`,
+        },
+        'query-input': 'required name=search_term_string',
+      },
+    }),
+    jsonLd({
+      '@context': 'https://schema.org',
+      '@type': 'Organization',
+      name: SITE_NAME,
+      url: `${ORIGIN}/`,
+      logo: `${ORIGIN}/icon.svg`,
+      description:
+        'A price comparison that ranks by the total a buyer pays and never lets commission change the order.',
+    }),
+  ],
 };
 
 const DROPS_META: PageMeta = {
@@ -1658,6 +1748,31 @@ function listMeta(
    */
   const filtered =
     url.searchParams.has('q') || FILTER_PARAMS.some((name) => url.searchParams.has(name));
+  /*
+   * PAGE TWO IS NOT PAGE ONE, AND MUST NOT DESCRIBE ITSELF AS IT.
+   *
+   * The canonical of every listing page is /products — deliberately, so the
+   * crawl budget goes to one page, and every product is in the sitemap
+   * anyway. But the ItemList was emitted on EVERY page, so
+   * /products?offset=48 shipped structured data listing products 49 to 60
+   * under a canonical that says it is the page showing products 1 to 48.
+   * That is not a thin page; it is a page whose machine-readable
+   * description contradicts its own canonical.
+   *
+   * So the structured data belongs to the first page only, which is the
+   * page the canonical actually names.
+   */
+  const paged =
+    (boundedOffset(Number(url.searchParams.get('offset'))) ?? 0) > 0 ||
+    Number(url.searchParams.get('page') ?? 1) > 1;
+  /*
+   * AN EMPTY LISTING IS NEVER INDEXABLE. `?offset=9999` answered 200 with no
+   * products, no noindex and a canonical pointing at a page that is full —
+   * a crawler is entitled to treat that as a soft 404 against the whole
+   * listing. A zero-result filtered view was already noindex by the rule
+   * above; this covers the unfiltered ones.
+   */
+  const empty = items.length === 0 && summary.products > 0;
   const counted =
     summary.products === 0
       ? 'No products are published yet.'
@@ -1681,36 +1796,37 @@ function listMeta(
    * describing a search result as though it were a catalogue section is
    * the kind of structured data that earns a manual action.
    */
-  const structuredData = filtered
-    ? []
-    : [
-        jsonLd({
-          '@context': 'https://schema.org',
-          '@type': 'BreadcrumbList',
-          itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'Products', item: `${ORIGIN}/products` },
-          ],
-        }),
-        jsonLd({
-          '@context': 'https://schema.org',
-          '@type': 'ItemList',
-          name: 'Published products',
-          numberOfItems: items.length,
-          itemListOrder: 'https://schema.org/ItemListUnordered',
-          itemListElement: items.map((item, index) => ({
-            '@type': 'ListItem',
-            position: index + 1,
-            url: `${ORIGIN}/products/${item.slug}`,
-          })),
-        }),
-      ];
+  const structuredData =
+    filtered || paged || empty
+      ? []
+      : [
+          jsonLd({
+            '@context': 'https://schema.org',
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Products', item: `${ORIGIN}/products` },
+            ],
+          }),
+          jsonLd({
+            '@context': 'https://schema.org',
+            '@type': 'ItemList',
+            name: 'Published products',
+            numberOfItems: items.length,
+            itemListOrder: 'https://schema.org/ItemListUnordered',
+            itemListElement: items.map((item, index) => ({
+              '@type': 'ListItem',
+              position: index + 1,
+              url: `${ORIGIN}/products/${item.slug}`,
+            })),
+          }),
+        ];
 
   return {
     title: 'Products',
     description: `${counted} Every price is one a merchant has published, with the delivered cost stated or honestly marked unknown.`,
     canonical: `${ORIGIN}/products`,
     structuredData,
-    noindex: filtered,
+    noindex: filtered || empty,
   };
 }
 

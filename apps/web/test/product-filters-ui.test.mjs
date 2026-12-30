@@ -172,8 +172,14 @@ test('EVERY FACETED URL IS noindex AND CANONICAL TO /products', () => {
    */
   assert.match(meta, /FILTER_PARAMS\.some\(\(name\) => url\.searchParams\.has\(name\)\)/);
   assert.match(meta, /canonical: `\$\{ORIGIN\}\/products`/);
-  assert.match(meta, /noindex: filtered/);
-  assert.match(meta, /const structuredData = filtered\s*\n?\s*\? \[\]/, 'and no ItemList on one');
+  assert.match(meta, /noindex: filtered \|\| empty/);
+  // `filtered` is still the first term; `paged` and `empty` were added for
+  // page two and for an out-of-range offset, which carry the same risk.
+  assert.match(
+    meta,
+    /const structuredData =\s*\n?\s*filtered \|\| paged \|\| empty\s*\n?\s*\?\s*\[\]/,
+    'and no ItemList on one',
+  );
 });
 
 test('THE PANEL AND THE INDEXING DECISION READ THE SAME LIST OF FILTERS', () => {
