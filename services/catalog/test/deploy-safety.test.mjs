@@ -23,7 +23,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { decideProvenance } from '../../../tools/scripts/lib/deploy-provenance.mjs';
+import {
+  confirmActivation,
+  decideProvenance,
+} from '../../../tools/scripts/lib/deploy-provenance.mjs';
 import {
   acquireLockSql,
   checked,
@@ -386,4 +389,153 @@ test('a failed terminal ledger write is never reported as a failed deploy', () =
       'repeatedly on 19 December — and a single attempt makes every ledger row a ' +
       'coin toss, including the one written after the Worker is already live.',
   );
+});
+
+/* ======================================================================== */
+/* THE THIRD DEPLOY THAT WENT WRONG: the one that worked and said it didn't. */
+/* ======================================================================== */
+
+/*
+ * `deploy-cf` recorded outcome=unknown for a deploy that had in fact activated,
+ * because the post-deploy read-back was asked once and the answer was lost to a
+ * timeout. The ledger then held "we cannot prove this is live" about a version
+ * serving 100% of traffic — which is not as expensive as claiming a stale
+ * deploy succeeded, but it is the thing that makes people stop trusting the
+ * ledger, and a provenance record nobody trusts is the INC-0003 condition
+ * again.
+ *
+ * The policy is pure and the I/O is injected, so the retry can be asked
+ * directly. `ask` returns the same shape the script's Cloudflare reader does.
+ */
+
+const SHA_LIVE = 'c'.repeat(40);
+const OTHER_SHA = 'd'.repeat(40);
+
+const asks = (...answers) => {
+  const calls = [];
+  const fn = () => {
+    const next = answers[Math.min(calls.length, answers.length - 1)];
+    calls.push(next);
+    return next;
+  };
+  fn.calls = calls;
+  return fn;
+};
+
+const READ = (tag) => ({
+  live: { ok: true, versions: [{ id: 'v1', percentage: 100 }] },
+  liveId: 'v1',
+  tagAnswer: { status: 'read', tag },
+});
+const LIST_FAILED = {
+  live: { ok: false, detail: 'API timeout' },
+  liveId: null,
+  tagAnswer: { status: 'unreadable', detail: 'API timeout' },
+};
+const NO_TAG = {
+  live: { ok: true, versions: [{ id: 'v1', percentage: 100 }] },
+  liveId: 'v1',
+  tagAnswer: { status: 'absent' },
+};
+
+const noSleep = () => {};
+const recordingSleep = () => {
+  const slept = [];
+  const fn = (s) => slept.push(s);
+  fn.slept = slept;
+  return fn;
+};
+
+test('A DEPLOY THAT ACTIVATED IS CONFIRMED ON THE FIRST ASK, with no waiting', () => {
+  /* The negative control for every test below: if this failed, the harness
+   * could not produce a pass and the refusals would prove nothing. */
+  const ask = asks(READ(SHA_LIVE));
+  const sleep = recordingSleep();
+  const r = confirmActivation({ sha: SHA_LIVE, ask, sleep });
+  assert.equal(r.activated, true);
+  assert.equal(r.attemptsUsed, 1, 'a healthy deploy must not pay for the retry');
+  assert.deepEqual(sleep.slept, [], 'and must not sleep at all');
+});
+
+test('A TRANSIENT LIST FAILURE NO LONGER RECORDS unknown — the actual defect', () => {
+  /* One timeout, then the truth. Before the retry wrapped the PAIR, this was
+   * outcome=unknown for a deploy that was live and correctly tagged. */
+  const ask = asks(LIST_FAILED, READ(SHA_LIVE));
+  const r = confirmActivation({ sha: SHA_LIVE, ask, sleep: noSleep });
+  assert.equal(r.activated, true, 'the second answer settles it');
+  assert.equal(r.attemptsUsed, 2);
+});
+
+test('A VERSION THAT HAS NOT PROPAGATED YET IS FOUND BY RE-READING THE LIST', () => {
+  /*
+   * This is the half that retrying the TAG could never fix. The list answered
+   * before the new version appeared, so the old version id was returned and
+   * re-asking about it gave the same correct answer every time: the previous
+   * commit's tag. Only asking the list again can see a version that was not
+   * there a moment ago.
+   */
+  const ask = asks(READ(OTHER_SHA), READ(OTHER_SHA), READ(SHA_LIVE));
+  const r = confirmActivation({ sha: SHA_LIVE, ask, sleep: noSleep });
+  assert.equal(r.activated, true);
+  assert.equal(r.attemptsUsed, 3);
+});
+
+test('IT NEVER PROMOTES A REAL NEGATIVE ANSWER TO SUCCESS', () => {
+  /* The property the whole change stands on. Cloudflare answering "no tag", or
+   * answering with someone else's commit, is a FACT. More asking must not turn
+   * a fact into a success. */
+  {
+    const r = confirmActivation({ sha: SHA_LIVE, ask: asks(NO_TAG), sleep: noSleep });
+    assert.equal(r.activated, false, 'absent must stay absent');
+    assert.equal(
+      r.tagAnswer.status,
+      'absent',
+      'and the caller must still see it as absent, not unreadable',
+    );
+  }
+  {
+    const r = confirmActivation({ sha: SHA_LIVE, ask: asks(READ(OTHER_SHA)), sleep: noSleep });
+    assert.equal(r.activated, false, "another commit's tag is not this commit's deploy");
+    assert.equal(
+      r.tagAnswer.tag,
+      OTHER_SHA,
+      'and the tag it actually read is reported, not hidden',
+    );
+  }
+});
+
+test('AN UNREADABLE READ-BACK IS STILL RECORDED AS unknown', () => {
+  /*
+   * The outcome's MEANING is the thing that must survive this change.
+   * Downstream provenance treats `unknown` as "not proven" and has to keep
+   * being able to. Retrying gives the truth more chances to arrive; when it
+   * never does, the honest answer is unchanged.
+   */
+  const ask = asks(LIST_FAILED);
+  const r = confirmActivation({ sha: SHA_LIVE, ask, sleep: noSleep });
+  assert.equal(r.activated, false);
+  assert.equal(
+    r.tagAnswer.status,
+    'unreadable',
+    'which the caller maps to outcome=unknown, not failed',
+  );
+});
+
+test('THE RETRY IS BOUNDED — a failed deploy must not hang the pipeline', () => {
+  const ask = asks(LIST_FAILED);
+  const sleep = recordingSleep();
+  const r = confirmActivation({ sha: SHA_LIVE, ask, sleep });
+  assert.equal(ask.calls.length, 4, 'exactly the default attempt count, no more');
+  assert.equal(r.attemptsUsed, 4);
+  assert.deepEqual(sleep.slept, [5, 10, 15], 'backoff between asks, and none after the last');
+  assert.equal(r.waited, 30, 'at most 30s of waiting from the policy itself');
+});
+
+test('THE ATTEMPT COUNT IS HONOURED', () => {
+  const ask = asks(LIST_FAILED);
+  confirmActivation({ sha: SHA_LIVE, ask, sleep: noSleep, attempts: 2 });
+  assert.equal(ask.calls.length, 2, 'two means two');
+  const ask1 = asks(LIST_FAILED);
+  confirmActivation({ sha: SHA_LIVE, ask: ask1, sleep: noSleep, attempts: 1 });
+  assert.equal(ask1.calls.length, 1, 'and one means one ask with no sleep at all');
 });

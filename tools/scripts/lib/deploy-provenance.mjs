@@ -103,3 +103,61 @@ export function decideProvenance(facts) {
 export function short(sha) {
   return typeof sha === 'string' ? sha.slice(0, 12) : String(sha);
 }
+
+/*
+ * "IS THE COMMIT I JUST SHIPPED ACTUALLY LIVE?" — the retry POLICY, with the
+ * I/O injected so it can be asked without Cloudflare.
+ *
+ * `versionTag` already retried, which fixed half the problem. The other half
+ * was that the deployment LIST was read once. If it timed out there was no
+ * version id to ask about, so the tag answer became `unreadable` without
+ * Cloudflare ever being asked about a tag, and the ledger recorded `unknown`
+ * for a deploy that may have been perfectly fine.
+ *
+ * Retrying the tag could not fix that — there was nothing to retry with. Nor
+ * could it fix propagation: if the list answered before the new version
+ * appeared, re-asking about the OLD version returned the same correct answer
+ * every time, the old commit's tag. Only re-reading the list can see a version
+ * that was not there a moment ago. So the retry belongs around the pair.
+ *
+ * WHY THIS CANNOT MANUFACTURE A FALSE SUCCESS, which is the only property that
+ * really matters here: it returns early ONLY on positive proof — Cloudflare
+ * answered, and the tag equals this commit. It never promotes `absent` or a
+ * mismatched tag to activated; it gives the truth more chances to arrive and
+ * nothing else. A deploy that genuinely did not activate still ends
+ * unactivated, and a read-back that genuinely cannot be performed still ends
+ * `unreadable`, which the caller records as `unknown`. Downstream provenance
+ * reads `unknown` as "not proven" and must keep being able to.
+ *
+ * Bounded, because an unbounded retry turns a failed deploy into a hung
+ * pipeline.
+ *
+ * @param {object} io
+ * @param {string} io.sha                   the commit that should be live
+ * @param {() => {live: object, liveId: string|null, tagAnswer: {status: string, tag?: string, detail?: string}}} io.ask
+ * @param {(seconds: number) => void} io.sleep
+ * @param {number} [io.attempts]            maximum asks, default 4
+ * @returns {{live: object, liveId: string|null, tagAnswer: object, activated: boolean, attemptsUsed: number, waited: number}}
+ */
+export function confirmActivation({ sha, ask, sleep, attempts = 4 }) {
+  let last = {
+    live: { ok: false, detail: 'no attempt made' },
+    liveId: null,
+    tagAnswer: { status: 'unreadable', detail: 'no attempt made' },
+  };
+  let waited = 0;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    last = ask();
+    if (last.tagAnswer.status === 'read' && last.tagAnswer.tag === sha) {
+      return { ...last, activated: true, attemptsUsed: attempt, waited };
+    }
+    if (attempt < attempts) {
+      const seconds = 5 * attempt;
+      sleep(seconds);
+      waited += seconds;
+    }
+  }
+
+  return { ...last, activated: false, attemptsUsed: attempts, waited };
+}
