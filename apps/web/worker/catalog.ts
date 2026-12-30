@@ -1559,7 +1559,7 @@ function dropGrid(drops: readonly DropRow[], images: ReadonlyMap<string, string>
   const dropCards = drops
     .map((drop) => {
       const pct = Math.round(((drop.previousMinor - drop.currentMinor) / drop.previousMinor) * 100);
-      const media = productImage(images.get(drop.slug) ?? null, drop.slug, 480);
+      const media = productImage(images.get(drop.slug) ?? null, drop.slug, 480, false, SIZES.card);
       const was = money({ amountMinor: drop.previousMinor, currency: drop.currency });
       const now = money({ amountMinor: drop.currentMinor, currency: drop.currency });
       return (
@@ -1972,6 +1972,7 @@ ${SHARE_CARD}
 <style nonce="${nonce}">${STYLE}</style>
 <script nonce="${nonce}">${THEME_BOOT}</script>${structured}
 </head><body>
+<a class="ht-skip" href="#main-content">Skip to content</a>
 <header class="ht-top">
   <a class="ht-brand" href="/">${BRAND_MARK}<span>HonestTotal</span></a>
   <nav class="ht-nav" aria-label="Main">${navLinks(meta.canonical)}<button type="button" class="ht-theme" id="ht-theme" aria-label="Switch between light and dark" title="Light / dark">◐</button></nav>
@@ -2220,6 +2221,13 @@ ${DARK_TOKENS_RULE}
 body{margin:0;background:var(--paper);color:var(--ink);font:var(--fs-base)/1.6 var(--sans);-webkit-font-smoothing:antialiased}
 a{color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+/* The first thing in the tab order, and invisible until it has focus. The
+   header carries a brand link, six navigation links and a theme control, so
+   a keyboard visitor crossed eight stops before reaching the catalogue on
+   every page. It is positioned rather than clipped off-screen so that it
+   lands in a predictable place when it appears. */
+.ht-skip{position:absolute;left:12px;top:-60px;z-index:50;padding:11px 16px;border-radius:10px;background:var(--accent);color:#06281c;font-weight:650;text-decoration:none;box-shadow:var(--e2);transition:top var(--speed)}
+.ht-skip:focus{top:12px}
 .ht-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 20px;background:var(--card);border-bottom:1px solid var(--line);box-shadow:var(--e1);position:sticky;top:0;z-index:20;flex-wrap:wrap}
 .ht-brand{display:inline-flex;align-items:center;gap:9px;font-weight:700;text-decoration:none;font-size:var(--fs-xl);letter-spacing:-.02em;color:var(--ink)}
 .ht-mark{flex:none;display:block}
@@ -2734,6 +2742,97 @@ export const IMAGE_HOSTS: readonly string[] = ['cdn.shopify.com'];
  */
 const IMAGE_VARIANTS: readonly number[] = [240, 480, 960];
 
+/*
+ * WHAT EACH PHOTOGRAPH IS ACTUALLY DISPLAYED AT, measured against the rules
+ * in STYLE rather than guessed, because a `sizes` that is wrong is worse than
+ * no `sizes` at all: the browser believes it.
+ *
+ * The proxy renders three widths — 240, 480 and 960 — so these values decide
+ * which one a device asks for. Every one is rounded UP from the measured box,
+ * never down: an over-request costs bytes, an under-request costs a blurred
+ * product photograph, and this is a shopping site.
+ *
+ * Before this existed every <img> named a single width and every device got
+ * it. The product page was the expensive one: the hero asked for 960 and is
+ * displayed in a 340px column (`.ht-head-media` is
+ * `minmax(0,340px) minmax(0,1fr)`, the figure takes 14px of padding each
+ * side), so an ordinary desktop downloaded roughly three times the pixels it
+ * could draw — on the image that decides that page's Largest Contentful
+ * Paint.
+ */
+/*
+ * A CANDIDATE LIST IS CAPPED PER SURFACE, and that cap is the part that keeps
+ * this change from backfiring.
+ *
+ * `srcset` hands the choice to the browser, which multiplies the CSS box by
+ * the device pixel ratio and takes the smallest candidate at least that
+ * large. Offer all three widths on a listing card and a 3x phone computes
+ * 47vw of 414px = 194px, times three = 583, and downloads the 960 — for a
+ * tile under two centimetres wide. The markup it replaced asked for a flat
+ * 480, so "responsive" would have made that device's listing page heavier,
+ * not lighter.
+ *
+ * So each surface offers at most about twice its largest drawn box. Bytes are
+ * not what the free tier meters — Cloudflare does not charge for them, and
+ * the request count is unchanged because a browser still fetches one image
+ * per slot — but they are what a phone on a slow connection pays in Largest
+ * Contentful Paint.
+ */
+const SIZES = {
+  /*
+   * `.ht-grid` is `repeat(auto-fill,minmax(248px,1fr))` with a 16px gap in a
+   * 1080px content box, which is three columns beside the filter sidebar and
+   * four without it: about 258px either way. Under 760px the grid is forced
+   * to two columns, so roughly half the viewport less the padding and gap.
+   */
+  card: { sizes: '(max-width:760px) 47vw, (max-width:1000px) 32vw, 270px', widths: [240, 480] },
+  /*
+   * `.ht-hero` is the 340px column less 14px of padding on each side. Under
+   * 760px it goes full width capped at 420px, again less its padding.
+   */
+  /*
+   * No 240 candidate: the smallest box this is ever drawn in is 90vw of a
+   * 320px phone, which is 288 CSS pixels, so a 240 would never be chosen
+   * and listing it would only widen the attribute.
+   */
+  hero: { sizes: '(max-width:760px) min(392px,90vw), 312px', widths: [480, 960] },
+  /*
+   * `.ht-tile-lead` is the wider half of the two-column `.ht-stage`
+   * (`minmax(0,1fr) minmax(0,1.05fr)`), and the tile takes 9% padding. The
+   * stage collapses to one column at 980px.
+   */
+  stageLead: {
+    sizes: '(max-width:760px) 92vw, (max-width:980px) 90vw, 46vw',
+    widths: [240, 480, 960],
+  },
+  /* Three `.ht-thumb` across `.ht-stage-strip`, inside that same column. */
+  stageThumb: { sizes: '(max-width:760px) 29vw, (max-width:980px) 30vw, 15vw', widths: [240, 480] },
+  /*
+   * `.ht-cats` is four tiles across, three under 980px, and under 760px it
+   * becomes a horizontal scroller whose items are `flex:0 0 46%`.
+   */
+  categoryTile: {
+    sizes: '(max-width:760px) 46vw, (max-width:980px) 31vw, 23vw',
+    widths: [240, 480],
+  },
+} as const;
+
+/** The widths this surface offers, as a srcset candidate list. */
+function srcsetFor(slug: string, widths: readonly number[]): string {
+  const path = `/img/${encodeURIComponent(slug)}`;
+  /*
+   * Filtered against IMAGE_VARIANTS, not merely interpolated. The proxy
+   * refuses any other width — measured: 160, 320, 640 and 1280 all 404 — so
+   * a candidate it will not render is a broken image the browser may well
+   * choose, and the one that chooses it is the high-density device we were
+   * trying to serve.
+   */
+  return widths
+    .filter((width) => IMAGE_VARIANTS.includes(width))
+    .map((width) => `${path}?w=${width} ${width}w`)
+    .join(', ');
+}
+
 function productImage(
   url: string | null,
   slug: string,
@@ -2748,6 +2847,30 @@ function productImage(
    * image is a Worker request against an account-wide 100,000 a day.
    */
   eager = false,
+  /**
+   * The box this photograph is drawn in, as a CSS `sizes` list. Defaults to
+   * the single width the caller asked for, which is what every call site did
+   * before `SIZES` existed and is still right for a fixed-size tile.
+   */
+  surface: { sizes: string; widths: readonly number[] } = {
+    sizes: `${sizePx}px`,
+    widths: IMAGE_VARIANTS,
+  },
+  /**
+   * ALT IS EMPTY BY DEFAULT, and that is the correct default here rather
+   * than a gap.
+   *
+   * Nearly every photograph on this site sits inside a link that already
+   * carries the product's name — as its own text, as an `aria-label`, or
+   * beside an `aria-hidden` media link. Giving those an alt repeats the
+   * title to a screen reader for no added meaning, which is the failure
+   * mode alt text is usually blamed for.
+   *
+   * The product page's hero is the exception and passes one: it is the
+   * single large representation of the thing being sold, and a reader who
+   * cannot see it should be told what it is and where it came from.
+   */
+  alt = '',
 ): string {
   if (url === null || url === '') return '';
   /*
@@ -2783,8 +2906,17 @@ function productImage(
    * high-density screen still has pixels to use.
    */
   const variant = IMAGE_VARIANTS.find((size) => size >= sizePx) ?? IMAGE_VARIANTS.at(-1);
+  /*
+   * `src` is kept beside `srcset`, not replaced by it. A browser that
+   * understands srcset ignores src entirely; one that does not — and the
+   * social and preview crawlers that read this markup are the real
+   * population here — still gets a usable photograph instead of a broken
+   * image box.
+   */
   return (
-    `<img src="/img/${encodeURIComponent(slug)}?w=${variant}" alt=""` +
+    `<img src="/img/${encodeURIComponent(slug)}?w=${variant}" ` +
+    `srcset="${srcsetFor(slug, surface.widths)}" sizes="${surface.sizes}" ` +
+    `alt="${escapeHtml(alt)}"` +
     `${eager ? ' loading="eager" fetchpriority="high"' : ' loading="lazy"'} decoding="async" ` +
     `width="${sizePx}" height="${sizePx}">`
   );
@@ -3070,7 +3202,7 @@ ${rankingRules()}
 function heroStage(items: readonly PublishedProduct[], drops: VerifiedDrops): string {
   if (items.length === 0) return '';
   const [lead, ...others] = items;
-  const leadMedia = productImage(lead.imageUrl, lead.slug, 960, true);
+  const leadMedia = productImage(lead.imageUrl, lead.slug, 960, true, SIZES.stageLead);
   if (leadMedia === '') return '';
   const cut = dropBadge(lead.slug, drops);
   /*
@@ -3104,7 +3236,7 @@ function heroStage(items: readonly PublishedProduct[], drops: VerifiedDrops): st
         : `<ul class="ht-stage-strip">${others
             .map((item) => {
               /* Above the fold like the lead, so eager like the lead. */
-              const media = productImage(item.imageUrl, item.slug, 240, true);
+              const media = productImage(item.imageUrl, item.slug, 240, true, SIZES.stageThumb);
               if (media === '') return '';
               return `<li><a class="ht-thumb" href="/products/${encodeURIComponent(item.slug)}"
                 aria-label="${escapeHtml(item.title)}">${media}</a></li>`;
@@ -3160,7 +3292,7 @@ function categoryTiles(
         const media =
           row.heroSlug === null || row.heroImage === null
             ? ''
-            : productImage(row.heroImage, row.heroSlug, 480);
+            : productImage(row.heroImage, row.heroSlug, 480, false, SIZES.categoryTile);
         return `<li><a class="ht-cat${media === '' ? ' ht-cat-bare' : ''}"
           href="/products/category/${encodeURIComponent(row.slug)}">
           ${media === '' ? '' : `<span class="ht-cat-shot">${media}</span>`}
@@ -3198,7 +3330,7 @@ function renderCards(
   }
   return `<ul class="ht-grid">${items
     .map((item) => {
-      const media = productImage(item.imageUrl, item.slug, 480);
+      const media = productImage(item.imageUrl, item.slug, 480, false, SIZES.card);
       return `<li class="ht-card${media === '' ? '' : ' ht-card-media'}">
           ${media === '' ? '' : `<a class="ht-shot" href="/products/${encodeURIComponent(item.slug)}" tabindex="-1" aria-hidden="true">${media}</a>`}
           <a href="/products/${encodeURIComponent(item.slug)}">${escapeHtml(item.title)}</a>
@@ -3321,7 +3453,7 @@ function renderFamilies(
 
   const cards = families
     .map((family) => {
-      const media = productImage(family.heroImage, family.heroSlug, 480);
+      const media = productImage(family.heroImage, family.heroSlug, 480, false, SIZES.card);
       const hero = `/products/${encodeURIComponent(family.heroSlug)}`;
       /* The decision recorded for the representative variant. publishedBrand
        * falls back to the live title rule when none was recorded, exactly as
@@ -4436,7 +4568,28 @@ function renderDetail(
    * collapses to exactly what this page rendered before, because the grid
    * has one column and the media cell is absent rather than empty.
    */
-  const hero = productImage(detail.imageUrl, detail.slug, 720);
+  /*
+   * THE ONE IMAGE ON THIS SITE THAT IS BOTH EAGER AND DESCRIBED.
+   *
+   * It was `loading="lazy"` with no priority — on the Largest Contentful
+   * Paint element of the page a visitor arrives on from a search result.
+   * Measured 2026-12-30 (PREMIUM-4.5-AUDIT.md §2), and the home page had
+   * already had the correct treatment for weeks, so this was a seam rather
+   * than an unsolved problem.
+   *
+   * The alt says what the thing is and who photographed it. It does NOT
+   * describe the picture: we have not seen it, we may not alter it, and
+   * inventing "black earbuds on a white background" would be a claim about
+   * a merchant's photograph that nothing in the feed supports.
+   */
+  const hero = productImage(
+    detail.imageUrl,
+    detail.slug,
+    720,
+    true,
+    SIZES.hero,
+    `${detail.title} — photograph supplied by the merchant`,
+  );
 
   return `<nav class="ht-meta" aria-label="Breadcrumb"><a href="/products">Products</a>${
     categoryName === null ? '' : ` › ${escapeHtml(categoryName)}`
