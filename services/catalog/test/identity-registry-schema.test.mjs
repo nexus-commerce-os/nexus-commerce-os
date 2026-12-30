@@ -553,3 +553,141 @@ test('SCOPE CANNOT BE NULL — a nullable scope silently disables the whole uniq
     'no confirmed GTIN claim may exist after a refused insert',
   );
 });
+
+/* ─────── promise 7: the DELETE and transition paths, which INSERT tests miss ─────── */
+
+/*
+ * WHY THESE TESTS MEAN ANYTHING: `db()` sets `PRAGMA foreign_keys = ON`, and a
+ * test that switches on a protection production does not have proves nothing.
+ * Verified on production D1 on 2026-12-30: `PRAGMA foreign_keys` returns 1, and
+ * catalog_product_offer already carries 2 FK declarations. The fixture matches
+ * the database it stands in for.
+ */
+
+test('AN IDENTITY CANNOT BE DELETED WHILE ANYTHING STILL POINTS AT IT', () => {
+  /* Three different referents, three different tables, one rule: deleting a
+   * row out from under a redirect, an alias or a product is how a registry
+   * starts lying about its own history. */
+  {
+    const d = db();
+    identity(d, 'pid_target');
+    identity(d, 'pid_src', { retired: AT, merged: 'pid_target' });
+    refuses(
+      () => d.prepare('DELETE FROM catalog_product_identity WHERE identity_id=?').run('pid_target'),
+      'deleting a merge target would leave a redirect pointing nowhere',
+    );
+  }
+  {
+    const d = db();
+    identity(d, 'pid_x');
+    alias(d, 'pid_x', 'gtin', '00194644035815');
+    refuses(
+      () => d.prepare('DELETE FROM catalog_product_identity WHERE identity_id=?').run('pid_x'),
+      'deleting an identity would orphan its evidence',
+    );
+  }
+  {
+    const d = db();
+    identity(d, 'pid_y');
+    d.prepare('INSERT INTO catalog_product (id, slug, title) VALUES (?,?,?)').run('p1', 's1', 't1');
+    d.prepare('UPDATE catalog_product SET identity_id=? WHERE id=?').run('pid_y', 'p1');
+    refuses(
+      () => d.prepare('DELETE FROM catalog_product_identity WHERE identity_id=?').run('pid_y'),
+      'deleting an identity a product points at would dangle the column',
+    );
+  }
+});
+
+test('AN ALIAS MAY BE DELETED ON ITS OWN — the negative control for the three above', () => {
+  const d = db();
+  identity(d, 'pid_z');
+  alias(d, 'pid_z', 'gtin', '00194644035815');
+  d.prepare('DELETE FROM catalog_identity_alias WHERE identity_id=?').run('pid_z');
+  assert.equal(
+    d.prepare('SELECT COUNT(*) AS n FROM catalog_identity_alias').get().n,
+    0,
+    'withdrawing one piece of evidence must remain possible',
+  );
+  assert.equal(
+    d.prepare('SELECT COUNT(*) AS n FROM catalog_product_identity').get().n,
+    1,
+    'and must not take the identity with it',
+  );
+});
+
+test('INVALID IDENTITY TRANSITIONS ARE REFUSED', () => {
+  {
+    /* Un-retiring something that still forwards: the live-and-forwarding state
+     * again, reached by UPDATE rather than INSERT. */
+    const d = db();
+    identity(d, 'pid_t');
+    identity(d, 'pid_m', { retired: AT, merged: 'pid_t' });
+    refuses(
+      () =>
+        d
+          .prepare('UPDATE catalog_product_identity SET retired_at=NULL WHERE identity_id=?')
+          .run('pid_m'),
+      'un-retiring a merged identity must be refused',
+    );
+  }
+  {
+    const d = db();
+    identity(d, 'pid_a');
+    identity(d, 'pid_b');
+    refuses(
+      () =>
+        d
+          .prepare('UPDATE catalog_product_identity SET merged_into=? WHERE identity_id=?')
+          .run('pid_b', 'pid_a'),
+      'forwarding without retiring must be refused',
+    );
+  }
+  {
+    const d = db();
+    identity(d, 'pid_c');
+    refuses(
+      () =>
+        d
+          .prepare(
+            'UPDATE catalog_product_identity SET retired_at=?, merged_into=? WHERE identity_id=?',
+          )
+          .run(AT, 'pid_ghost', 'pid_c'),
+      'merging into an identity that does not exist must be refused',
+    );
+  }
+});
+
+test('A RETIRED IDENTITY MAY BE REPOINTED TO A LIVE TARGET', () => {
+  /* The operation the no-chains invariant makes necessary: when a target
+   * retires, whatever pointed at it must move. If this were refused the
+   * invariant would be unworkable rather than strict. */
+  const d = db();
+  identity(d, 'pid_newtarget');
+  identity(d, 'pid_retired', { retired: AT });
+  d.prepare('UPDATE catalog_product_identity SET merged_into=? WHERE identity_id=?').run(
+    'pid_newtarget',
+    'pid_retired',
+  );
+  assert.equal(
+    d
+      .prepare('SELECT merged_into FROM catalog_product_identity WHERE identity_id=?')
+      .get('pid_retired').merged_into,
+    'pid_newtarget',
+    'repointing must stay possible, or the no-chain rule cannot be satisfied',
+  );
+});
+
+test('A CONFIRMED ALIAS CANNOT BE MUTATED INTO A COLLISION', () => {
+  /* The unique index is checked on UPDATE too, not only INSERT — otherwise two
+   * merchants' SKUs could be merged into one scope after the fact. */
+  const d = db();
+  identity(d, 'pid_f');
+  identity(d, 'pid_g');
+  alias(d, 'pid_f', 'merchant_sku', 'A1', { ...STAMP, scope: 'cj-a' });
+  alias(d, 'pid_g', 'merchant_sku', 'A1', { ...STAMP, scope: 'cj-b' });
+  refuses(
+    () =>
+      d.prepare("UPDATE catalog_identity_alias SET scope='cj-a' WHERE identity_id=?").run('pid_g'),
+    'rescoping one alias onto another must be refused',
+  );
+});
