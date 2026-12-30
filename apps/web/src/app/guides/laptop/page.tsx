@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/laptop — evergreen explainer.
@@ -19,6 +20,7 @@ export const metadata: Metadata = {
     'Why the same processor performs differently in different machines, why “up to 20 hours” is not a battery figure, and which specs you can never upgrade later.',
   alternates: { canonical: '/guides/laptop' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/laptop`,
     title: 'The chip on the sticker is not the machine.',
@@ -26,6 +28,7 @@ export const metadata: Metadata = {
       'Why identical processors perform differently, what a watt-hour tells you that "up to 20 hours" does not, and which decisions are permanent.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'The chip on the sticker is not the machine.',
     description: 'Thermals, battery honesty, and the parts you can never change later.',

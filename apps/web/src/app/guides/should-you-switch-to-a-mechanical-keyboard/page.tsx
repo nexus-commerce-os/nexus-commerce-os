@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/should-you-switch-to-a-mechanical-keyboard — the decision, not the choice.
@@ -81,6 +82,7 @@ export const metadata: Metadata = {
     'Not a buying guide: the decision before it. What genuinely feels different coming from a laptop or membrane keyboard, what a mechanical board does not automatically improve, whether it has to be loud, and who is better off keeping what they have.',
   alternates: { canonical: '/guides/should-you-switch-to-a-mechanical-keyboard' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/should-you-switch-to-a-mechanical-keyboard`,
     title: 'Should you switch to a mechanical keyboard?',
@@ -88,6 +90,7 @@ export const metadata: Metadata = {
       'What actually changes, what does not, and who is genuinely better off staying with the keyboard they already have.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'Should you switch to a mechanical keyboard?',
     description: 'What changes, what does not, and who should not bother.',

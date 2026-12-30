@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/oled-tv — evergreen explainer.
@@ -25,6 +26,7 @@ export const metadata: Metadata = {
     'Why OLED blacks are real, what burn-in actually is, why peak-brightness numbers mislead, how WOLED and QD-OLED differ, and what to ask before you buy.',
   alternates: { canonical: '/guides/oled-tv' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/oled-tv`,
     title: 'OLED, without the marketing.',
@@ -32,6 +34,7 @@ export const metadata: Metadata = {
       'Why the black is real, what burn-in is and is not, why a 1,500-nit claim describes 2% of the screen, and how to judge a panel before you pay for it.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'OLED, without the marketing.',
     description: 'The physics, the honest limits, and what to check before you buy.',

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/how-anc-works — evergreen explainer.
@@ -19,6 +20,7 @@ export const metadata: Metadata = {
     'What feedforward, feedback and hybrid ANC do, why voices still get through, what “-40 dB” hides, and how to judge noise cancelling before you buy.',
   alternates: { canonical: '/guides/how-anc-works' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/how-anc-works`,
     title: 'ANC, without the marketing.',
@@ -26,6 +28,7 @@ export const metadata: Metadata = {
       'What feedforward, feedback and hybrid ANC actually do, why voices get through, and what a "-40 dB" claim hides.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'ANC, without the marketing.',
     description: 'The physics, the honest limits, and how to judge it before you buy.',

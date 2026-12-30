@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/mechanical-keyboard — evergreen explainer.
@@ -19,6 +20,7 @@ export const metadata: Metadata = {
     'Switches are the famous decision and rarely the one you notice most. Stabilisers, mounting, keycap plastic and layout — plus why polling-rate specs are noise.',
   alternates: { canonical: '/guides/mechanical-keyboard' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/mechanical-keyboard`,
     title: 'Switches get the attention. Stabilisers decide the experience.',
@@ -26,6 +28,7 @@ export const metadata: Metadata = {
       'What actually separates keyboards: stabiliser quality, mounting style, keycap plastic and layout — and why the famous decision is the least permanent one.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'Switches get the attention. Stabilisers decide the experience.',
     description: 'The parts nobody advertises are the ones you notice every day.',

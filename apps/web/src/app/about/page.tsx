@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /about — who is behind this, and on what terms.
@@ -25,6 +26,7 @@ export const metadata: Metadata = {
     'Who is behind HonestTotal, why it exists, and what it refuses to do. Independent, self-funded, one merchant live — written down so it can be held against us.',
   alternates: { canonical: '/about' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/about`,
     title: 'Independent, self-funded, one merchant live — in writing.',
@@ -32,6 +34,7 @@ export const metadata: Metadata = {
       'Why HonestTotal exists, what it refuses to do, and what one live merchant honestly does and does not mean here.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'Independent, self-funded, one merchant live — in writing.',
     description: 'The terms this site operates on, published before there is anything to sell.',

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/over-ear-vs-on-ear-vs-in-ear — the form-factor decision.
@@ -87,6 +88,7 @@ export const metadata: Metadata = {
     'Not which model — which shape. What genuinely separates over-ear, on-ear and in-ear headphones: seal and isolation, comfort, portability, and why the category tells you about design constraints rather than how good any particular pair will sound.',
   alternates: { canonical: '/guides/over-ear-vs-on-ear-vs-in-ear' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/over-ear-vs-on-ear-vs-in-ear`,
     title: 'Over-ear, on-ear or in-ear?',
@@ -94,6 +96,7 @@ export const metadata: Metadata = {
       'What the three shapes actually change, what they do not, and how to pick the one that suits where you listen.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'Over-ear, on-ear or in-ear?',
     description: 'The category sets the constraints. It does not set the quality.',

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /faq — the hub. 44 questions, none of them recycled.
@@ -25,6 +26,7 @@ export const metadata: Metadata = {
     'Forty-four questions: what this is, how it will make money, why the ranking cannot be bought, what happens to your data — and the most likely way this fails.',
   alternates: { canonical: '/faq' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/faq`,
     title: 'Forty-four questions, including the ones we would rather skip.',
@@ -32,6 +34,7 @@ export const metadata: Metadata = {
       'What this is, how it makes money, why commission cannot buy position, and the honest answers about how it might fail.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'Forty-four questions, including the ones we would rather skip.',
     description: 'Including the most likely way this fails and the weakest part of the method.',

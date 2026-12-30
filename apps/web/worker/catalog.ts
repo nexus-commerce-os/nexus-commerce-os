@@ -1862,6 +1862,85 @@ function clampTitle(value: string, max: number): string {
   return `${(headBreak > headBudget * 0.5 ? head.slice(0, headBreak) : head).trimEnd()} … ${tail}`;
 }
 
+/*
+ * THE BRAND, DECLARED IN THE DOCUMENT HEAD.
+ *
+ * Measured on production 2026-12-30 03:30Z and recorded in
+ * PREMIUM-4.5-AUDIT.md §1: /favicon.ico, /apple-touch-icon.png and
+ * /manifest.webmanifest all answered 404, and no page carried a rel="icon"
+ * at all. Every tab showed the browser's default glyph and every saved
+ * shortcut showed a screenshot of the page.
+ *
+ * The files these point at are committed under public/ and rendered from one
+ * set of coordinates by scripts/brand/render-brand-assets.py.
+ *
+ * THE SVG IS LISTED FIRST ON PURPOSE. A browser that understands
+ * image/svg+xml takes it and never asks for the .ico; the .ico line exists
+ * for the ones that do not, and for the address-bar and bookmark surfaces
+ * that still want a bitmap.
+ *
+ * theme-color is given twice, keyed on the scheme, because this site has two
+ * real themes. A single value would paint the mobile browser's chrome jade
+ * for a visitor who chose light.
+ */
+const BRAND_HEAD =
+  `<link rel="icon" href="/icon.svg" type="image/svg+xml">\n` +
+  `<link rel="icon" href="/favicon.ico" sizes="48x48 32x32 16x16">\n` +
+  `<link rel="apple-touch-icon" href="/apple-touch-icon.png">\n` +
+  `<link rel="manifest" href="/manifest.webmanifest">\n` +
+  `<meta name="theme-color" media="(prefers-color-scheme:light)" content="#fafaf5">\n` +
+  `<meta name="theme-color" media="(prefers-color-scheme:dark)" content="#092c25">`;
+
+/*
+ * THE SHARING CARD IS OURS, NOT A PRODUCT PHOTOGRAPH, and that is a licensing
+ * decision rather than a design one.
+ *
+ * We are permitted to display an authorised merchant's photograph on this
+ * site through its proxy. An og:image is different in kind: the platform that
+ * reads it FETCHES AND RE-HOSTS the bytes on its own domain, which is
+ * republication somewhere we have no permission for. "Do not treat access to
+ * an image URL as permission to republish it" is the standing rule, and a
+ * social preview is exactly the case it is about.
+ *
+ * So every page shares the same original brand card. It states the name, the
+ * promise and the one rule — and no product, no price, no merchant and no
+ * count, because a committed PNG cannot be kept in step with a live
+ * catalogue and INC-0009 is what happens when a static surface tries.
+ *
+ * twitter:card is summary_large_image, matching the 1200x630 the file
+ * actually is. It said `summary` before, which asks for a small square crop:
+ * the card we now have would have been centre-cropped to the middle of the
+ * wordmark.
+ */
+const SHARE_IMAGE = `${ORIGIN}/og-default.png`;
+const SHARE_CARD =
+  `<meta property="og:image" content="${SHARE_IMAGE}">\n` +
+  `<meta property="og:image:type" content="image/png">\n` +
+  `<meta property="og:image:width" content="1200">\n` +
+  `<meta property="og:image:height" content="630">\n` +
+  `<meta property="og:image:alt" content="${SITE_NAME} — Save first. We earn later. Commission never changes the order.">\n` +
+  `<meta name="twitter:card" content="summary_large_image">\n` +
+  `<meta name="twitter:image" content="${SHARE_IMAGE}">\n` +
+  `<meta name="twitter:image:alt" content="${SITE_NAME} — Save first. We earn later.">`;
+
+/*
+ * The mark beside the wordmark, inline rather than an <img>.
+ *
+ * It is about 400 bytes and it is on every page, so a request for it would be
+ * a round trip per visit to draw something smaller than the HTTP headers that
+ * fetched it. Inline, it also inherits the page's colours and needs no
+ * second CSP source.
+ *
+ * aria-hidden: the anchor it sits in already says "HonestTotal". Letting the
+ * mark announce the name too would read the brand twice to a screen reader.
+ */
+const BRAND_MARK =
+  `<svg class="ht-mark" viewBox="0 0 32 32" width="26" height="26" aria-hidden="true" focusable="false">` +
+  `<path d="M11.5 6.5h9l7 7.5h-23z" fill="#e4f2eb"/>` +
+  `<path d="M4.5 14h23L16 26.5z" fill="#079669"/>` +
+  `<path d="M11.1 14 16 26.5M20.9 14 16 26.5" stroke="#0e3a30" stroke-width=".7" fill="none"/>` +
+  `</svg>`;
+
 function page(body: string, nonce: string, status: number, meta: PageMeta): Response {
   /*
    * The site name is attached AFTER the trim, never trimmed with it. Trimming
@@ -1883,17 +1962,18 @@ function page(body: string, nonce: string, status: number, meta: PageMeta): Resp
 <title>${escapeHtml(title)}</title>
 <meta name="description" content="${escapeHtml(description)}">
 <link rel="canonical" href="${escapeHtml(meta.canonical)}">
+${BRAND_HEAD}
 ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''}<meta property="og:type" content="website">
 <meta property="og:site_name" content="${SITE_NAME}">
 <meta property="og:title" content="${escapeHtml(title)}">
 <meta property="og:description" content="${escapeHtml(description)}">
 <meta property="og:url" content="${escapeHtml(meta.canonical)}">
-<meta name="twitter:card" content="summary">
+${SHARE_CARD}
 <style nonce="${nonce}">${STYLE}</style>
 <script nonce="${nonce}">${THEME_BOOT}</script>${structured}
 </head><body>
 <header class="ht-top">
-  <a class="ht-brand" href="/">HonestTotal</a>
+  <a class="ht-brand" href="/">${BRAND_MARK}<span>HonestTotal</span></a>
   <nav class="ht-nav" aria-label="Main">${navLinks(meta.canonical)}<button type="button" class="ht-theme" id="ht-theme" aria-label="Switch between light and dark" title="Light / dark">◐</button></nav>
 </header>
 <main class="ht-main" id="main-content">${body}</main>
@@ -2141,7 +2221,8 @@ body{margin:0;background:var(--paper);color:var(--ink);font:var(--fs-base)/1.6 v
 a{color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
 .ht-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 20px;background:var(--card);border-bottom:1px solid var(--line);box-shadow:var(--e1);position:sticky;top:0;z-index:20;flex-wrap:wrap}
-.ht-brand{font-weight:700;text-decoration:none;font-size:var(--fs-xl);letter-spacing:-.02em;color:var(--ink)}
+.ht-brand{display:inline-flex;align-items:center;gap:9px;font-weight:700;text-decoration:none;font-size:var(--fs-xl);letter-spacing:-.02em;color:var(--ink)}
+.ht-mark{flex:none;display:block}
 .ht-nav{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .ht-nav a{padding:7px 11px;border-radius:9px;text-decoration:none;color:var(--muted);font-size:var(--fs-md);font-weight:500;transition:color var(--speed),background var(--speed)}
 .ht-nav a:hover{color:var(--ink);background:var(--accent-wash)}

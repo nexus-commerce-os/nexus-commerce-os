@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /privacy — what we hold, which today is one email address.
@@ -52,6 +53,7 @@ export const metadata: Metadata = {
     'What this site collects: one email address, and only if you join the waitlist. No cookies, no analytics, no trackers — specific enough for you to check.',
   alternates: { canonical: '/privacy' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/privacy`,
     title: 'We hold one email address, and only if you give it to us.',
@@ -59,6 +61,7 @@ export const metadata: Metadata = {
       'No cookies, no analytics, no tracking pixels, no third-party embeds. What we store, where, for how long, and how to make us delete it.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'We hold one email address, and only if you give it to us.',
     description: 'No cookies, no analytics, no trackers. Written from the code, not a template.',

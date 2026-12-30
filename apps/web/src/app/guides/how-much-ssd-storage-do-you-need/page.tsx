@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/how-much-ssd-storage-do-you-need — the capacity decision.
@@ -85,6 +86,7 @@ export const metadata: Metadata = {
     'There is no single right capacity, so this is a method rather than a number: measure what you already use, add what you know is coming, leave room to grow, then round up to a size that is actually sold.',
   alternates: { canonical: '/guides/how-much-ssd-storage-do-you-need' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/how-much-ssd-storage-do-you-need`,
     title: 'How much SSD storage do you actually need?',
@@ -92,6 +94,7 @@ export const metadata: Metadata = {
       'A sizing method instead of a recommendation: what you use now, what is coming, how much room to leave, and where each capacity stops making sense.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'How much SSD storage do you actually need?',
     description:

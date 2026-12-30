@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/anc-on-off-meaning — a decision guide, not an explainer.
@@ -32,6 +33,7 @@ export const metadata: Metadata = {
     'ANC on means active noise cancellation is running; ANC off means it is switched off, though the physical seal still blocks some sound. When each setting helps, and why off is not the same as transparency mode.',
   alternates: { canonical: '/guides/anc-on-off-meaning' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/anc-on-off-meaning`,
     title: 'ANC on, ANC off — and when to use each.',
@@ -39,6 +41,7 @@ export const metadata: Metadata = {
       'What the setting actually changes, when cancellation earns its battery, and why switching ANC off is not the same as switching transparency on.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'ANC on, ANC off — and when to use each.',
     description: 'What the switch does, and which setting fits the room you are in.',

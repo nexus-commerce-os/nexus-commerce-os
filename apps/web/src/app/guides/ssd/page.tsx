@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/ssd — evergreen explainer.
@@ -20,6 +21,7 @@ export const metadata: Metadata = {
     'Why 7,000 MB/s almost never matters, what an SLC cache hides, DRAM versus HMB, TLC versus QLC, and the specs that actually change how a drive feels.',
   alternates: { canonical: '/guides/ssd' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/ssd`,
     title: 'The fastest number on the box is the least useful one.',
@@ -27,6 +29,7 @@ export const metadata: Metadata = {
       'Why sequential speed rarely matters, what happens when the write cache runs out, and the specifications that actually decide how a drive feels.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'The fastest number on the box is the least useful one.',
     description: 'Sequential speed, SLC caches, DRAM, endurance — what matters and what does not.',
