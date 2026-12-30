@@ -16,10 +16,11 @@ been executed.
 | | |
 |---|---|
 | file | `services/catalog/migrations-d1/0025_product_identity_registry.sql` |
-| `file_sha256` | `10ef0c36a82a67398816ae364959a949f52ab785c54a6dc37eda304d9bd81819` |
+| `file_sha256` | `fe98fc368b1fa1c30c4616410eaf2edc35a53f7c8f64fcc72096c0e8c4308e55` |
 | `statement_sha256` | `bc6bb48a38a7dab9218de525090e58ecf338b311423a89c6e935c46105cef7be` |
-| size | 12,032 bytes |
-| git blob | `fdc80a0c30baf17479e5e1372f33fbb47f8de62d` |
+| size | 12,276 bytes |
+| git blob | `ca90a8aa36e7db7dc2ac17a6f64f891b8abb8036` |
+| commit | `8f37c442bb04a2331a0bdb866db849797aa926b1` |
 | database | `honesttotal-catalog-prod` (`26b88f39-a560-4e31-97be-db48faee97cb`) |
 
 `statement_sha256` is the hash the ledger stores and `check` compares; it
@@ -30,17 +31,6 @@ are recorded because they answer different questions.
 **Re-verify both immediately before applying.** If either differs from the table
 above, the file has changed since this runbook was written and the change must
 be reviewed, not applied.
-
-**These figures were corrected once, and the correction is instructive.** The
-first revision recorded `file_sha256 fe98fc36…` and 12,276 bytes, taken while
-the file carried Windows line endings — a Python patch of mine had written it
-back with CRLF, converting all 244 lines. After normalising to LF the byte
-count fell by exactly 244 and `file_sha256` changed, **but `statement_sha256`
-did not move at all**. That is the hashes working as designed: the statement
-hash is computed from the SQL the database will actually execute, so it is
-immune to formatting, while the file hash notices the edit and would have
-reported `annotated` rather than failing. Worth knowing before anyone panics at
-a changed file hash.
 
 ```powershell
 node -e "import('./tools/scripts/lib/migration-ledger.mjs').then(async m=>{const{readFileSync}=await import('node:fs');const s=readFileSync('services/catalog/migrations-d1/0025_product_identity_registry.sql','utf8');console.log('file',m.fileHash(s));console.log('stmt',m.statementHash(s))})"
