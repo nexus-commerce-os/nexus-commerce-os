@@ -44,7 +44,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { decideProvenance, short } from './lib/deploy-provenance.mjs';
+import { confirmActivation, decideProvenance, short } from './lib/deploy-provenance.mjs';
 import {
   acquireLockSql,
   expiryFrom,
@@ -348,6 +348,26 @@ function versionTag(versionId, attempts = 3) {
   return { status: 'unreadable', detail: lastDetail };
 }
 
+/*
+ * The I/O the retry policy needs. The POLICY itself is in
+ * lib/deploy-provenance.mjs so it can be tested without Cloudflare — see that
+ * module for why re-reading the LIST and not just the tag is the part that
+ * matters, and why the loop cannot manufacture a false success.
+ *
+ * `versionTag` keeps its own retry, reduced to 2 here because the outer loop
+ * now supplies most of the patience.
+ */
+function askCloudflare() {
+  return () => {
+    const live = readLive();
+    const liveId = live.ok ? (live.versions[0]?.id ?? null) : null;
+    const tagAnswer = liveId
+      ? versionTag(liveId, 2)
+      : { status: 'unreadable', detail: live.ok ? 'no live version id' : live.detail };
+    return { live, liveId, tagAnswer };
+  };
+}
+
 /* ------------------------------------------------------------------ main -- */
 
 /*
@@ -527,10 +547,14 @@ async function main() {
   console.log(`[deploy] wrangler exit ${shipped.code}`);
 
   // 10. A nonzero exit is not evidence the upload failed. Ask Cloudflare.
-  const live = readLive();
-  const liveId = live.ok ? (live.versions[0]?.id ?? null) : null;
-  const tagAnswer = liveId ? versionTag(liveId) : { status: 'unreadable', detail: 'no live version id' };
-  const activated = tagAnswer.status === 'read' && tagAnswer.tag === sha;
+  const confirmation = confirmActivation({ sha, ask: askCloudflare(), sleep: sleepSeconds });
+  const { live, liveId, tagAnswer, activated } = confirmation;
+  if (confirmation.attemptsUsed > 1) {
+    console.log(
+      `[live] confirmation took ${confirmation.attemptsUsed} attempt(s), ${confirmation.waited}s waited` +
+        `${activated ? '' : ' — still could not prove activation'}`,
+    );
+  }
   /*
    * `unknown` is its own outcome. It is NOT activated — we cannot prove the
    * commit is live, so nothing downstream may read it as proof — and it is
