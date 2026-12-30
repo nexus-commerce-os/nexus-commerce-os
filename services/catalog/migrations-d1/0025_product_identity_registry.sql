@@ -64,10 +64,10 @@
 --     so every one of the 218 current canonical URLs stays byte-identical and
 --     the registry starts life agreeing with production rather than renaming
 --     it.
---   * No cycle check beyond self-reference. SQLite cannot express "the
---     merged_into chain is acyclic"; a CHECK sees one row. Stage 2 resolves
---     chains transitively at write time and asserts acyclicity in tests. The
---     constraint here catches the one case a single row can see.
+--   * No index on `catalog_product.identity_id` — see above. Chains and loops
+--     ARE prevented here, by the triggers at the end of this file, after a
+--     probe showed the single-row CHECK caught only self-reference while a
+--     two-step cycle and a three-step chain both inserted cleanly.
 --
 -- HOW TO REVERSE IT.
 --
@@ -112,6 +112,18 @@ CREATE TABLE IF NOT EXISTS catalog_identity_alias (
                        CHECK (kind IN ('gtin','brand_mpn','merchant_sku','slug')),
   value              TEXT NOT NULL,
 
+  -- WHO THE VALUE IS UNIQUE TO. A GTIN and a slug are global; a merchant's SKU
+  -- means nothing without the merchant, and `A3949062` is Soundcore's string,
+  -- not the world's. With one merchant live this distinction is invisible,
+  -- which is exactly why it has to be made now: the first time a second
+  -- merchant reused a SKU string the unique index below would have REFUSED a
+  -- legitimate product, not merely mis-scoped one.
+  --
+  -- The empty string, not NULL. SQLite treats NULLs as distinct in a UNIQUE
+  -- index, so a nullable scope would silently stop enforcing uniqueness on
+  -- every global kind — the opposite of the intent.
+  scope              TEXT NOT NULL DEFAULT '',
+
   -- NOT NULL, with no default. An alias with no evidence is the thing this
   -- whole exercise exists to prevent; there is no honest empty value for it.
   evidence           TEXT NOT NULL,
@@ -129,6 +141,9 @@ CREATE TABLE IF NOT EXISTS catalog_identity_alias (
 
   CHECK (last_observed_at >= first_observed_at),
 
+  -- A merchant SKU carries its merchant; nothing else may.
+  CHECK ((kind = 'merchant_sku') = (scope <> '')),
+
   -- THE RULE THE PLAN ASKS FOR, WRITTEN WHERE IT CANNOT BE FORGOTTEN:
   -- identical titles or matching SKUs alone are insufficient. A row may only
   -- leave quarantine when a named reviewer and a time are recorded, so no
@@ -145,7 +160,7 @@ CREATE TABLE IF NOT EXISTS catalog_identity_alias (
 -- same GTIN, SKU or slug. Quarantined and rejected rows are exempt, because
 -- recording a contested claim is the point of quarantine.
 CREATE UNIQUE INDEX IF NOT EXISTS identity_alias_confirmed_value
-  ON catalog_identity_alias (kind, value) WHERE review_state = 'confirmed';
+  ON catalog_identity_alias (kind, scope, value) WHERE review_state = 'confirmed';
 
 CREATE INDEX IF NOT EXISTS identity_alias_by_identity
   ON catalog_identity_alias (identity_id, kind);
@@ -157,3 +172,73 @@ CREATE INDEX IF NOT EXISTS identity_alias_quarantined
 -- Nullable, unindexed, unpopulated. Stage 2 seeds it from the existing product
 -- key so no slug changes, then adds the index.
 ALTER TABLE catalog_product ADD COLUMN identity_id TEXT REFERENCES catalog_product_identity (identity_id);
+
+-- =============================================================================
+-- NO CHAINS AND NO LOOPS, ENFORCED BY THE DATABASE RATHER THAN BY INTENTION.
+--
+-- An earlier revision of this migration said chains and cycles would be
+-- "resolved transitively at write time" by Stage 2. That was a promise about
+-- code that does not exist yet, and the schema accepted both faults in the
+-- meantime. Measured on this very file before these triggers were added:
+--
+--   pid_a -> pid_b -> pid_a      ACCEPTED   (a two-step cycle)
+--   pid_c1 -> pid_c2 -> pid_c3   ACCEPTED   (a three-step chain)
+--
+-- The single-row CHECK above caught only self-reference, because a CHECK sees
+-- one row and both faults need two.
+--
+-- THE INVARIANT, chosen because it makes both faults impossible at once
+-- instead of detecting them: `merged_into` MUST point at a LIVE identity.
+--
+--   A cycle needs every identity in it retired. The target of the last hop
+--   would have to be retired, and a retired target is refused.
+--   A chain needs its middle identity retired. Same refusal.
+--
+-- So every retired identity points DIRECTLY at a live one, and a redirect is
+-- always exactly one hop. There is no transitive resolution to get wrong, and
+-- no depth limit to tune.
+--
+-- The cost is explicit and deliberate: retiring an identity that others point
+-- at is refused until those pointers are moved. That is a real operation
+-- somebody must perform, and it is the right place for the work — repointing
+-- two aliases is cheap, while discovering a redirect loop in production from a
+-- crawler report is not.
+--
+-- Written as triggers because SQLite cannot express "a column references
+-- another row's state" declaratively. A foreign key constrains existence, not
+-- the target's retirement.
+-- =============================================================================
+
+CREATE TRIGGER IF NOT EXISTS identity_merge_target_live_insert
+BEFORE INSERT ON catalog_product_identity
+WHEN NEW.merged_into IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'merged_into must point at a live identity: no chains, no loops')
+  WHERE (
+    SELECT retired_at FROM catalog_product_identity WHERE identity_id = NEW.merged_into
+  ) IS NOT NULL;
+END;
+
+CREATE TRIGGER IF NOT EXISTS identity_merge_target_live_update
+BEFORE UPDATE OF merged_into ON catalog_product_identity
+WHEN NEW.merged_into IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'merged_into must point at a live identity: no chains, no loops')
+  WHERE (
+    SELECT retired_at FROM catalog_product_identity WHERE identity_id = NEW.merged_into
+  ) IS NOT NULL;
+END;
+
+-- And the same invariant from the other side: an identity that others point at
+-- cannot retire while they still point at it, because that would turn a
+-- one-hop redirect into a chain after the fact.
+CREATE TRIGGER IF NOT EXISTS identity_retire_blocked_by_pointers
+BEFORE UPDATE OF retired_at ON catalog_product_identity
+WHEN NEW.retired_at IS NOT NULL AND OLD.retired_at IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'cannot retire an identity that other identities are merged into; repoint them first')
+  WHERE EXISTS (
+    SELECT 1 FROM catalog_product_identity
+     WHERE merged_into = NEW.identity_id AND identity_id <> NEW.identity_id
+  );
+END;

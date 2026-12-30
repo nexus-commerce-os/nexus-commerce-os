@@ -56,19 +56,41 @@ function alias(d, identityId, kind, value, extra = {}) {
     last = AT,
     reviewedAt = null,
     reviewedBy = null,
+    /* A merchant SKU carries its merchant and nothing else may, so the default
+     * follows the kind rather than being a fixed string. */
+    scope = kind === 'merchant_sku' ? 'cj-soundcore' : '',
   } = extra;
   d.prepare(
     `INSERT INTO catalog_identity_alias
-       (identity_id, kind, value, evidence, review_state,
+       (identity_id, kind, scope, value, evidence, review_state,
         first_observed_at, last_observed_at, reviewed_at, reviewed_by)
-     VALUES (?,?,?,?,?,?,?,?,?)`,
-  ).run(identityId, kind, value, evidence, review_state, first, last, reviewedAt, reviewedBy);
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+  ).run(
+    identityId,
+    kind,
+    scope,
+    value,
+    evidence,
+    review_state,
+    first,
+    last,
+    reviewedAt,
+    reviewedBy,
+  );
 }
 
+const STAMP = { review_state: 'confirmed', reviewedAt: AT, reviewedBy: 'owner' };
+
+/* Constraint failures AND trigger aborts both count as a refusal — the chain
+ * and loop guards are triggers, so they RAISE(ABORT) with a message of their
+ * own rather than reporting a constraint name. Matching only constraints made
+ * four trigger tests fail while the triggers were working correctly. */
 const refuses = (fn, what) =>
   assert.throws(
     fn,
-    (e) => /CHECK constraint|UNIQUE constraint|NOT NULL constraint|FOREIGN KEY/.test(e.message),
+    (e) =>
+      /CHECK constraint|UNIQUE constraint|NOT NULL constraint|FOREIGN KEY/.test(e.message) ||
+      /must point at a live identity|cannot retire an identity/.test(e.message),
     what,
   );
 
@@ -332,5 +354,202 @@ test('THE REVERSAL IN THE HEADER ACTUALLY RUNS', () => {
     d.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE '%identity%'").get().n,
     0,
     'no identity table or index may survive the documented reversal',
+  );
+});
+
+/* ─────── promise 5: a merchant's SKU is the merchant's, not the world's ─────── */
+
+test('THE SAME SKU STRING FROM TWO MERCHANTS IS TWO IDENTIFIERS, not a collision', () => {
+  /*
+   * THIS IS THE DEFECT THIS TEST EXISTS FOR, and it was not hypothetical: with
+   * the unique index on (kind, value) alone, a second merchant reusing the
+   * string `A3949062` was REFUSED. Not mis-scoped — refused. One merchant is
+   * live today, so nothing would have surfaced it until merchant expansion,
+   * when it would have blocked a legitimate product and looked like a bug in
+   * the importer.
+   */
+  const d = db();
+  identity(d, 'pid_soundcore');
+  identity(d, 'pid_other');
+  alias(d, 'pid_soundcore', 'merchant_sku', 'A3949062', { ...STAMP, scope: 'cj-soundcore' });
+
+  alias(d, 'pid_other', 'merchant_sku', 'A3949062', { ...STAMP, scope: 'cj-other-merchant' });
+  assert.equal(
+    d.prepare("SELECT COUNT(*) AS n FROM catalog_identity_alias WHERE value='A3949062'").get().n,
+    2,
+    'one SKU string, two merchants, two confirmed aliases',
+  );
+
+  /* But within ONE merchant the guard must still hold. */
+  identity(d, 'pid_third');
+  refuses(
+    () => alias(d, 'pid_third', 'merchant_sku', 'A3949062', { ...STAMP, scope: 'cj-soundcore' }),
+    'the same SKU from the same merchant is still one identity',
+  );
+});
+
+test('SCOPE FOLLOWS THE KIND — global identifiers may not carry a merchant', () => {
+  const d = db();
+  identity(d, 'pid_s');
+  refuses(
+    () => alias(d, 'pid_s', 'merchant_sku', 'A1', { scope: '' }),
+    'a merchant SKU with no merchant is not an identifier',
+  );
+  refuses(
+    () => alias(d, 'pid_s', 'gtin', '00194644035815', { scope: 'cj-soundcore' }),
+    'a GTIN is global and must not be scoped to one merchant',
+  );
+  refuses(
+    () => alias(d, 'pid_s', 'slug', 'some-slug-194644035815', { scope: 'cj-soundcore' }),
+    'a slug is site-global and must not be scoped either',
+  );
+  alias(d, 'pid_s', 'gtin', '00194644035815');
+  assert.equal(
+    d.prepare("SELECT scope FROM catalog_identity_alias WHERE kind='gtin'").get().scope,
+    '',
+    "a global kind's scope is the empty string, never NULL — NULLs are distinct in a UNIQUE index",
+  );
+});
+
+/* ─────── promise 6: one hop, always — no chains and no loops ─────── */
+
+test('A TWO-STEP CYCLE IS REFUSED — the CHECK only ever caught self-reference', () => {
+  /*
+   * Measured on this migration before the triggers were added:
+   *   pid_a -> pid_b -> pid_a     ACCEPTED
+   * A CHECK sees one row; a cycle needs two.
+   */
+  const d = db();
+  identity(d, 'pid_a');
+  identity(d, 'pid_b');
+  d.prepare(
+    'UPDATE catalog_product_identity SET retired_at=?, merged_into=? WHERE identity_id=?',
+  ).run(AT, 'pid_b', 'pid_a');
+  refuses(
+    () =>
+      d
+        .prepare(
+          'UPDATE catalog_product_identity SET retired_at=?, merged_into=? WHERE identity_id=?',
+        )
+        .run(AT, 'pid_a', 'pid_b'),
+    'closing the loop must be refused',
+  );
+});
+
+test('A THREE-STEP CHAIN IS REFUSED — every redirect is exactly one hop', () => {
+  const d = db();
+  identity(d, 'pid_c1');
+  identity(d, 'pid_c2');
+  identity(d, 'pid_c3');
+  d.prepare(
+    'UPDATE catalog_product_identity SET retired_at=?, merged_into=? WHERE identity_id=?',
+  ).run(AT, 'pid_c2', 'pid_c1');
+  refuses(
+    () =>
+      d
+        .prepare(
+          'UPDATE catalog_product_identity SET retired_at=?, merged_into=? WHERE identity_id=?',
+        )
+        .run(AT, 'pid_c3', 'pid_c2'),
+    'retiring the middle of a chain must be refused',
+  );
+});
+
+test('MERGING INTO AN ALREADY-RETIRED IDENTITY IS REFUSED', () => {
+  /* The other trigger, reached by a path the cycle test does not take: the
+   * target is retired first, with nothing pointing at it, and only then is a
+   * merge aimed at it. */
+  const d = db();
+  identity(d, 'pid_dead', { retired: AT });
+  identity(d, 'pid_new');
+  refuses(
+    () =>
+      d
+        .prepare(
+          'UPDATE catalog_product_identity SET retired_at=?, merged_into=? WHERE identity_id=?',
+        )
+        .run(AT, 'pid_dead', 'pid_new'),
+    'a redirect to a retired identity is a redirect to a 404',
+  );
+  refuses(
+    () => identity(d, 'pid_fresh', { retired: AT, merged: 'pid_dead' }),
+    'and the same on INSERT, not only on UPDATE',
+  );
+});
+
+test('RETIRING AN IDENTITY OTHERS POINT AT IS REFUSED — a chain cannot form later', () => {
+  const d = db();
+  identity(d, 'pid_target');
+  identity(d, 'pid_src');
+  d.prepare(
+    'UPDATE catalog_product_identity SET retired_at=?, merged_into=? WHERE identity_id=?',
+  ).run(AT, 'pid_target', 'pid_src');
+  refuses(
+    () =>
+      d
+        .prepare('UPDATE catalog_product_identity SET retired_at=? WHERE identity_id=?')
+        .run(AT, 'pid_target'),
+    'retiring the target would turn a one-hop redirect into a chain',
+  );
+});
+
+test('A ONE-HOP MERGE TO A LIVE TARGET STILL WORKS — the negative control for the triggers', () => {
+  /* Without this, every trigger test above would pass with a trigger that
+   * refused everything. */
+  const d = db();
+  identity(d, 'pid_live');
+  identity(d, 'pid_orphan');
+  d.prepare(
+    'UPDATE catalog_product_identity SET retired_at=?, merged_into=? WHERE identity_id=?',
+  ).run(AT, 'pid_live', 'pid_orphan');
+  const row = d
+    .prepare('SELECT retired_at, merged_into FROM catalog_product_identity WHERE identity_id=?')
+    .get('pid_orphan');
+  assert.equal(row.merged_into, 'pid_live', 'the ordinary A3949062 case must remain possible');
+  assert.ok(row.retired_at);
+});
+
+test('SCOPE CANNOT BE NULL — a nullable scope silently disables the whole unique index', () => {
+  /*
+   * A REAL ESCAPE, caught by mutation rather than by reading. Changing
+   * `scope TEXT NOT NULL DEFAULT ''` to `scope TEXT DEFAULT NULL` passed all
+   * 21 tests, because every test passed an explicit scope and none ever tried
+   * NULL.
+   *
+   * The harm it hides is precise. With a nullable scope:
+   *   - the kind/scope CHECK evaluates to `false = (NULL <> '')` -> NULL, and
+   *     SQLite treats a NULL CHECK as satisfied, so the row inserts;
+   *   - the UNIQUE index on (kind, scope, value) then treats the two NULLs as
+   *     DISTINCT, so two identities can both hold a confirmed claim on the
+   *     same GTIN.
+   *
+   * That is the duplicate-confirmed-alias fault the index exists to stop,
+   * reintroduced by a single word.
+   */
+  const d = db();
+  identity(d, 'pid_n1');
+  identity(d, 'pid_n2');
+  const nullScope = (id) =>
+    d
+      .prepare(
+        `INSERT INTO catalog_identity_alias
+           (identity_id, kind, scope, value, evidence, review_state,
+            first_observed_at, last_observed_at, reviewed_at, reviewed_by)
+         VALUES (?,'gtin',NULL,'00194644035815','ev','confirmed',?,?,?,'owner')`,
+      )
+      .run(id, AT, AT, AT);
+
+  refuses(() => nullScope('pid_n1'), 'a NULL scope must be refused outright');
+
+  /* And the consequence, asserted directly: whatever the first insert did, two
+   * identities must never both end up confirming one GTIN. */
+  assert.equal(
+    d
+      .prepare(
+        "SELECT COUNT(*) AS n FROM catalog_identity_alias WHERE kind='gtin' AND value='00194644035815' AND review_state='confirmed'",
+      )
+      .get().n,
+    0,
+    'no confirmed GTIN claim may exist after a refused insert',
   );
 });
