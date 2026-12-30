@@ -215,6 +215,15 @@ export async function handleCatalogApi(
 
   try {
     if (path === 'summary') return json(await catalogue.summary());
+    /*
+     * RAW, NOT NORMALISED, and that is the deliberate half of this split.
+     *
+     * The pages print `categoryLabel(...)` so a reader never sees "clip
+     * earbuds" beside "Smart Lock". This endpoint is a data surface: it
+     * serves the merchant's own wording, which is what is actually stored,
+     * so "preserve the original merchant data" still has somewhere to be
+     * true. test/category-taxonomy.test.mjs pins both halves.
+     */
     if (path === 'categories') return json({ categories: await catalogue.categories() });
     if (path === 'brands') {
       /*
@@ -512,7 +521,7 @@ export async function handleCatalogPage(
     if (isCategories) {
       const generation = await catalogue.cacheEpoch();
       const [categories, uncategorised] = await Promise.all([
-        generationScoped('categories', generation, () => catalogue.categories()),
+        generationScoped('categories', generation, () => categoriesForDisplay(catalogue)),
         generationScoped('uncategorised', generation, () => catalogue.uncategorised()),
       ]);
       return page(
@@ -633,7 +642,7 @@ export async function handleCatalogPage(
           generationScoped(`list:${signature}`, generation, () =>
             catalogue.list({ ...query, limit: query.limit ?? 48 }),
           ),
-          generationScoped('categories', generation, () => catalogue.categories()),
+          generationScoped('categories', generation, () => categoriesForDisplay(catalogue)),
           generationScoped('brands', generation, () => catalogue.brands()),
           generationScoped('deliveredTotals', generation, () => catalogue.deliveredTotals()),
           /*
@@ -804,7 +813,7 @@ export async function handleCatalogPage(
      * be able to rescue. Skipping the read made that case unreachable by
      * construction, which is the quietest kind of unreachable.
      */
-    const detailCategories = await catalogue.categories();
+    const detailCategories = await categoriesForDisplay(catalogue);
 
     /*
      * One query for this product and its siblings together: the detail page
@@ -1223,7 +1232,7 @@ async function categoryPage(
   catalogue: PublicCatalogue,
   nonce: string,
 ): Promise<Response> {
-  const categories = await catalogue.categories();
+  const categories = await categoriesForDisplay(catalogue);
   const eligible = eligibleCategories(categories);
   const here = eligible.find((category) => category.slug === slug);
   if (here === undefined) {
@@ -3081,7 +3090,21 @@ function rankingRules(): string {
     `<h2 id="ht-rank-h">How we rank</h2>` +
     `<ul>${rules
       .map(
-        (rule) => `<li><strong>${escapeHtml(rule.claim)}</strong> ${escapeHtml(rule.detail)}</li>`,
+        /*
+         * AN EM DASH, NOT A SPACE, between the claim and what follows it.
+         *
+         * `<strong>claim</strong> detail` renders as one sentence with no
+         * punctuation in it, and on 2026-12-30 three of these five read as
+         * run-ons on the live home page: "Commission is not an input to
+         * ranking it is not among the things a sort can be ordered by."
+         * (PREMIUM-4.5-AUDIT.md §4, confirmed byte by byte with od -c.)
+         *
+         * The dash rather than a full stop because the second half is a
+         * gloss on the first, not a new statement — and rather than a comma
+         * because two of the five already contain commas of their own.
+         */
+        (rule) =>
+          `<li><strong>${escapeHtml(rule.claim)}</strong> — ${escapeHtml(rule.detail)}</li>`,
       )
       .join('')}</ul>` +
     `<p class="ht-meta"><a href="/how-we-rank">The longer version, with the rules in full</a></p>` +
@@ -3264,11 +3287,125 @@ function heroStage(items: readonly PublishedProduct[], drops: VerifiedDrops): st
  * "headphone", because the catalogue says headphone and inventing an "s"
  * would be this function deciding what the merchant meant.
  */
+/*
+ * TERMS WHOSE CAPITALISATION CARRIES MEANING, and must survive title-casing.
+ *
+ * Without this list "PoE Cameras" becomes "Poe Cameras", "RoboVac" becomes
+ * "Robovac" and "TTshop" becomes "Ttshop" — a normaliser that tidies the
+ * casing of nine categories by corrupting the five that were already right.
+ *
+ * Consulted ONLY for a word that arrives entirely lower case — anything
+ * already carrying a capital is left alone before this map is reached. In
+ * practice that means slugs: a category with no stored name arrives as
+ * "poe-cameras", and without this it would be drawn as "Poe Cameras".
+ *
+ * Every entry is a term that appears in the live catalogue or in a
+ * merchant's own naming. This is not a general dictionary and should not
+ * become one.
+ */
+const EXACT_CASE: readonly string[] = [
+  'PoE',
+  'RoboVac',
+  'TTshop',
+  'eufy',
+  'AnkerWork',
+  'MACH',
+  'USB',
+  'USB-C',
+  'HDMI',
+  'ANC',
+  'LED',
+  'OLED',
+  'SSD',
+  'TV',
+  'HD',
+  '4K',
+  'Wi-Fi',
+  'NVR',
+  'PTZ',
+];
+
+const EXACT_CASE_BY_LOWER = new Map(EXACT_CASE.map((term) => [term.toLowerCase(), term]));
+
+/* Words that stay lowercase inside a title, but not at the start of one. */
+const MINOR_WORDS = new Set(['a', 'an', 'and', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'with']);
+
+/**
+ * A category name as a reader should see it.
+ *
+ * WHY THIS EXISTS. `catalog_category.name` is whatever the merchant called
+ * the category, and the live table holds both "Smart Lock" and "clip
+ * earbuds" — measured 2026-12-30, 25 rows, 9 of them lowercase. The home
+ * page's tiles were the ONLY surface that title-cased them. The category
+ * page's own <h1>, its <title>, its breadcrumb, its JSON-LD, the hub list,
+ * the filter panel, the selected-filter chips and the "also in" line on a
+ * product page all printed the raw value, so the site showed "Clip Earbuds"
+ * on one page and "clip earbuds" on the page that tile linked to.
+ *
+ * WHAT THIS DELIBERATELY DOES NOT DO. It does not rename, merge, split or
+ * hide a category, and it never touches a slug — every URL that worked
+ * before this still resolves to the same page. "TTshop earbuds" is a
+ * merchant's internal channel name and "Series 7" is a product line rather
+ * than a category, and both are left exactly as they are: deciding they
+ * should be called something else is a taxonomy judgement with commercial
+ * consequences, not a formatting one, and it belongs to a human.
+ *
+ * The stored value is untouched. This is a display rule, applied on the way
+ * out, so the merchant's original wording remains the thing in the database.
+ */
 function categoryLabel(name: string): string {
-  return name
-    .split(/([ -]+)/)
-    .map((part) => (part === '' ? part : part[0].toUpperCase() + part.slice(1)))
+  /*
+   * A SLUG STANDING IN FOR A MISSING NAME. `categories()` selects
+   * `COALESCE(c.name, effective_category)`, so a category with no row in
+   * catalog_category arrives here as its own slug and would otherwise be
+   * drawn as "Video-Doorbell". Only an all-lowercase, hyphen-joined value
+   * qualifies, which is what a slug is and what a human-written name is not.
+   */
+  const slugShaped = /^[a-z0-9]+(?:[-/][a-z0-9]+)+$/.test(name);
+  /*
+   * A nested slug is shown by its LEAF. `Home > poe cameras` publishes as
+   * `home/poe-cameras`, and the parent is already the page you came from —
+   * drawing the tile as "Home/poe cameras" states the path rather than the
+   * category. The slug itself is untouched; only the label loses the stem.
+   */
+  const readable = slugShaped ? (name.split('/').at(-1) ?? name).replace(/-/g, ' ') : name;
+  const words = readable.split(/(\s+)/).filter((part) => part !== '');
+
+  return words
+    .map((word, index) => {
+      if (/^\s+$/.test(word)) return word;
+      /*
+       * A WORD THAT ALREADY CARRIES A CAPITAL IS LEFT ENTIRELY ALONE.
+       *
+       * This, rather than the list below, is what protects "PoE Cameras",
+       * "RoboVac", "TTshop earbuds" and anything like "eufyCam" or
+       * "iPhone" that nobody has thought to list. Someone chose that
+       * spelling; a formatter has no business second-guessing it. The rule
+       * also means the list only ever has to cover terms that arrive
+       * ALL lower case — which is exactly the slug case below.
+       */
+      if (/[A-Z]/.test(word)) return word;
+      const exact = EXACT_CASE_BY_LOWER.get(word.toLowerCase());
+      if (exact !== undefined) return exact;
+      // index counts separators too, so the first WORD is index 0 only.
+      if (index > 0 && MINOR_WORDS.has(word)) return word;
+      return word[0].toUpperCase() + word.slice(1);
+    })
     .join('');
+}
+
+/**
+ * Every live category, named for a reader.
+ *
+ * Funnelled through one helper rather than normalised at each call site: the
+ * reason this was wrong in eleven places and right in one is that there were
+ * twelve places to remember.
+ */
+async function categoriesForDisplay(
+  catalogue: PublicCatalogue,
+): Promise<readonly { slug: string; name: string; count: number }[]> {
+  const rows = await catalogue.categories();
+  return rows.map((row) => ({ ...row, name: categoryLabel(row.name) }));
 }
 
 function categoryTiles(
