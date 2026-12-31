@@ -197,7 +197,15 @@ async function rebuildSchema(db) {
 const TABLES = [
   { name: 'catalog_merchant' },
   { name: 'catalog_source_permission' },
-  { name: 'catalog_import_run', limit: 20, order: 'started_at DESC' },
+  /*
+   * NOT CAPPED, AND THE CAP IS WHY. This was `LIMIT 20 ORDER BY started_at
+   * DESC` and the copy failed on a foreign key at the very next table:
+   * catalog_merchant_offer references the import run that produced it, and
+   * the twenty newest runs do not account for every live offer. A limit is
+   * only ever safe on a table nothing references — capping a PARENT silently
+   * removes rows its children need, and the error arrives one table later.
+   */
+  { name: 'catalog_import_run' },
   { name: 'catalog_category' },
   { name: 'catalog_merchant_offer' },
   /*
@@ -209,8 +217,9 @@ const TABLES = [
    */
   { name: 'catalog_product' },
   { name: 'catalog_product_offer' },
-  { name: 'catalog_offer_price_history', limit: 2000, order: 'observed_at DESC' },
-  { name: 'catalog_specification', limit: 2000 },
+  /* Leaves: nothing references either, so a cap here loses only history. */
+  { name: 'catalog_offer_price_history', limit: 5000, order: 'observed_at DESC' },
+  { name: 'catalog_specification', limit: 5000 },
   { name: 'catalog_classification_override' },
   { name: 'catalog_publication_generation' },
   { name: 'catalog_published_product' },
@@ -389,8 +398,9 @@ process.stdout.write(
 );
 if (servable < published) {
   process.stdout.write(
-    'seed-preview-data: the rest will render as empty tiles, which is useful for checking that ' +
-      'a missing photograph does not wreck the grid and useless for judging one. Use ' +
-      '--production before asking anybody to approve how the site LOOKS.\n',
+    `seed-preview-data: the other ${published - servable} render as empty tiles. ` +
+      (mode === 'production'
+        ? 'That is what production shows too, so it is worth looking at rather than hiding.\n'
+        : 'Use --production before asking anybody to approve how the site LOOKS.\n'),
   );
 }
