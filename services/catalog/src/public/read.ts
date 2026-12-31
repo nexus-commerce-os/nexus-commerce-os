@@ -257,15 +257,51 @@ const DROPPED_JOIN = (alias: string, live: number) =>
          WHERE COALESCE(h.sale_price_minor, h.list_price_minor) IS NOT NULL
            AND ${APPROVED_HISTORY_WHERE}
            AND po.product_id IN (${LIVE_PRODUCT_IDS(live)})
+      ),
+      /*
+       * ONE PASS, NOT ONE PASS PER PRODUCT — the same fix priceDrops() got,
+       * applied to the filter that says it shares priceDrops()' rule.
+       *
+       * The HAVING clause here was
+       *
+       *   HAVING MAX(e.minor) > (SELECT x.minor FROM eff AS x
+       *                           WHERE x.pid = e.pid
+       *                           ORDER BY x.seen DESC LIMIT 1)
+       *
+       * which SQLite re-evaluates for every group. Measured on production
+       * with wrangler d1 insights on 2026-12-31: this one statement read
+       * 873,316 rows in a rolling day across 119 calls — 7,339 rows PER CALL
+       * against the 875-row catalog_offer_price_history, the 256-row
+       * catalog_product_offer and the 236-row catalog_published_product it
+       * touches. Five times every row of every table it reads, to answer one
+       * yes-or-no question per product. It was 49.6% of every row this
+       * database read that day.
+       *
+       * priceDrops() was rewritten with window functions on 2026-12-29 and
+       * this was not, even though the comment above says in so many words
+       * that it is the same rule. One rule, two spellings, and only one of
+       * them was fixed.
+       *
+       * AND IT NOW AGREES WITH THE PAGE IN THE CASE THAT USED TO DIVIDE THEM.
+       * When a product's two most recent observations share an instant,
+       * ORDER BY seen DESC LIMIT 1 took ONE of them, arbitrarily. The page
+       * joins its "latest" CTE, which keeps BOTH, so a product the page lists
+       * as dropped could be absent from the drops FILTER depending on which
+       * tied row SQLite happened to pick. MIN(minor) among the latest-seen
+       * rows is what the page's join actually tests, so this is now the same
+       * question and not merely a similar one.
+       */
+      ranked AS (
+        SELECT pid, minor, seen,
+               MAX(seen)  OVER (PARTITION BY pid) AS max_seen,
+               MAX(minor) OVER (PARTITION BY pid) AS max_minor
+          FROM eff
       )
-      SELECT e.pid AS product_id
-        FROM eff AS e
-       GROUP BY e.pid
-      HAVING MAX(e.minor) > (
-        SELECT x.minor FROM eff AS x
-         WHERE x.pid = e.pid
-         ORDER BY x.seen DESC LIMIT 1
-      )
+      SELECT pid AS product_id
+        FROM ranked
+       WHERE seen = max_seen
+       GROUP BY pid
+      HAVING MAX(max_minor) > MIN(minor)
     ) AS dr ON dr.product_id = ${alias}.product_id`;
 
 /** One line of a product sitemap: the page, and when it last really changed. */
