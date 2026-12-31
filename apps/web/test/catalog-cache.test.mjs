@@ -355,9 +355,21 @@ test('EVERY PAGE THAT WENT 503 IN THE OUTAGE IS CACHED', async () => {
       first.log.length <= 18,
       `${path} costs ${first.log.length} statements cold — the ceiling is 18 (see INC-0015)`,
     );
+    /*
+     * ONE, because one is what a warm render actually needs: the cacheEpoch
+     * read that mints the key. It was 3 for `/` and 2 for `/products` until
+     * 2026-12-31, and the difference was priceDrops() — 7,344 rows a call,
+     * measured on production — running UNCACHED on the two busiest pages
+     * while /price-drops, which almost nobody opens, was the only route that
+     * cached it. The home page paid it TWICE per render, once for the badges
+     * and once for the strip.
+     *
+     * A ceiling of 1 means a new uncached read on any of these routes fails
+     * here rather than on the bill.
+     */
     assert.ok(
-      second.log.length <= 3,
-      `${path} costs ${second.log.length} statements warm — the ceiling is 3 (see INC-0015)`,
+      second.log.length <= 1,
+      `${path} costs ${second.log.length} statements warm — the ceiling is 1 (see INC-0015)`,
     );
     assert.ok(
       second.log.length < first.log.length,
