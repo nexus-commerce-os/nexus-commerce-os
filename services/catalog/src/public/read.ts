@@ -1204,18 +1204,42 @@ export class PublicCatalogue {
     /*
      * Availability is counted per STATE rather than grouped, because the
      * three states are predicates over several columns and "which bucket is
-     * this row in" is not a column SQLite can GROUP BY. Three cheap counts
-     * over an already-joined table, not three scans of the catalogue.
+     * this row in" is not a column SQLite can GROUP BY.
+     *
+     * ONE STATEMENT, NOT THREE. This loop ran one COUNT(*) per state and the
+     * comment above it claimed "three cheap counts over an already-joined
+     * table, not three scans of the catalogue". They were three statements,
+     * so they were three scans — each dragging the whole join stack with it:
+     * two LEFT JOINs onto the 1,024-row override table, the item-price
+     * subquery over the offers, and the availability subquery.
+     *
+     * Measured on production with wrangler d1 insights on 2026-12-31, the
+     * facet COUNT(*) family read about 524,000 rows in a rolling day at
+     * 3,454 to 3,461 rows per run against a 236-row published table. Three
+     * of those runs per facets() call were these.
+     *
+     * Conditional SUMs over ONE pass give the identical numbers: the three
+     * predicates are mutually exclusive, they are evaluated against the same
+     * rows the same WHERE clause selects, and nothing about the join changes.
+     * The zero-suppression below is preserved exactly — a state nobody is in
+     * is still absent from the list rather than present with a 0.
      */
+    const availabilityRow = await this.db
+      .prepare(
+        `SELECT ${Object.keys(AVAILABILITY_WHERE)
+          .map(
+            (state) => `SUM(CASE WHEN ${AVAILABILITY_WHERE[state]} THEN 1 ELSE 0 END) AS ${state}`,
+          )
+          .join(', ')}
+           FROM catalog_published_product
+           ${FILTER_JOINS(live, { ...need, stock: true })}
+          WHERE ${forAvailability.clause}`,
+      )
+      .bind(...forAvailability.bind)
+      .first<Record<string, unknown>>();
     const availability: { state: string; count: number }[] = [];
     for (const state of Object.keys(AVAILABILITY_WHERE)) {
-      const n = await count(
-        {
-          clause: `${forAvailability.clause} AND (${AVAILABILITY_WHERE[state]})`,
-          bind: forAvailability.bind,
-        },
-        { stock: true },
-      );
+      const n = exactInteger(availabilityRow?.[state] ?? 0, 'facet count');
       if (n > 0) availability.push({ state, count: n });
     }
 
