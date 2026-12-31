@@ -35,7 +35,22 @@ import { fileURLToPath } from 'node:url';
 const MIGRATIONS = fileURLToPath(new URL('../migrations-d1/', import.meta.url));
 const WATCHDOG = fileURLToPath(new URL('../src/automation/watchdog.ts', import.meta.url));
 
-/* Every `CHECK (kind IN (...))` in the directory, newest migration last. */
+/*
+ * Every `CHECK (kind IN (...))` ON THE ALERT TABLE, newest migration last.
+ *
+ * WHY THE TABLE NAME IS CHECKED AND NOT JUST THE COLUMN. This function used to
+ * take the last `kind IN (...)` anywhere in the newest migration, which is
+ * correct only while `catalog_alert` is the sole table with a column called
+ * `kind`. Migration 0025 adds `catalog_identity_alias.kind` — a completely
+ * unrelated enumeration of identifier kinds — and the old scan read THAT list
+ * as the alert constraint and reported a drift of every alert kind at once.
+ *
+ * A guard that fails whenever an unrelated table reuses a common column name
+ * is a guard that will be switched off. So the scan is now scoped to
+ * `CREATE TABLE` blocks whose name begins with `catalog_alert`, which is what
+ * the header above always meant by "the latest migration that rebuilds the
+ * table".
+ */
 function checkConstraints() {
   const found = [];
   for (const file of readdirSync(MIGRATIONS)
@@ -48,8 +63,18 @@ function checkConstraints() {
      * "proves" a drift that does not exist. Strip the comments first.
      */
     const code = sql.replace(/^\s*--.*$/gm, '');
-    const match = code.match(/CHECK\s*\(\s*kind\s+IN\s*\(([^)]*)\)/i);
-    if (match) found.push({ file, kinds: [...match[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]) });
+
+    /* Each CREATE TABLE block, paired with the name it creates. A block runs
+     * to the next CREATE TABLE or to end of file; the alert migrations create
+     * `catalog_alert_new` and rename it, so the prefix match covers both. */
+    for (const block of code.split(/(?=CREATE\s+TABLE)/i)) {
+      const named = block.match(/CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+([a-z_]+)/i);
+      if (!named || !named[1].toLowerCase().startsWith('catalog_alert')) continue;
+      const match = block.match(/CHECK\s*\(\s*kind\s+IN\s*\(([^)]*)\)/i);
+      if (match) {
+        found.push({ file, kinds: [...match[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]) });
+      }
+    }
   }
   return found;
 }

@@ -1,8 +1,9 @@
 # Applying migration 0025: the pre-flight, the steps, and the proof
 
-**Status: NOT APPLIED.** This runbook is written before the fact so the
-application is reproducible and so "it worked" can be checked against something
-rather than asserted.
+**Status: APPLIED 2026-12-31T08:44:13Z.** The execution record is §8, at the
+foot of this file. Everything above it was written *before* the fact, is
+unedited, and is what the execution was checked against — which is the only
+reason §8 proves anything.
 
 **Gated.** The approval says to apply 0025 *only after* the P0 observation
 window completes and recovery acceptance is satisfied. The window closes
@@ -184,3 +185,122 @@ Stage 1 is the schema alone. It does **not** authorize reconciliation: no
 identity is created, no alias is written, no product is merged and no redirect
 is served. The four conditionally approved pairs each require their dossier
 validated before any irreversible operation, and A3102016 stays quarantined.
+
+---
+
+## 8. The execution record, 2026-12-31
+
+Applied **2026-12-31T08:44:10Z → 08:44:22Z** (14:44 Bangladesh), by
+`claude-opus-5@migration-0025-runbook`. Ledger timestamp
+`2026-12-31T08:44:13.172Z`. Twelve seconds.
+
+### 8.1 The pre-flight, re-read rather than trusted
+
+Both hashes were recomputed from the file on disk immediately before applying,
+as §1 requires, and the git blob with them:
+
+| | runbook §1 | measured 2026-12-31 |
+|---|---|---|
+| bytes | 12,032 | **12,032** |
+| CRLF | — | **0** |
+| `file_sha256` | `10ef0c36…81819` | **identical** |
+| `statement_sha256` | `bc6bb48a…ef2be` | **identical** |
+| git blob | `fdc80a0c…8de62d` | **identical** |
+
+The file had not moved since the runbook was written.
+
+The §2 baseline, re-read from production (1,766 rows):
+
+| | §2, 30 Dec | 31 Dec, before | after |
+|---|---|---|---|
+| `identity_objects_present` | 0 | 0 | **2** |
+| `identity_id_column_present` | 0 | 0 | **1** |
+| products | 256 | 256 | **256** |
+| offers | 254 | 254 | **254** |
+| published rows | 236 | 236 | **236** |
+| price-history rows | 875 | 875 | **875** |
+| ledger rows | 24 | 24 | **25** |
+| live generation | 49 | 50 | **50** |
+
+The five preservation counts are **identical**. The two zeros became 2 and 1,
+which is the migration doing its one job. The ledger gained exactly one row:
+its own. Live generation had moved 49 → 50 overnight — the scheduled runner
+published, which is the system working, not drift; it did not move across the
+migration itself.
+
+**The zeros were proved, not assumed.** A `COUNT(*)` on an absent table reads 0
+in `sqlite_master` whether the table is missing or merely empty, so the
+pre-flight query deliberately also selected `COUNT(*) FROM
+catalog_product_identity`. It failed with `no such table` — which is the
+negative control: `identity_objects_present = 0` meant absence, and
+`CREATE TABLE IF NOT EXISTS` could not have been a silent no-op over a
+disagreeing schema.
+
+**The checkpoint.** A fresh Time Travel bookmark was taken immediately before
+applying, as §3 requires, replacing the stale one:
+
+```
+000008ba-00000004-00005152-ef4047a069eaf3a0c8343bb0108156fc
+```
+
+The dry run was read before the real run, and named one migration and the
+expected hash:
+
+```
+d1-migration-ledger: 1 migration(s) to apply to honesttotal-catalog-prod
+  would apply 0025_product_identity_registry.sql and record bc6bb48a38a7…
+```
+
+**What actually executes**, enumerated from the file rather than from the prose:
+two `CREATE TABLE`, four `CREATE INDEX`, one `ALTER TABLE … ADD COLUMN`, three
+`CREATE TRIGGER`. **Zero `INSERT`, `UPDATE` or `DELETE`** — which is why the
+preservation counts above could not have moved, and why the §3 reversal cannot
+lose anything. No index is created on `identity_id`, so `DROP COLUMN` remains
+available.
+
+### 8.2 The four proofs of §5
+
+**(a) The ledger agrees with the database, both directions.** `check` without
+`--allow-pending` (disk against snapshot) and `status --verify` (snapshot
+against database) both exit 0: *25 applied, 0 annotated, 0 pending, 0 drifted,
+0 absent*, and `snapshot matches the database`.
+
+**(b) The schema is what the migration says.** Two tables, three triggers, and
+the four declared indexes with SQLite's two automatic ones for the UNIQUE and
+PRIMARY KEY constraints:
+
+```
+table    catalog_identity_alias            trigger  identity_merge_target_live_insert
+table    catalog_product_identity          trigger  identity_merge_target_live_update
+index    identity_alias_by_identity        trigger  identity_retire_blocked_by_pointers
+index    identity_alias_confirmed_value    index    sqlite_autoindex_catalog_identity_alias_1
+index    identity_alias_quarantined        index    sqlite_autoindex_catalog_product_identity_1
+index    product_identity_merged
+```
+
+A twelfth name, `merchant_offer_identity`, also matches `%identity%` and is
+**not** from this migration — it is from `0001_catalog_init.sql`. Recorded
+because a reader counting rows in that output would otherwise count it as one
+of 0025's.
+
+**(c) Stage 1 seeded nothing.** `catalog_product_identity` 0 rows,
+`catalog_identity_alias` 0 rows, and `identity_id IS NOT NULL` on **0** of 256
+products.
+
+**(d) The site, by value.** Not status codes — the values themselves, each
+against what the same page served before the migration:
+
+| | before | after |
+|---|---|---|
+| home catalogue count | 219 products | **219 products** |
+| home categories | 24 | **24** |
+| AeroFit 2 Pro price | USD 109.99 | **USD 109.99** |
+| AeroFit 2 Pro availability | In stock | **In stock** |
+| `/price-drops` | 24 cards | **24 cards** |
+| `/products` page one | 48 cards | **48 cards** |
+
+### 8.3 What this still does not authorize
+
+§7 stands unchanged. The schema exists and is empty. No identity has been
+created, no alias written, no product merged, no redirect served. Stage 2
+remains gated on each dossier, and A3102016 stays quarantined.
