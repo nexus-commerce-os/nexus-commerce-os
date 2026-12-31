@@ -66,6 +66,8 @@ function stubCache() {
     },
     stats,
     keys: () => [...store.keys()],
+    /* So a test can assert what is IN an entry, not merely that one exists. */
+    body: (key) => store.get(key)?.body ?? '',
   };
 }
 
@@ -554,4 +556,162 @@ test('AN ABSURD OFFSET IS NOT A FREE CACHE KEY', async () => {
       `an unclamped offset reached the cache key: ${key}`,
     );
   }
+});
+
+/*
+ * ────────────────────────────────────────────────────────────────────────
+ * THE DROPS CACHE, added 2026-12-31 after priceDrops() — 7,344 rows a call
+ * measured on production, 63% of everything this database read — was found
+ * running UNCACHED on the home and listing pages while /price-drops, the
+ * route almost nobody opens, was the only one that cached it.
+ *
+ * The tests above already cover generation invalidation, price freshness,
+ * withdrawn offers, a broken cache, a corrupt entry and concurrent renders.
+ * These cover what the FIX itself newly risks, which is a different list.
+ * ────────────────────────────────────────────────────────────────────────
+ */
+
+/*
+ * Give one offer a falling price, so there is a real drop to find.
+ *
+ * TWO IMPORT RUNS, not one. The schema enforces one history row per offer
+ * per run — the first version of this helper wrote both observations under a
+ * single run id and the database refused it, which is the constraint doing
+ * exactly its job: a price history with two prices from one import is not a
+ * history, it is a contradiction.
+ */
+async function withADrop(db, { offerIndex = 1, from = 9900, to = 4900 } = {}) {
+  const offers = await db.prepare('SELECT id FROM catalog_merchant_offer ORDER BY id').all();
+  const offerId = offers.results[offerIndex].id;
+  let n = 0;
+  for (const [at, minor] of [
+    ['2026-11-20T00:00:00.000Z', from],
+    ['2026-11-27T00:00:00.000Z', to],
+  ]) {
+    const runId = `run-drop-${offerIndex}-${n}`;
+    await db
+      .prepare(
+        `INSERT INTO catalog_import_run
+           (id, merchant_id, source_feed, content_sha256, started_at, finished_at, status)
+         VALUES (?, 'nw', 'test:shopping:0000', ?, ?, ?, 'applied')`,
+      )
+      .bind(runId, `sha-${runId}`, at, at)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO catalog_offer_price_history
+           (id, offer_id, import_run_id, observed_at, list_price_minor, sale_price_minor, currency, availability)
+         VALUES (?, ?, ?, ?, ?, NULL, 'USD', 'in_stock')`,
+      )
+      .bind(`h-${offerIndex}-${n}`, offerId, runId, at, minor)
+      .run();
+    n += 1;
+  }
+  await db
+    .prepare('UPDATE catalog_merchant_offer SET list_price_minor = ? WHERE id = ?')
+    .bind(to, offerId)
+    .run();
+  return offerId;
+}
+
+test('TWO LIMITS OF ONE QUERY ARE TWO ENTRIES, not one that overwrites the other', async () => {
+  /*
+   * THE RISK THIS FIX INTRODUCES, and the only genuinely new one.
+   *
+   * The home page asks priceDrops() twice with DIFFERENT limits: 250, for
+   * the badge map that tells each card whether its price fell, and 8, for
+   * the strip at the top. Caching them was the fix; caching them under one
+   * key would be a bug that looks like a fix — the badges would be capped at
+   * 8 products, or the strip would try to render 250.
+   *
+   * They are separate keys, and this fails if anyone merges them.
+   */
+  const db = await catalogueWith(12);
+  await withADrop(db, { offerIndex: 1 });
+  await withADrop(db, { offerIndex: 2, from: 8800, to: 2200 });
+  const cache = stubCache();
+  globalThis.caches = cache.api;
+
+  await render({ CATALOG: db, ASSETS: assets() }, '/');
+  /* Decoded, because the key is a URL and the colon arrives as %3A. */
+  const keys = cache.keys().map((k) => decodeURIComponent(k));
+  const drops250 = keys.filter((k) => k.endsWith('/verifiedDrops'));
+  const drops8 = keys.filter((k) => k.endsWith('/home:drops8'));
+  assert.equal(drops250.length, 1, `the 250-limit entry is missing: ${keys.join(' ')}`);
+  assert.equal(drops8.length, 1, `the 8-limit entry is missing: ${keys.join(' ')}`);
+  assert.notEqual(drops250[0], drops8[0], 'both limits landed on one key');
+});
+
+test('A CACHED DROP IS STILL A NUMBER WHEN IT COMES BACK', async () => {
+  /*
+   * verifiedDrops() now returns a Map that has been through JSON. A Map does
+   * not survive JSON.stringify by itself — generationScopedMap spreads it to
+   * entries and rebuilds it — and a price that returns as the STRING "9900"
+   * formats as something else entirely. The warm render is the one that
+   * reads it back, so the warm render is what is checked.
+   */
+  const db = await catalogueWith(12);
+  await withADrop(db, { offerIndex: 1 });
+  const cache = stubCache();
+  globalThis.caches = cache.api;
+
+  const cold = await render({ CATALOG: db, ASSETS: assets() }, '/');
+  const warm = await render({ CATALOG: db, ASSETS: assets() }, '/');
+  assert.ok(
+    cache.keys().some((k) => k.includes('verifiedDrops')),
+    'precondition: it was cached',
+  );
+  /* The discriminating assertion: the warm page says what the cold page said. */
+  assert.match(cold, /99\.00/, 'precondition: the old price is shown as a struck-through figure');
+  assert.match(warm, /99\.00/, 'a cached drop lost its previous price on the way back');
+  assert.match(warm, /49\.00/, 'a cached drop lost its current price on the way back');
+});
+
+test('NO RENDERED HTML IS EVER PUT IN THE CACHE', async () => {
+  /*
+   * The rule the whole cache was designed around: every page carries a
+   * per-response CSP nonce, so caching HTML would serve one nonce to
+   * everybody for an hour — exactly the reuse a nonce exists to prevent.
+   * Data is cached; HTML is rendered fresh. This asserts it of every entry
+   * rather than trusting the comment that says so.
+   */
+  const db = await catalogueWith(12);
+  await withADrop(db, { offerIndex: 1 });
+  const cache = stubCache();
+  globalThis.caches = cache.api;
+  await render({ CATALOG: db, ASSETS: assets() }, '/');
+  await render({ CATALOG: db, ASSETS: assets() }, '/products');
+
+  const bodies = cache.keys().map((k) => cache.body(k));
+  assert.ok(bodies.length > 0, 'precondition: nothing was cached at all');
+  for (const [i, body] of bodies.entries()) {
+    assert.doesNotMatch(
+      body,
+      /<!DOCTYPE|<html|<script/i,
+      `cache entry ${i} contains rendered markup`,
+    );
+  }
+});
+
+test('THE NONCE IS STILL PER-RESPONSE WHEN THE DROPS COME FROM CACHE', async () => {
+  /*
+   * The same rule from the other side. Two warm renders, two different
+   * nonces: if a cached entry had carried the page, the second would echo
+   * the first one's nonce.
+   */
+  const db = await catalogueWith(12);
+  await withADrop(db, { offerIndex: 1 });
+  const cache = stubCache();
+  globalThis.caches = cache.api;
+  const env = { CATALOG: db, ASSETS: assets() };
+
+  await handleCatalogPage(new Request('https://honesttotal.com/'), env, 'nonce-alpha');
+  const second = await handleCatalogPage(
+    new Request('https://honesttotal.com/'),
+    env,
+    'nonce-bravo',
+  );
+  const html = await second.text();
+  assert.match(html, /nonce-bravo/, 'the second response did not carry its own nonce');
+  assert.doesNotMatch(html, /nonce-alpha/, 'a cached page served the first response nonce');
 });
