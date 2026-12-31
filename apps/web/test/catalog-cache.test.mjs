@@ -333,14 +333,31 @@ test('EVERY PAGE THAT WENT 503 IN THE OUTAGE IS CACHED', async () => {
      * suite with no cost axis, so this is the cost axis: a change that makes
      * a cold render cost more than this has to come and edit the number, in
      * a diff someone reads.
+     *
+     * THESE ARE THE MEASURED MAXIMA, WITH NO SLACK LEFT IN THEM. They were
+     * 22 and 5 against a measured 20 and 3 — two spare statements on each.
+     * Then the availability facet went from three serial COUNT(*)s to one
+     * conditional SUM and the drops filter stopped scanning five times, and
+     * /products fell to 18 cold and 2 warm. Two spare statements is exactly
+     * enough room for that whole saving to come back later unnoticed, which
+     * is the failure this test exists to prevent. A ceiling with slack in it
+     * is not a ceiling.
+     *
+     * Measured 2026-12-31: / is 11 cold and 3 warm, /products 18 and 2,
+     * /families and /categories 3 and 1, /price-drops 2 and 1. The numbers
+     * below are the maxima of those. Raising either is allowed; it just has
+     * to be deliberate and visible.
+     *
+     * The tightening is PR #284's, which made the same cost argument about
+     * the same facet before this branch existed.
      */
     assert.ok(
-      first.log.length <= 22,
-      `${path} costs ${first.log.length} statements cold — the ceiling is 22 (see INC-0015)`,
+      first.log.length <= 18,
+      `${path} costs ${first.log.length} statements cold — the ceiling is 18 (see INC-0015)`,
     );
     assert.ok(
-      second.log.length <= 5,
-      `${path} costs ${second.log.length} statements warm — the ceiling is 5 (see INC-0015)`,
+      second.log.length <= 3,
+      `${path} costs ${second.log.length} statements warm — the ceiling is 3 (see INC-0015)`,
     );
     assert.ok(
       second.log.length < first.log.length,

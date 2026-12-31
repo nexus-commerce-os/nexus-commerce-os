@@ -279,3 +279,112 @@ test('a state nobody is in is absent, not present with a zero', async () => {
     'a state with no products was reported anyway',
   );
 });
+
+/*
+ * THE FOURTH BUCKET, WHICH THE PANEL HAS NEVER SHOWN AND NEVER SHOULD.
+ *
+ * AVAILABILITY_WHERE holds three predicates, and they do NOT partition the
+ * catalogue:
+ *
+ *   in_stock      av.in_stock > 0
+ *   out_of_stock  av.in_stock = 0 AND av.out_of_stock > 0
+ *   unknown       av.stated = 0
+ *
+ * `Availability` has four values. A product whose offers all say `preorder`
+ * or `backorder` has stated > 0, so it is not unknown, and both counters at
+ * zero, so it is neither of the other two. It satisfies NONE of the three and
+ * has never been counted by any facet.
+ *
+ * That is the right behaviour — the panel offers the states it can filter by,
+ * and there is no preorder filter — but it is behaviour nobody had written
+ * down, so the facet counts quietly sum to LESS than the catalogue. The
+ * collapse from three COUNT(*)s to one conditional SUM preserves it exactly,
+ * and this test is here so that a later "tidy-up" adding an ELSE catch-all,
+ * or an assumption that the buckets add up, fails instead of shipping.
+ *
+ * PR #284 found this first, reaching it from a GROUP BY CASE where the fourth
+ * bucket appears as a null key. The conditional SUM reaches it by omission
+ * instead; either way the number has to be pinned.
+ */
+async function withPreorder() {
+  const db = createSqliteD1(SCHEMA);
+  await db
+    .prepare(
+      'INSERT INTO catalog_merchant (id, name, network, relationship, destination_url)' +
+        " VALUES ('northwind', 'Northwind', 'test', 'approved', 'https://northwind.invalid/shop')",
+    )
+    .run();
+  const states = ['in stock', 'in stock', 'out of stock', 'out of stock', 'preorder', 'backorder'];
+  const rows = states.map((availability, n) =>
+    product({
+      id: `SKU-${n}`,
+      title: `Fixture Thing ${n}`,
+      brand: 'Northwind',
+      price: `${10 + n}.00 USD`,
+      salePrice: '',
+      gtin: gtin12(String(60000000000 + n)),
+      mpn: `MPN-${n}`,
+      availability,
+      lastUpdated: AT,
+      productType: 'Home > Audio',
+    }),
+  );
+  await importFeedArchive(zipOf(buildFeed(rows)), new D1OfferStore(db), {
+    merchantId: 'northwind',
+    sourceFeed: 'test:northwind',
+    now: new Date(AT),
+  });
+  const published = await publishCatalogue(db, { now: new Date('2026-11-20T12:30:00.000Z') });
+  assert.equal(
+    published.rejected,
+    null,
+    `publication refused: ${JSON.stringify(published.rejected)}`,
+  );
+  return db;
+}
+
+test('a preorder product is published, and falls into none of the three facets', async () => {
+  const catalogue = new PublicCatalogue(await withPreorder());
+
+  /*
+   * THE PRECONDITION, ASSERTED. If preorder and backorder never published,
+   * the catalogue would hold four products and the facets would sum to four,
+   * and the real assertion below would pass while proving nothing at all.
+   */
+  const page = await catalogue.list(QUERY);
+  assert.equal(page.total, 6, 'the fourth-state products did not publish');
+
+  const facets = await catalogue.facets(QUERY);
+  assert.equal(facets.total, 6, 'the facet panel and the listing disagree on the catalogue');
+  const counted = facets.availability.reduce((total, row) => total + row.count, 0);
+
+  assert.deepEqual(
+    facets.availability.map((row) => row.state).sort(),
+    ['in_stock', 'out_of_stock'],
+    `the panel offered ${JSON.stringify(facets.availability)}`,
+  );
+  assert.equal(counted, 4, 'the three facets counted something other than the four they can name');
+  assert.equal(
+    page.total - counted,
+    2,
+    'the preorder and backorder products stopped being uncounted',
+  );
+});
+
+test('picking a state the panel offers returns exactly the number it offered', async () => {
+  /*
+   * The companion to the test above: the uncounted two must also be
+   * unreachable, or the panel would offer a count that does not match what
+   * clicking it returns.
+   */
+  const catalogue = new PublicCatalogue(await withPreorder());
+  const facets = await catalogue.facets(QUERY);
+  for (const row of facets.availability) {
+    const picked = await catalogue.list({ ...QUERY, availability: row.state });
+    assert.equal(
+      picked.total,
+      row.count,
+      `${row.state} offered ${row.count} and returned ${picked.total}`,
+    );
+  }
+});
