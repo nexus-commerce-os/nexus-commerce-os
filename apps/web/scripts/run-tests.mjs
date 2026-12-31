@@ -199,8 +199,26 @@ function emittedJsFiles(root) {
   return out;
 }
 
-console.log(`Running ${files.length} test files.`);
-const result = spawnSync(process.execPath, ['--test', ...files], {
+/*
+ * EXTRA FLAGS ARE FORWARDED TO `node --test`, AND THERE IS ONE REASON FOR IT.
+ *
+ * `node --test` runs one child process per file at os.availableParallelism()
+ * concurrency. Thirty-six of those need roughly two gigabytes, and on a
+ * machine that has not got it the run does not fail a test — it dies with
+ * "Committing semi space failed" and then `spawn UNKNOWN` for every
+ * remaining file, which reads exactly like thirty-six broken test files.
+ * `--test-concurrency=` is refused in NODE_OPTIONS, so there was no way to
+ * ask for fewer without editing this script.
+ *
+ * Nothing is forwarded by default, so CI and every ordinary `npm test` run
+ * are unchanged: `node scripts/run-tests.mjs --test-concurrency=3` is the
+ * whole feature, for a developer whose machine is short of memory.
+ */
+const extra = process.argv.slice(2);
+console.log(
+  `Running ${files.length} test files.${extra.length > 0 ? ` Extra flags: ${extra.join(' ')}` : ''}`,
+);
+const result = spawnSync(process.execPath, ['--test', ...extra, ...files], {
   cwd: packageRoot,
   stdio: 'inherit',
 });

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /verified-savings — what a saving has to survive before we count it.
@@ -24,6 +25,7 @@ export const metadata: Metadata = {
     'A saving counts only once confirmed: estimated and pending never reach the total. The four states, and why a number that can only rise is not evidence.',
   alternates: { canonical: '/verified-savings' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/verified-savings`,
     title: 'We refuse to count a saving until it is confirmed.',
@@ -31,6 +33,7 @@ export const metadata: Metadata = {
       'Estimated → Pending → Confirmed → Reversed. Only Confirmed reaches the total, so the number can fall as well as rise — which is what makes it evidence rather than marketing.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'We refuse to count a saving until it is confirmed.',
     description:

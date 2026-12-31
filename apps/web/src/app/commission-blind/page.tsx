@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /commission-blind — why money cannot reach the ranking.
@@ -33,6 +34,7 @@ export const metadata: Metadata = {
     'Commission is absent from the ranking input, not merely ignored by it. Sponsored placement stays walled off from organic results, and the rule is auditable.',
   alternates: { canonical: '/commission-blind' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/commission-blind`,
     title: 'The ranker is not allowed to know what we get paid.',
@@ -40,6 +42,7 @@ export const metadata: Metadata = {
       'Commission is absent from the ranking input, not merely ignored by it. A rule that depends on remembering to ignore something eventually fails.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'The ranker is not allowed to know what we get paid.',
     description:

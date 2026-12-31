@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE } from '@/lib/share';
 
 /*
  * /products — the informational catalog.
@@ -38,6 +39,7 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
   alternates: { canonical: null },
   openGraph: {
+    ...SHARE,
     type: 'website',
     url: `${BASE}/products`,
     title: 'HonestTotal',

@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { AgentPoint, AgentTerminal, SectionHead } from '@nexus/ui';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE } from '@/lib/share';
 
 /*
  * /for-developers — the API-first argument, moved off the home page.
@@ -37,6 +38,7 @@ export const metadata: Metadata = {
     'Every capability is designed as an API before it is a screen: structured offers, disclosure carried in the response, and no price served until it is verified. Designed, not yet built.',
   alternates: { canonical: '/for-developers' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/for-developers`,
     title: "Every capability is an API before it's a screen.",

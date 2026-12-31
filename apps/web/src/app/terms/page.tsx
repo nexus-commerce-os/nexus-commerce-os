@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /terms — the terms for a website and a waitlist, because that is all there is.
@@ -50,6 +51,7 @@ export const metadata: Metadata = {
     'What this site is, what it is not, what the waitlist commits you to, and what we do not promise. Short, because the site currently does one thing.',
   alternates: { canonical: '/terms' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/terms`,
     title: 'Terms for a website and a waitlist — because that is all there is.',
@@ -57,6 +59,7 @@ export const metadata: Metadata = {
       'No accounts, no purchases, no product. What you are agreeing to, who you are agreeing with, and what we deliberately do not claim.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'Terms for a website and a waitlist — because that is all there is.',
     description: 'Plain language, no invented company, no jurisdiction we cannot stand behind.',

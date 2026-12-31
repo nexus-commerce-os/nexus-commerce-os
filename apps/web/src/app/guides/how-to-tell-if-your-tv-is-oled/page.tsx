@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/how-to-tell-if-your-tv-is-oled — identification, not purchasing.
@@ -33,6 +34,7 @@ export const metadata: Metadata = {
     'The reliable way to identify an OLED television: find the exact model number and check the manufacturer’s specification. Why QLED is not OLED, and why the picture alone cannot prove it.',
   alternates: { canonical: '/guides/how-to-tell-if-your-tv-is-oled' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/how-to-tell-if-your-tv-is-oled`,
     title: 'Is your TV actually OLED?',
@@ -40,6 +42,7 @@ export const metadata: Metadata = {
       'One reliable method, several unreliable ones, and the naming confusion that causes most wrong answers.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'Is your TV actually OLED?',
     description: 'Find the model number, check the specification. Everything else is a hint.',

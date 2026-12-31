@@ -215,6 +215,15 @@ export async function handleCatalogApi(
 
   try {
     if (path === 'summary') return json(await catalogue.summary());
+    /*
+     * RAW, NOT NORMALISED, and that is the deliberate half of this split.
+     *
+     * The pages print `categoryLabel(...)` so a reader never sees "clip
+     * earbuds" beside "Smart Lock". This endpoint is a data surface: it
+     * serves the merchant's own wording, which is what is actually stored,
+     * so "preserve the original merchant data" still has somewhere to be
+     * true. test/category-taxonomy.test.mjs pins both halves.
+     */
     if (path === 'categories') return json({ categories: await catalogue.categories() });
     if (path === 'brands') {
       /*
@@ -258,6 +267,26 @@ export async function handleCatalogApi(
  * grow a hundredfold before a visitor could reach it by paging.
  */
 const MAX_OFFSET = 100_000;
+
+/*
+ * THE LISTING'S PAGE SIZE, MIRRORED FROM THE CATALOGUE SERVICE.
+ *
+ * DEFAULT_LIMIT and MAX_LIMIT are private to services/catalog's reader, and
+ * exporting them to translate a query parameter would widen that module's
+ * surface for one caller. They are copied here instead, and
+ * test/pagination.test.mjs parses both files and fails if the numbers ever
+ * disagree — the same guard design-tokens.test.mjs uses for the palette,
+ * and for the same reason: a silent copy is the risk, so the copy is
+ * checked rather than trusted.
+ */
+const LIST_PAGE_SIZE = 48;
+const LIST_MAX_PAGE_SIZE = 100;
+
+/** The page size a request will actually be served, given its `?limit=`. */
+function listLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return LIST_PAGE_SIZE;
+  return Math.min(LIST_MAX_PAGE_SIZE, Math.max(1, Math.floor(limit)));
+}
 
 function boundedOffset(value: number | undefined): number | undefined {
   if (value === undefined) return undefined;
@@ -313,6 +342,27 @@ function queryFrom(url: URL): ListQuery {
    * the guess back in by the front door.
    */
   const currency = url.searchParams.get('currency');
+  /*
+   * `?page=2` MEANT NOTHING AND SAID NOTHING. Measured 2026-12-30: the
+   * listing pages with `?offset=`, so a visitor or a crawler that guessed
+   * `?page=2` — the commonest pagination parameter on the web — was served
+   * page one at an address that promised page two, with no redirect and no
+   * error. Silently wrong is the worst of the three available answers.
+   *
+   * It is translated rather than supported as a second URL shape: the links
+   * this site writes still use `?offset=`, the canonical of every listing
+   * page is still /products, and `?page=` is only ever an inbound guess.
+   *
+   * `offset` wins when both are present, because that is the form our own
+   * markup emits and a hand-typed page number should not override a link
+   * the visitor actually clicked.
+   */
+  const pageParam = number('page');
+  const fromPage =
+    pageParam === undefined || !Number.isFinite(pageParam) || pageParam < 2
+      ? undefined
+      : Math.floor(pageParam - 1) * listLimit(number('limit'));
+
   return {
     category: url.searchParams.get('category'),
     brand: url.searchParams.get('brand'),
@@ -330,7 +380,7 @@ function queryFrom(url: URL): ListQuery {
      * honest answer is "no results" either way, so the cap changes nothing a
      * visitor could observe and removes a way to mint keys.
      */
-    offset: boundedOffset(number('offset')),
+    offset: boundedOffset(number('offset') ?? fromPage),
     /*
      * One resolver, shared with the menu. An unknown `?sort=` value falls back
      * rather than erroring — a URL someone typed wrong should still show the
@@ -512,7 +562,7 @@ export async function handleCatalogPage(
     if (isCategories) {
       const generation = await catalogue.cacheEpoch();
       const [categories, uncategorised] = await Promise.all([
-        generationScoped('categories', generation, () => catalogue.categories()),
+        generationScoped('categories', generation, () => categoriesForDisplay(catalogue)),
         generationScoped('uncategorised', generation, () => catalogue.uncategorised()),
       ]);
       return page(
@@ -633,7 +683,7 @@ export async function handleCatalogPage(
           generationScoped(`list:${signature}`, generation, () =>
             catalogue.list({ ...query, limit: query.limit ?? 48 }),
           ),
-          generationScoped('categories', generation, () => catalogue.categories()),
+          generationScoped('categories', generation, () => categoriesForDisplay(catalogue)),
           generationScoped('brands', generation, () => catalogue.brands()),
           generationScoped('deliveredTotals', generation, () => catalogue.deliveredTotals()),
           /*
@@ -804,7 +854,7 @@ export async function handleCatalogPage(
      * be able to rescue. Skipping the read made that case unreachable by
      * construction, which is the quietest kind of unreachable.
      */
-    const detailCategories = await catalogue.categories();
+    const detailCategories = await categoriesForDisplay(catalogue);
 
     /*
      * One query for this product and its siblings together: the detail page
@@ -1223,7 +1273,7 @@ async function categoryPage(
   catalogue: PublicCatalogue,
   nonce: string,
 ): Promise<Response> {
-  const categories = await catalogue.categories();
+  const categories = await categoriesForDisplay(catalogue);
   const eligible = eligibleCategories(categories);
   const here = eligible.find((category) => category.slug === slug);
   if (here === undefined) {
@@ -1459,6 +1509,55 @@ const HOME_META: PageMeta = {
   description:
     'A price comparison that records what merchants publish, shows the dates it saw them, and never lets a commission change where a product ranks.',
   canonical: `${ORIGIN}/`,
+  /*
+   * THE HOME PAGE DESCRIBED ITSELF TO NOBODY. /products carries an ItemList
+   * and a BreadcrumbList, a product page carries Product and
+   * BreadcrumbList, and the one page every link on the internet points at
+   * emitted no structured data at all — measured 2026-12-30
+   * (PREMIUM-4.5-AUDIT.md §5).
+   *
+   * WHAT IS CLAIMED HERE IS DELIBERATELY SMALL. A WebSite with a search
+   * action that genuinely works, and an Organization that is the name, the
+   * address of the site and its own logo. No rating, no review count, no
+   * employee count, no founding date, no sameAs: every one of those is a
+   * fact a search engine will display beside our name, and we have none of
+   * them to give that would be true.
+   *
+   * No ranking claim is being made for this. Structured data is how a page
+   * states what it is in a form a machine can read; whether any engine does
+   * anything with it is not something this repository can measure, and
+   * PREMIUM-4.5-AUDIT.md §5 says so in the same words.
+   */
+  structuredData: [
+    jsonLd({
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: SITE_NAME,
+      url: `${ORIGIN}/`,
+      /*
+       * The query parameter is the one the catalogue actually reads —
+       * queryFrom() takes `q` — so this describes a search that works
+       * rather than one that would 404 the moment anybody followed it.
+       */
+      potentialAction: {
+        '@type': 'SearchAction',
+        target: {
+          '@type': 'EntryPoint',
+          urlTemplate: `${ORIGIN}/products?q={search_term_string}`,
+        },
+        'query-input': 'required name=search_term_string',
+      },
+    }),
+    jsonLd({
+      '@context': 'https://schema.org',
+      '@type': 'Organization',
+      name: SITE_NAME,
+      url: `${ORIGIN}/`,
+      logo: `${ORIGIN}/icon.svg`,
+      description:
+        'A price comparison that ranks by the total a buyer pays and never lets commission change the order.',
+    }),
+  ],
 };
 
 const DROPS_META: PageMeta = {
@@ -1559,7 +1658,7 @@ function dropGrid(drops: readonly DropRow[], images: ReadonlyMap<string, string>
   const dropCards = drops
     .map((drop) => {
       const pct = Math.round(((drop.previousMinor - drop.currentMinor) / drop.previousMinor) * 100);
-      const media = productImage(images.get(drop.slug) ?? null, drop.slug, 480);
+      const media = productImage(images.get(drop.slug) ?? null, drop.slug, 480, false, SIZES.card);
       const was = money({ amountMinor: drop.previousMinor, currency: drop.currency });
       const now = money({ amountMinor: drop.currentMinor, currency: drop.currency });
       return (
@@ -1649,6 +1748,31 @@ function listMeta(
    */
   const filtered =
     url.searchParams.has('q') || FILTER_PARAMS.some((name) => url.searchParams.has(name));
+  /*
+   * PAGE TWO IS NOT PAGE ONE, AND MUST NOT DESCRIBE ITSELF AS IT.
+   *
+   * The canonical of every listing page is /products — deliberately, so the
+   * crawl budget goes to one page, and every product is in the sitemap
+   * anyway. But the ItemList was emitted on EVERY page, so
+   * /products?offset=48 shipped structured data listing products 49 to 60
+   * under a canonical that says it is the page showing products 1 to 48.
+   * That is not a thin page; it is a page whose machine-readable
+   * description contradicts its own canonical.
+   *
+   * So the structured data belongs to the first page only, which is the
+   * page the canonical actually names.
+   */
+  const paged =
+    (boundedOffset(Number(url.searchParams.get('offset'))) ?? 0) > 0 ||
+    Number(url.searchParams.get('page') ?? 1) > 1;
+  /*
+   * AN EMPTY LISTING IS NEVER INDEXABLE. `?offset=9999` answered 200 with no
+   * products, no noindex and a canonical pointing at a page that is full —
+   * a crawler is entitled to treat that as a soft 404 against the whole
+   * listing. A zero-result filtered view was already noindex by the rule
+   * above; this covers the unfiltered ones.
+   */
+  const empty = items.length === 0 && summary.products > 0;
   const counted =
     summary.products === 0
       ? 'No products are published yet.'
@@ -1672,36 +1796,37 @@ function listMeta(
    * describing a search result as though it were a catalogue section is
    * the kind of structured data that earns a manual action.
    */
-  const structuredData = filtered
-    ? []
-    : [
-        jsonLd({
-          '@context': 'https://schema.org',
-          '@type': 'BreadcrumbList',
-          itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'Products', item: `${ORIGIN}/products` },
-          ],
-        }),
-        jsonLd({
-          '@context': 'https://schema.org',
-          '@type': 'ItemList',
-          name: 'Published products',
-          numberOfItems: items.length,
-          itemListOrder: 'https://schema.org/ItemListUnordered',
-          itemListElement: items.map((item, index) => ({
-            '@type': 'ListItem',
-            position: index + 1,
-            url: `${ORIGIN}/products/${item.slug}`,
-          })),
-        }),
-      ];
+  const structuredData =
+    filtered || paged || empty
+      ? []
+      : [
+          jsonLd({
+            '@context': 'https://schema.org',
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Products', item: `${ORIGIN}/products` },
+            ],
+          }),
+          jsonLd({
+            '@context': 'https://schema.org',
+            '@type': 'ItemList',
+            name: 'Published products',
+            numberOfItems: items.length,
+            itemListOrder: 'https://schema.org/ItemListUnordered',
+            itemListElement: items.map((item, index) => ({
+              '@type': 'ListItem',
+              position: index + 1,
+              url: `${ORIGIN}/products/${item.slug}`,
+            })),
+          }),
+        ];
 
   return {
     title: 'Products',
     description: `${counted} Every price is one a merchant has published, with the delivered cost stated or honestly marked unknown.`,
     canonical: `${ORIGIN}/products`,
     structuredData,
-    noindex: filtered,
+    noindex: filtered || empty,
   };
 }
 
@@ -1862,6 +1987,85 @@ function clampTitle(value: string, max: number): string {
   return `${(headBreak > headBudget * 0.5 ? head.slice(0, headBreak) : head).trimEnd()} … ${tail}`;
 }
 
+/*
+ * THE BRAND, DECLARED IN THE DOCUMENT HEAD.
+ *
+ * Measured on production 2026-12-30 03:30Z and recorded in
+ * PREMIUM-4.5-AUDIT.md §1: /favicon.ico, /apple-touch-icon.png and
+ * /manifest.webmanifest all answered 404, and no page carried a rel="icon"
+ * at all. Every tab showed the browser's default glyph and every saved
+ * shortcut showed a screenshot of the page.
+ *
+ * The files these point at are committed under public/ and rendered from one
+ * set of coordinates by scripts/brand/render-brand-assets.py.
+ *
+ * THE SVG IS LISTED FIRST ON PURPOSE. A browser that understands
+ * image/svg+xml takes it and never asks for the .ico; the .ico line exists
+ * for the ones that do not, and for the address-bar and bookmark surfaces
+ * that still want a bitmap.
+ *
+ * theme-color is given twice, keyed on the scheme, because this site has two
+ * real themes. A single value would paint the mobile browser's chrome jade
+ * for a visitor who chose light.
+ */
+const BRAND_HEAD =
+  `<link rel="icon" href="/icon.svg" type="image/svg+xml">\n` +
+  `<link rel="icon" href="/favicon.ico" sizes="48x48 32x32 16x16">\n` +
+  `<link rel="apple-touch-icon" href="/apple-touch-icon.png">\n` +
+  `<link rel="manifest" href="/manifest.webmanifest">\n` +
+  `<meta name="theme-color" media="(prefers-color-scheme:light)" content="#fafaf5">\n` +
+  `<meta name="theme-color" media="(prefers-color-scheme:dark)" content="#092c25">`;
+
+/*
+ * THE SHARING CARD IS OURS, NOT A PRODUCT PHOTOGRAPH, and that is a licensing
+ * decision rather than a design one.
+ *
+ * We are permitted to display an authorised merchant's photograph on this
+ * site through its proxy. An og:image is different in kind: the platform that
+ * reads it FETCHES AND RE-HOSTS the bytes on its own domain, which is
+ * republication somewhere we have no permission for. "Do not treat access to
+ * an image URL as permission to republish it" is the standing rule, and a
+ * social preview is exactly the case it is about.
+ *
+ * So every page shares the same original brand card. It states the name, the
+ * promise and the one rule — and no product, no price, no merchant and no
+ * count, because a committed PNG cannot be kept in step with a live
+ * catalogue and INC-0009 is what happens when a static surface tries.
+ *
+ * twitter:card is summary_large_image, matching the 1200x630 the file
+ * actually is. It said `summary` before, which asks for a small square crop:
+ * the card we now have would have been centre-cropped to the middle of the
+ * wordmark.
+ */
+const SHARE_IMAGE = `${ORIGIN}/og-default.png`;
+const SHARE_CARD =
+  `<meta property="og:image" content="${SHARE_IMAGE}">\n` +
+  `<meta property="og:image:type" content="image/png">\n` +
+  `<meta property="og:image:width" content="1200">\n` +
+  `<meta property="og:image:height" content="630">\n` +
+  `<meta property="og:image:alt" content="${SITE_NAME} — Save first. We earn later. Commission never changes the order.">\n` +
+  `<meta name="twitter:card" content="summary_large_image">\n` +
+  `<meta name="twitter:image" content="${SHARE_IMAGE}">\n` +
+  `<meta name="twitter:image:alt" content="${SITE_NAME} — Save first. We earn later.">`;
+
+/*
+ * The mark beside the wordmark, inline rather than an <img>.
+ *
+ * It is about 400 bytes and it is on every page, so a request for it would be
+ * a round trip per visit to draw something smaller than the HTTP headers that
+ * fetched it. Inline, it also inherits the page's colours and needs no
+ * second CSP source.
+ *
+ * aria-hidden: the anchor it sits in already says "HonestTotal". Letting the
+ * mark announce the name too would read the brand twice to a screen reader.
+ */
+const BRAND_MARK =
+  `<svg class="ht-mark" viewBox="0 0 32 32" width="26" height="26" aria-hidden="true" focusable="false">` +
+  `<path d="M11.5 6.5h9l7 7.5h-23z" fill="#e4f2eb"/>` +
+  `<path d="M4.5 14h23L16 26.5z" fill="#079669"/>` +
+  `<path d="M11.1 14 16 26.5M20.9 14 16 26.5" stroke="#0e3a30" stroke-width=".7" fill="none"/>` +
+  `</svg>`;
+
 function page(body: string, nonce: string, status: number, meta: PageMeta): Response {
   /*
    * The site name is attached AFTER the trim, never trimmed with it. Trimming
@@ -1883,17 +2087,19 @@ function page(body: string, nonce: string, status: number, meta: PageMeta): Resp
 <title>${escapeHtml(title)}</title>
 <meta name="description" content="${escapeHtml(description)}">
 <link rel="canonical" href="${escapeHtml(meta.canonical)}">
+${BRAND_HEAD}
 ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''}<meta property="og:type" content="website">
 <meta property="og:site_name" content="${SITE_NAME}">
 <meta property="og:title" content="${escapeHtml(title)}">
 <meta property="og:description" content="${escapeHtml(description)}">
 <meta property="og:url" content="${escapeHtml(meta.canonical)}">
-<meta name="twitter:card" content="summary">
+${SHARE_CARD}
 <style nonce="${nonce}">${STYLE}</style>
 <script nonce="${nonce}">${THEME_BOOT}</script>${structured}
 </head><body>
+<a class="ht-skip" href="#main-content">Skip to content</a>
 <header class="ht-top">
-  <a class="ht-brand" href="/">HonestTotal</a>
+  <a class="ht-brand" href="/">${BRAND_MARK}<span>HonestTotal</span></a>
   <nav class="ht-nav" aria-label="Main">${navLinks(meta.canonical)}<button type="button" class="ht-theme" id="ht-theme" aria-label="Switch between light and dark" title="Light / dark">◐</button></nav>
 </header>
 <main class="ht-main" id="main-content">${body}</main>
@@ -2140,8 +2346,16 @@ ${DARK_TOKENS_RULE}
 body{margin:0;background:var(--paper);color:var(--ink);font:var(--fs-base)/1.6 var(--sans);-webkit-font-smoothing:antialiased}
 a{color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+/* The first thing in the tab order, and invisible until it has focus. The
+   header carries a brand link, six navigation links and a theme control, so
+   a keyboard visitor crossed eight stops before reaching the catalogue on
+   every page. It is positioned rather than clipped off-screen so that it
+   lands in a predictable place when it appears. */
+.ht-skip{position:absolute;left:12px;top:-60px;z-index:50;padding:11px 16px;border-radius:10px;background:var(--accent);color:#06281c;font-weight:650;text-decoration:none;box-shadow:var(--e2);transition:top var(--speed)}
+.ht-skip:focus{top:12px}
 .ht-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 20px;background:var(--card);border-bottom:1px solid var(--line);box-shadow:var(--e1);position:sticky;top:0;z-index:20;flex-wrap:wrap}
-.ht-brand{font-weight:700;text-decoration:none;font-size:var(--fs-xl);letter-spacing:-.02em;color:var(--ink)}
+.ht-brand{display:inline-flex;align-items:center;gap:9px;font-weight:700;text-decoration:none;font-size:var(--fs-xl);letter-spacing:-.02em;color:var(--ink)}
+.ht-mark{flex:none;display:block}
 .ht-nav{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .ht-nav a{padding:7px 11px;border-radius:9px;text-decoration:none;color:var(--muted);font-size:var(--fs-md);font-weight:500;transition:color var(--speed),background var(--speed)}
 .ht-nav a:hover{color:var(--ink);background:var(--accent-wash)}
@@ -2653,6 +2867,97 @@ export const IMAGE_HOSTS: readonly string[] = ['cdn.shopify.com'];
  */
 const IMAGE_VARIANTS: readonly number[] = [240, 480, 960];
 
+/*
+ * WHAT EACH PHOTOGRAPH IS ACTUALLY DISPLAYED AT, measured against the rules
+ * in STYLE rather than guessed, because a `sizes` that is wrong is worse than
+ * no `sizes` at all: the browser believes it.
+ *
+ * The proxy renders three widths — 240, 480 and 960 — so these values decide
+ * which one a device asks for. Every one is rounded UP from the measured box,
+ * never down: an over-request costs bytes, an under-request costs a blurred
+ * product photograph, and this is a shopping site.
+ *
+ * Before this existed every <img> named a single width and every device got
+ * it. The product page was the expensive one: the hero asked for 960 and is
+ * displayed in a 340px column (`.ht-head-media` is
+ * `minmax(0,340px) minmax(0,1fr)`, the figure takes 14px of padding each
+ * side), so an ordinary desktop downloaded roughly three times the pixels it
+ * could draw — on the image that decides that page's Largest Contentful
+ * Paint.
+ */
+/*
+ * A CANDIDATE LIST IS CAPPED PER SURFACE, and that cap is the part that keeps
+ * this change from backfiring.
+ *
+ * `srcset` hands the choice to the browser, which multiplies the CSS box by
+ * the device pixel ratio and takes the smallest candidate at least that
+ * large. Offer all three widths on a listing card and a 3x phone computes
+ * 47vw of 414px = 194px, times three = 583, and downloads the 960 — for a
+ * tile under two centimetres wide. The markup it replaced asked for a flat
+ * 480, so "responsive" would have made that device's listing page heavier,
+ * not lighter.
+ *
+ * So each surface offers at most about twice its largest drawn box. Bytes are
+ * not what the free tier meters — Cloudflare does not charge for them, and
+ * the request count is unchanged because a browser still fetches one image
+ * per slot — but they are what a phone on a slow connection pays in Largest
+ * Contentful Paint.
+ */
+const SIZES = {
+  /*
+   * `.ht-grid` is `repeat(auto-fill,minmax(248px,1fr))` with a 16px gap in a
+   * 1080px content box, which is three columns beside the filter sidebar and
+   * four without it: about 258px either way. Under 760px the grid is forced
+   * to two columns, so roughly half the viewport less the padding and gap.
+   */
+  card: { sizes: '(max-width:760px) 47vw, (max-width:1000px) 32vw, 270px', widths: [240, 480] },
+  /*
+   * `.ht-hero` is the 340px column less 14px of padding on each side. Under
+   * 760px it goes full width capped at 420px, again less its padding.
+   */
+  /*
+   * No 240 candidate: the smallest box this is ever drawn in is 90vw of a
+   * 320px phone, which is 288 CSS pixels, so a 240 would never be chosen
+   * and listing it would only widen the attribute.
+   */
+  hero: { sizes: '(max-width:760px) min(392px,90vw), 312px', widths: [480, 960] },
+  /*
+   * `.ht-tile-lead` is the wider half of the two-column `.ht-stage`
+   * (`minmax(0,1fr) minmax(0,1.05fr)`), and the tile takes 9% padding. The
+   * stage collapses to one column at 980px.
+   */
+  stageLead: {
+    sizes: '(max-width:760px) 92vw, (max-width:980px) 90vw, 46vw',
+    widths: [240, 480, 960],
+  },
+  /* Three `.ht-thumb` across `.ht-stage-strip`, inside that same column. */
+  stageThumb: { sizes: '(max-width:760px) 29vw, (max-width:980px) 30vw, 15vw', widths: [240, 480] },
+  /*
+   * `.ht-cats` is four tiles across, three under 980px, and under 760px it
+   * becomes a horizontal scroller whose items are `flex:0 0 46%`.
+   */
+  categoryTile: {
+    sizes: '(max-width:760px) 46vw, (max-width:980px) 31vw, 23vw',
+    widths: [240, 480],
+  },
+} as const;
+
+/** The widths this surface offers, as a srcset candidate list. */
+function srcsetFor(slug: string, widths: readonly number[]): string {
+  const path = `/img/${encodeURIComponent(slug)}`;
+  /*
+   * Filtered against IMAGE_VARIANTS, not merely interpolated. The proxy
+   * refuses any other width — measured: 160, 320, 640 and 1280 all 404 — so
+   * a candidate it will not render is a broken image the browser may well
+   * choose, and the one that chooses it is the high-density device we were
+   * trying to serve.
+   */
+  return widths
+    .filter((width) => IMAGE_VARIANTS.includes(width))
+    .map((width) => `${path}?w=${width} ${width}w`)
+    .join(', ');
+}
+
 function productImage(
   url: string | null,
   slug: string,
@@ -2667,6 +2972,30 @@ function productImage(
    * image is a Worker request against an account-wide 100,000 a day.
    */
   eager = false,
+  /**
+   * The box this photograph is drawn in, as a CSS `sizes` list. Defaults to
+   * the single width the caller asked for, which is what every call site did
+   * before `SIZES` existed and is still right for a fixed-size tile.
+   */
+  surface: { sizes: string; widths: readonly number[] } = {
+    sizes: `${sizePx}px`,
+    widths: IMAGE_VARIANTS,
+  },
+  /**
+   * ALT IS EMPTY BY DEFAULT, and that is the correct default here rather
+   * than a gap.
+   *
+   * Nearly every photograph on this site sits inside a link that already
+   * carries the product's name — as its own text, as an `aria-label`, or
+   * beside an `aria-hidden` media link. Giving those an alt repeats the
+   * title to a screen reader for no added meaning, which is the failure
+   * mode alt text is usually blamed for.
+   *
+   * The product page's hero is the exception and passes one: it is the
+   * single large representation of the thing being sold, and a reader who
+   * cannot see it should be told what it is and where it came from.
+   */
+  alt = '',
 ): string {
   if (url === null || url === '') return '';
   /*
@@ -2702,8 +3031,17 @@ function productImage(
    * high-density screen still has pixels to use.
    */
   const variant = IMAGE_VARIANTS.find((size) => size >= sizePx) ?? IMAGE_VARIANTS.at(-1);
+  /*
+   * `src` is kept beside `srcset`, not replaced by it. A browser that
+   * understands srcset ignores src entirely; one that does not — and the
+   * social and preview crawlers that read this markup are the real
+   * population here — still gets a usable photograph instead of a broken
+   * image box.
+   */
   return (
-    `<img src="/img/${encodeURIComponent(slug)}?w=${variant}" alt=""` +
+    `<img src="/img/${encodeURIComponent(slug)}?w=${variant}" ` +
+    `srcset="${srcsetFor(slug, surface.widths)}" sizes="${surface.sizes}" ` +
+    `alt="${escapeHtml(alt)}"` +
     `${eager ? ' loading="eager" fetchpriority="high"' : ' loading="lazy"'} decoding="async" ` +
     `width="${sizePx}" height="${sizePx}">`
   );
@@ -2868,7 +3206,21 @@ function rankingRules(): string {
     `<h2 id="ht-rank-h">How we rank</h2>` +
     `<ul>${rules
       .map(
-        (rule) => `<li><strong>${escapeHtml(rule.claim)}</strong> ${escapeHtml(rule.detail)}</li>`,
+        /*
+         * AN EM DASH, NOT A SPACE, between the claim and what follows it.
+         *
+         * `<strong>claim</strong> detail` renders as one sentence with no
+         * punctuation in it, and on 2026-12-30 three of these five read as
+         * run-ons on the live home page: "Commission is not an input to
+         * ranking it is not among the things a sort can be ordered by."
+         * (PREMIUM-4.5-AUDIT.md §4, confirmed byte by byte with od -c.)
+         *
+         * The dash rather than a full stop because the second half is a
+         * gloss on the first, not a new statement — and rather than a comma
+         * because two of the five already contain commas of their own.
+         */
+        (rule) =>
+          `<li><strong>${escapeHtml(rule.claim)}</strong> — ${escapeHtml(rule.detail)}</li>`,
       )
       .join('')}</ul>` +
     `<p class="ht-meta"><a href="/how-we-rank">The longer version, with the rules in full</a></p>` +
@@ -2989,7 +3341,7 @@ ${rankingRules()}
 function heroStage(items: readonly PublishedProduct[], drops: VerifiedDrops): string {
   if (items.length === 0) return '';
   const [lead, ...others] = items;
-  const leadMedia = productImage(lead.imageUrl, lead.slug, 960, true);
+  const leadMedia = productImage(lead.imageUrl, lead.slug, 960, true, SIZES.stageLead);
   if (leadMedia === '') return '';
   const cut = dropBadge(lead.slug, drops);
   /*
@@ -3023,7 +3375,7 @@ function heroStage(items: readonly PublishedProduct[], drops: VerifiedDrops): st
         : `<ul class="ht-stage-strip">${others
             .map((item) => {
               /* Above the fold like the lead, so eager like the lead. */
-              const media = productImage(item.imageUrl, item.slug, 240, true);
+              const media = productImage(item.imageUrl, item.slug, 240, true, SIZES.stageThumb);
               if (media === '') return '';
               return `<li><a class="ht-thumb" href="/products/${encodeURIComponent(item.slug)}"
                 aria-label="${escapeHtml(item.title)}">${media}</a></li>`;
@@ -3051,11 +3403,125 @@ function heroStage(items: readonly PublishedProduct[], drops: VerifiedDrops): st
  * "headphone", because the catalogue says headphone and inventing an "s"
  * would be this function deciding what the merchant meant.
  */
+/*
+ * TERMS WHOSE CAPITALISATION CARRIES MEANING, and must survive title-casing.
+ *
+ * Without this list "PoE Cameras" becomes "Poe Cameras", "RoboVac" becomes
+ * "Robovac" and "TTshop" becomes "Ttshop" — a normaliser that tidies the
+ * casing of nine categories by corrupting the five that were already right.
+ *
+ * Consulted ONLY for a word that arrives entirely lower case — anything
+ * already carrying a capital is left alone before this map is reached. In
+ * practice that means slugs: a category with no stored name arrives as
+ * "poe-cameras", and without this it would be drawn as "Poe Cameras".
+ *
+ * Every entry is a term that appears in the live catalogue or in a
+ * merchant's own naming. This is not a general dictionary and should not
+ * become one.
+ */
+const EXACT_CASE: readonly string[] = [
+  'PoE',
+  'RoboVac',
+  'TTshop',
+  'eufy',
+  'AnkerWork',
+  'MACH',
+  'USB',
+  'USB-C',
+  'HDMI',
+  'ANC',
+  'LED',
+  'OLED',
+  'SSD',
+  'TV',
+  'HD',
+  '4K',
+  'Wi-Fi',
+  'NVR',
+  'PTZ',
+];
+
+const EXACT_CASE_BY_LOWER = new Map(EXACT_CASE.map((term) => [term.toLowerCase(), term]));
+
+/* Words that stay lowercase inside a title, but not at the start of one. */
+const MINOR_WORDS = new Set(['a', 'an', 'and', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'with']);
+
+/**
+ * A category name as a reader should see it.
+ *
+ * WHY THIS EXISTS. `catalog_category.name` is whatever the merchant called
+ * the category, and the live table holds both "Smart Lock" and "clip
+ * earbuds" — measured 2026-12-30, 25 rows, 9 of them lowercase. The home
+ * page's tiles were the ONLY surface that title-cased them. The category
+ * page's own <h1>, its <title>, its breadcrumb, its JSON-LD, the hub list,
+ * the filter panel, the selected-filter chips and the "also in" line on a
+ * product page all printed the raw value, so the site showed "Clip Earbuds"
+ * on one page and "clip earbuds" on the page that tile linked to.
+ *
+ * WHAT THIS DELIBERATELY DOES NOT DO. It does not rename, merge, split or
+ * hide a category, and it never touches a slug — every URL that worked
+ * before this still resolves to the same page. "TTshop earbuds" is a
+ * merchant's internal channel name and "Series 7" is a product line rather
+ * than a category, and both are left exactly as they are: deciding they
+ * should be called something else is a taxonomy judgement with commercial
+ * consequences, not a formatting one, and it belongs to a human.
+ *
+ * The stored value is untouched. This is a display rule, applied on the way
+ * out, so the merchant's original wording remains the thing in the database.
+ */
 function categoryLabel(name: string): string {
-  return name
-    .split(/([ -]+)/)
-    .map((part) => (part === '' ? part : part[0].toUpperCase() + part.slice(1)))
+  /*
+   * A SLUG STANDING IN FOR A MISSING NAME. `categories()` selects
+   * `COALESCE(c.name, effective_category)`, so a category with no row in
+   * catalog_category arrives here as its own slug and would otherwise be
+   * drawn as "Video-Doorbell". Only an all-lowercase, hyphen-joined value
+   * qualifies, which is what a slug is and what a human-written name is not.
+   */
+  const slugShaped = /^[a-z0-9]+(?:[-/][a-z0-9]+)+$/.test(name);
+  /*
+   * A nested slug is shown by its LEAF. `Home > poe cameras` publishes as
+   * `home/poe-cameras`, and the parent is already the page you came from —
+   * drawing the tile as "Home/poe cameras" states the path rather than the
+   * category. The slug itself is untouched; only the label loses the stem.
+   */
+  const readable = slugShaped ? (name.split('/').at(-1) ?? name).replace(/-/g, ' ') : name;
+  const words = readable.split(/(\s+)/).filter((part) => part !== '');
+
+  return words
+    .map((word, index) => {
+      if (/^\s+$/.test(word)) return word;
+      /*
+       * A WORD THAT ALREADY CARRIES A CAPITAL IS LEFT ENTIRELY ALONE.
+       *
+       * This, rather than the list below, is what protects "PoE Cameras",
+       * "RoboVac", "TTshop earbuds" and anything like "eufyCam" or
+       * "iPhone" that nobody has thought to list. Someone chose that
+       * spelling; a formatter has no business second-guessing it. The rule
+       * also means the list only ever has to cover terms that arrive
+       * ALL lower case — which is exactly the slug case below.
+       */
+      if (/[A-Z]/.test(word)) return word;
+      const exact = EXACT_CASE_BY_LOWER.get(word.toLowerCase());
+      if (exact !== undefined) return exact;
+      // index counts separators too, so the first WORD is index 0 only.
+      if (index > 0 && MINOR_WORDS.has(word)) return word;
+      return word[0].toUpperCase() + word.slice(1);
+    })
     .join('');
+}
+
+/**
+ * Every live category, named for a reader.
+ *
+ * Funnelled through one helper rather than normalised at each call site: the
+ * reason this was wrong in eleven places and right in one is that there were
+ * twelve places to remember.
+ */
+async function categoriesForDisplay(
+  catalogue: PublicCatalogue,
+): Promise<readonly { slug: string; name: string; count: number }[]> {
+  const rows = await catalogue.categories();
+  return rows.map((row) => ({ ...row, name: categoryLabel(row.name) }));
 }
 
 function categoryTiles(
@@ -3079,7 +3545,7 @@ function categoryTiles(
         const media =
           row.heroSlug === null || row.heroImage === null
             ? ''
-            : productImage(row.heroImage, row.heroSlug, 480);
+            : productImage(row.heroImage, row.heroSlug, 480, false, SIZES.categoryTile);
         return `<li><a class="ht-cat${media === '' ? ' ht-cat-bare' : ''}"
           href="/products/category/${encodeURIComponent(row.slug)}">
           ${media === '' ? '' : `<span class="ht-cat-shot">${media}</span>`}
@@ -3117,7 +3583,7 @@ function renderCards(
   }
   return `<ul class="ht-grid">${items
     .map((item) => {
-      const media = productImage(item.imageUrl, item.slug, 480);
+      const media = productImage(item.imageUrl, item.slug, 480, false, SIZES.card);
       return `<li class="ht-card${media === '' ? '' : ' ht-card-media'}">
           ${media === '' ? '' : `<a class="ht-shot" href="/products/${encodeURIComponent(item.slug)}" tabindex="-1" aria-hidden="true">${media}</a>`}
           <a href="/products/${encodeURIComponent(item.slug)}">${escapeHtml(item.title)}</a>
@@ -3240,7 +3706,7 @@ function renderFamilies(
 
   const cards = families
     .map((family) => {
-      const media = productImage(family.heroImage, family.heroSlug, 480);
+      const media = productImage(family.heroImage, family.heroSlug, 480, false, SIZES.card);
       const hero = `/products/${encodeURIComponent(family.heroSlug)}`;
       /* The decision recorded for the representative variant. publishedBrand
        * falls back to the live title rule when none was recorded, exactly as
@@ -4355,7 +4821,28 @@ function renderDetail(
    * collapses to exactly what this page rendered before, because the grid
    * has one column and the media cell is absent rather than empty.
    */
-  const hero = productImage(detail.imageUrl, detail.slug, 720);
+  /*
+   * THE ONE IMAGE ON THIS SITE THAT IS BOTH EAGER AND DESCRIBED.
+   *
+   * It was `loading="lazy"` with no priority — on the Largest Contentful
+   * Paint element of the page a visitor arrives on from a search result.
+   * Measured 2026-12-30 (PREMIUM-4.5-AUDIT.md §2), and the home page had
+   * already had the correct treatment for weeks, so this was a seam rather
+   * than an unsolved problem.
+   *
+   * The alt says what the thing is and who photographed it. It does NOT
+   * describe the picture: we have not seen it, we may not alter it, and
+   * inventing "black earbuds on a white background" would be a claim about
+   * a merchant's photograph that nothing in the feed supports.
+   */
+  const hero = productImage(
+    detail.imageUrl,
+    detail.slug,
+    720,
+    true,
+    SIZES.hero,
+    `${detail.title} — photograph supplied by the merchant`,
+  );
 
   return `<nav class="ht-meta" aria-label="Breadcrumb"><a href="/products">Products</a>${
     categoryName === null ? '' : ` › ${escapeHtml(categoryName)}`

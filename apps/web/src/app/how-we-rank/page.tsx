@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /how-we-rank — the methodology page.
@@ -21,6 +22,7 @@ export const metadata: Metadata = {
     'Offers are ordered by the total you actually pay. Incomplete totals are never ranked, and commission is never an input. The full rule, in plain language.',
   alternates: { canonical: '/how-we-rank' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/how-we-rank`,
     title: 'The ranking rule, in full, before there is anything to rank.',
@@ -28,6 +30,7 @@ export const metadata: Metadata = {
       'Ordered by the total you actually pay. Incomplete totals are never ranked, and commission is never an input.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'The ranking rule, in full, before there is anything to rank.',
     description: 'Written to be audited, not just believed.',

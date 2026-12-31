@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/ssd-best-practices — using and maintaining, not buying.
@@ -46,6 +47,7 @@ export const metadata: Metadata = {
     'What actually helps an SSD: leave some free space, let the operating system handle optimisation, keep backups. What does not: manual defragmentation, free-space wiping and optimiser utilities left over from the hard-drive era.',
   alternates: { canonical: '/guides/ssd-best-practices' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/ssd-best-practices`,
     title: 'Most SSD maintenance advice is hard-drive advice.',
@@ -53,6 +55,7 @@ export const metadata: Metadata = {
       'What genuinely helps a solid-state drive, what is harmless folklore, and the one habit that matters more than every optimisation trick combined.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'Most SSD maintenance advice is hard-drive advice.',
     description: 'Free space, TRIM, endurance, firmware, backups — what is worth doing.',

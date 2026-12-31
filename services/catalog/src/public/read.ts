@@ -257,15 +257,51 @@ const DROPPED_JOIN = (alias: string, live: number) =>
          WHERE COALESCE(h.sale_price_minor, h.list_price_minor) IS NOT NULL
            AND ${APPROVED_HISTORY_WHERE}
            AND po.product_id IN (${LIVE_PRODUCT_IDS(live)})
+      ),
+      /*
+       * ONE PASS, NOT ONE PASS PER PRODUCT — the same fix priceDrops() got,
+       * applied to the filter that says it shares priceDrops()' rule.
+       *
+       * The HAVING clause here was
+       *
+       *   HAVING MAX(e.minor) > (SELECT x.minor FROM eff AS x
+       *                           WHERE x.pid = e.pid
+       *                           ORDER BY x.seen DESC LIMIT 1)
+       *
+       * which SQLite re-evaluates for every group. Measured on production
+       * with wrangler d1 insights on 2026-12-31: this one statement read
+       * 873,316 rows in a rolling day across 119 calls — 7,339 rows PER CALL
+       * against the 875-row catalog_offer_price_history, the 256-row
+       * catalog_product_offer and the 236-row catalog_published_product it
+       * touches. Five times every row of every table it reads, to answer one
+       * yes-or-no question per product. It was 49.6% of every row this
+       * database read that day.
+       *
+       * priceDrops() was rewritten with window functions on 2026-12-29 and
+       * this was not, even though the comment above says in so many words
+       * that it is the same rule. One rule, two spellings, and only one of
+       * them was fixed.
+       *
+       * AND IT NOW AGREES WITH THE PAGE IN THE CASE THAT USED TO DIVIDE THEM.
+       * When a product's two most recent observations share an instant,
+       * ORDER BY seen DESC LIMIT 1 took ONE of them, arbitrarily. The page
+       * joins its "latest" CTE, which keeps BOTH, so a product the page lists
+       * as dropped could be absent from the drops FILTER depending on which
+       * tied row SQLite happened to pick. MIN(minor) among the latest-seen
+       * rows is what the page's join actually tests, so this is now the same
+       * question and not merely a similar one.
+       */
+      ranked AS (
+        SELECT pid, minor, seen,
+               MAX(seen)  OVER (PARTITION BY pid) AS max_seen,
+               MAX(minor) OVER (PARTITION BY pid) AS max_minor
+          FROM eff
       )
-      SELECT e.pid AS product_id
-        FROM eff AS e
-       GROUP BY e.pid
-      HAVING MAX(e.minor) > (
-        SELECT x.minor FROM eff AS x
-         WHERE x.pid = e.pid
-         ORDER BY x.seen DESC LIMIT 1
-      )
+      SELECT pid AS product_id
+        FROM ranked
+       WHERE seen = max_seen
+       GROUP BY pid
+      HAVING MAX(max_minor) > MIN(minor)
     ) AS dr ON dr.product_id = ${alias}.product_id`;
 
 /** One line of a product sitemap: the page, and when it last really changed. */
@@ -1168,18 +1204,42 @@ export class PublicCatalogue {
     /*
      * Availability is counted per STATE rather than grouped, because the
      * three states are predicates over several columns and "which bucket is
-     * this row in" is not a column SQLite can GROUP BY. Three cheap counts
-     * over an already-joined table, not three scans of the catalogue.
+     * this row in" is not a column SQLite can GROUP BY.
+     *
+     * ONE STATEMENT, NOT THREE. This loop ran one COUNT(*) per state and the
+     * comment above it claimed "three cheap counts over an already-joined
+     * table, not three scans of the catalogue". They were three statements,
+     * so they were three scans — each dragging the whole join stack with it:
+     * two LEFT JOINs onto the 1,024-row override table, the item-price
+     * subquery over the offers, and the availability subquery.
+     *
+     * Measured on production with wrangler d1 insights on 2026-12-31, the
+     * facet COUNT(*) family read about 524,000 rows in a rolling day at
+     * 3,454 to 3,461 rows per run against a 236-row published table. Three
+     * of those runs per facets() call were these.
+     *
+     * Conditional SUMs over ONE pass give the identical numbers: the three
+     * predicates are mutually exclusive, they are evaluated against the same
+     * rows the same WHERE clause selects, and nothing about the join changes.
+     * The zero-suppression below is preserved exactly — a state nobody is in
+     * is still absent from the list rather than present with a 0.
      */
+    const availabilityRow = await this.db
+      .prepare(
+        `SELECT ${Object.keys(AVAILABILITY_WHERE)
+          .map(
+            (state) => `SUM(CASE WHEN ${AVAILABILITY_WHERE[state]} THEN 1 ELSE 0 END) AS ${state}`,
+          )
+          .join(', ')}
+           FROM catalog_published_product
+           ${FILTER_JOINS(live, { ...need, stock: true })}
+          WHERE ${forAvailability.clause}`,
+      )
+      .bind(...forAvailability.bind)
+      .first<Record<string, unknown>>();
     const availability: { state: string; count: number }[] = [];
     for (const state of Object.keys(AVAILABILITY_WHERE)) {
-      const n = await count(
-        {
-          clause: `${forAvailability.clause} AND (${AVAILABILITY_WHERE[state]})`,
-          bind: forAvailability.bind,
-        },
-        { stock: true },
-      );
+      const n = exactInteger(availabilityRow?.[state] ?? 0, 'facet count');
       if (n > 0) availability.push({ state, count: n });
     }
 

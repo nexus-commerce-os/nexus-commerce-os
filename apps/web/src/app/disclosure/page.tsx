@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /disclosure — affiliate disclosure, data-sourcing policy, and privacy in
@@ -28,6 +29,7 @@ export const metadata: Metadata = {
     'How HonestTotal is paid, what we promise about affiliate links, where our data comes from, and what we refuse to do with yours. In plain language.',
   alternates: { canonical: '/disclosure' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/disclosure`,
     title: 'How this site gets paid, stated before it earns anything.',
@@ -35,6 +37,7 @@ export const metadata: Metadata = {
       'What we promise about affiliate links, where the data comes from, and what we refuse to do with yours.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'How this site gets paid, stated before it earns anything.',
     description: 'Plain language, and specific enough to be held to.',

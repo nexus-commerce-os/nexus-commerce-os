@@ -1,8 +1,26 @@
 import React from 'react';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 
 import { MobileNav } from '@/components/MobileNav';
+import { SHARE_IMAGE, SHARE_IMAGE_ALT } from '@/lib/share';
 import '@nexus/ui/styles.css';
+
+/*
+ * The colour the mobile browser paints its own chrome, keyed on the scheme.
+ *
+ * It lives in `viewport` rather than `metadata` because Next 14 moved it
+ * there and warns at build time otherwise. The Worker-rendered catalogue
+ * writes the same two values by hand (worker/catalog.ts, BRAND_HEAD); both
+ * are asserted in test/brand-identity.test.mjs, because a browser bar that
+ * changes colour when a visitor clicks "Products" is the kind of seam that
+ * reads as two different sites.
+ */
+export const viewport: Viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#fafaf5' },
+    { media: '(prefers-color-scheme: dark)', color: '#092c25' },
+  ],
+};
 
 export const metadata: Metadata = {
   /*
@@ -39,13 +57,36 @@ export const metadata: Metadata = {
     title: 'HonestTotal — we only make money when you save money.',
     description:
       'A price comparison built on one rule: rank by the total you actually pay, commission-blind, with no payment custody. One authorised merchant feed is live; commission reporting is not connected.',
+    images: [{ url: SHARE_IMAGE, width: 1200, height: 630, alt: SHARE_IMAGE_ALT }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'HonestTotal — we only make money when you save money.',
     description:
       'Commission-blind ranking, no payment custody, savings counted only once confirmed. One authorised merchant feed is live; comparison between merchants needs a second.',
+    images: [SHARE_IMAGE],
   },
+  /*
+   * The icon set, declared rather than left to the app-router file
+   * convention. The convention emits the SVG alone, which is why production
+   * answered 404 for /favicon.ico, /apple-touch-icon.png and
+   * /manifest.webmanifest on 2026-12-30 (PREMIUM-4.5-AUDIT.md §1) while
+   * /icon.svg was fine. The files these name are committed under public/.
+   *
+   * These pages and the Worker-rendered catalogue must agree: the same six
+   * lines are written in worker/catalog.ts as BRAND_HEAD, and
+   * test/brand-identity.test.mjs asserts both carry the same set, because a
+   * site whose icon changes when you click "Products" looks broken in a way
+   * no single page can show you.
+   */
+  icons: {
+    icon: [
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/favicon.ico', sizes: '48x48 32x32 16x16' },
+    ],
+    apple: '/apple-touch-icon.png',
+  },
+  manifest: '/manifest.webmanifest',
   robots: { index: true, follow: true },
 };
 

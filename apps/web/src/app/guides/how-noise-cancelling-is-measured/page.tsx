@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/how-noise-cancelling-is-measured — measurement and interpretation.
@@ -89,6 +90,7 @@ export const metadata: Metadata = {
     'A single "up to X dB" figure cannot describe noise cancellation on its own. What insertion loss and real-ear attenuation actually measure, why the frequency band matters, why active cancellation and passive isolation are separate quantities, and what to ask of any ANC claim.',
   alternates: { canonical: '/guides/how-noise-cancelling-is-measured' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/how-noise-cancelling-is-measured`,
     title: 'One number cannot describe noise cancellation.',
@@ -96,6 +98,7 @@ export const metadata: Metadata = {
       'How ANC is actually measured, why the frequency matters, and why "blocks X dB" and "the ANC reduces X dB" are not the same claim.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'One number cannot describe noise cancellation.',
     description:

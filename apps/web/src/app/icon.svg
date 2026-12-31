@@ -1,13 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="NEXUS">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="HonestTotal">
   <!--
-    The nav brand mark, redrawn as an icon: a dark rounded square with an
-    inset diamond whose lower-right edges pick up the accent green. Previously
-    there was no icon at all, so every tab showed the browser's default and the
-    production build logged a 404 for /favicon.ico.
+    The HonestTotal mark: a cut gem, jade. The crown is one solid mint plane
+    and the pavilion is emerald with two facets — the same geometry as
+    scripts/brand/render-brand-assets.py, which renders the raster icons and
+    the sharing card from these coordinates, so the vector and the bitmaps
+    cannot drift apart.
+
+    The crown carries NO facet lines. A brilliant cut's three vertical crown
+    lines turn into a goalpost at favicon size; that was the first draft and
+    it is why they are absent here.
   -->
-  <rect width="32" height="32" rx="8" fill="#111a16" />
-  <g transform="rotate(45 16 16)">
-    <rect x="10" y="10" width="12" height="12" rx="2" fill="none" stroke="#f5f7f4" stroke-width="2.5" />
-    <path d="M22 10.8v10.4a1 1 0 0 1-1 1H10.8" fill="none" stroke="#0e9f6e" stroke-width="2.5" stroke-linecap="round" />
+  <rect width="32" height="32" rx="6" fill="#092c25" />
+  <g transform="translate(16 16) scale(1.09) translate(-16 -16.5)">
+    <path d="M11.5 6.5h9l7 7.5h-23z" fill="#e4f2eb" />
+    <path d="M4.5 14h23L16 26.5z" fill="#079669" />
+    <path d="M11.1 14 16 26.5M20.9 14 16 26.5" stroke="#0e3a30" stroke-width="0.7" fill="none" />
   </g>
 </svg>

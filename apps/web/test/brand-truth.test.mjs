@@ -275,10 +275,22 @@ test('a correction can never point at a category the catalogue lacks', () => {
     /if \(!knownCategories\.includes\(rule\.to\)\) continue;/,
     'the rule itself must refuse a destination the catalogue does not have',
   );
+  /*
+   * `categoriesForDisplay` wraps `catalogue.categories()` to normalise the
+   * NAME for a reader; the slugs it returns are the same ones, which is
+   * what this guard is about. The call stayed unconditional when the
+   * wrapper was introduced and this assertion followed it rather than
+   * being deleted.
+   */
   assert.match(
     code,
-    /const detailCategories = await catalogue\.categories\(\);/,
+    /const detailCategories = await categoriesForDisplay\(catalogue\);/,
     'and the detail page must fetch that list unconditionally — skipping it ' +
       'for uncategorised products made the accessory case unreachable',
+  );
+  assert.match(
+    code,
+    /const rows = await catalogue\.categories\(\);/,
+    'and the display wrapper must still be reading the real category list',
   );
 });

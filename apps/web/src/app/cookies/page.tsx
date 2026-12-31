@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /cookies — a cookie policy for a site that sets no cookies.
@@ -27,6 +28,7 @@ export const metadata: Metadata = {
     'This site sets no cookies at all — not analytics, not advertising, not “strictly necessary”. Here is how to verify that yourself in about ten seconds.',
   alternates: { canonical: '/cookies' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/cookies`,
     title: 'A cookie policy for a site with no cookies.',
@@ -34,6 +36,7 @@ export const metadata: Metadata = {
       'No analytics, no advertising, not even a “strictly necessary” one. Verifiable in your own browser in ten seconds.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'A cookie policy for a site with no cookies.',
     description: 'Nothing to consent to, so nothing to ask. Check it yourself — here is how.',

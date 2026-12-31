@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /contact — two addresses, and honesty about what happens after you write.
@@ -39,6 +40,7 @@ export const metadata: Metadata = {
     'Two real addresses, both read by a person: support@honesttotal.com for anything, privacy@honesttotal.com for data requests. What we can and cannot help with.',
   alternates: { canonical: '/contact' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/contact`,
     title: 'Two addresses, read by one person.',
@@ -46,6 +48,7 @@ export const metadata: Metadata = {
       'No ticket system, no chatbot, no response-time promise we could not keep. Just where to write and what happens next.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'Two addresses, read by one person.',
     description: 'Where to write, what we can help with, and what we honestly cannot.',

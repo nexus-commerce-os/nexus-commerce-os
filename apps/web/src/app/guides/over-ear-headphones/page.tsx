@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { SiteFooter } from '@/components/SiteFooter';
+import { SHARE, SHARE_TWITTER } from '@/lib/share';
 
 /*
  * /guides/over-ear-headphones — the first buying guide.
@@ -22,6 +23,7 @@ export const metadata: Metadata = {
     'No prices, no favourites: what actually matters in over-ear headphones — fit, noise cancelling, sound, battery, calls — and which spec numbers mislead.',
   alternates: { canonical: '/guides/over-ear-headphones' },
   openGraph: {
+    ...SHARE,
     type: 'article',
     url: `${BASE}/guides/over-ear-headphones`,
     title: 'Choosing headphones, without a favourite.',
@@ -29,6 +31,7 @@ export const metadata: Metadata = {
       'Fit before sound, why battery figures flatter, which spec-sheet numbers mislead — and no recommendation, because we have no data source to make one honestly.',
   },
   twitter: {
+    ...SHARE_TWITTER,
     card: 'summary_large_image',
     title: 'Choosing headphones, without a favourite.',
     description: 'What actually matters, and which numbers are theatre.',
