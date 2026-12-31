@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "measured_at": "2026-12-31T18:45:00Z",
+  "live_generation": 51,
+  "note": "Machine-readable. Prose belongs in docs/engineering/merchant-shortlist.md; this file is what a script reads. Every claim carries an evidence grade and nothing may be promoted on an UNKNOWN.",
+
+  "evidence_grades": {
+    "MEASURED": "read from this project's own production data, by a query recorded alongside the number",
+    "DOCUMENTED": "stated in the provider's own public documentation",
+    "REPORTED": "third-party write-ups only; the provider does not say it",
+    "UNKNOWN": "not established, and in most cases only a signed-in dashboard can"
+  },
+
+  "gates": [
+    {
+      "id": "eligibility",
+      "name": "Legal eligibility to apply at all",
+      "blocking": true,
+      "why": "A programme restricted to residents of a country we are not in cannot be joined truthfully, and applying anyway means supplying false residency information."
+    },
+    {
+      "id": "feed",
+      "name": "Authorized machine-readable product feed",
+      "blocking": true,
+      "why": "Access to a page is not permission to republish it. Without a feed the only route is scraping, which this project does not do."
+    },
+    {
+      "id": "identity",
+      "name": "GTIN present on every row, condition stated",
+      "blocking": true,
+      "why": "A comparison is two prices for ONE product matched on GTIN. A feed without GTINs cannot join to ours at all."
+    },
+    {
+      "id": "overlap",
+      "name": "Verified GTIN overlap with our live catalogue",
+      "blocking": true,
+      "why": "Four more single-brand feeds would give a thousand product pages and nothing to compare. Overlap is the whole product, not catalogue size."
+    },
+    {
+      "id": "shipping",
+      "name": "Destination-specific shipping cost, machine-readable",
+      "blocking": false,
+      "why": "Without it no delivered total can be stated. Not blocking for INTEGRATION, because a second merchant with prices alone still enables price comparison; blocking for any 'lowest delivered price' claim."
+    },
+    {
+      "id": "images",
+      "name": "Image licensing granted in writing by the programme",
+      "blocking": true,
+      "why": "Reachable image URLs are not licensed image URLs."
+    },
+    {
+      "id": "currency_market",
+      "name": "Price in minor units with explicit currency, and a stated market",
+      "blocking": true,
+      "why": "A USD price with an unknown shipping country cannot become a delivered total for anybody."
+    }
+  ],
+
+  "ranking_rule": {
+    "order": ["eligibility", "feed", "identity", "overlap", "shipping"],
+    "commission_considered": false,
+    "why_no_commission": "This site does not rank products by commission, so it must not pick merchants by it either. There is deliberately no commission field anywhere in this schema; a validator asserts its absence, so the rule cannot be quietly broken by adding one."
+  },
+
+  "our_side": {
+    "merchant": "soundcore",
+    "grade": "MEASURED",
+    "live_products": 218,
+    "live_offers": 218,
+    "offers_all_generations": 255,
+    "distinct_gtin_all_generations": 251,
+    "offers_without_gtin": 0,
+    "currencies": ["USD"],
+    "offers_with_verified_shipping": 0,
+    "scoping_warning": "These family counts hold ONLY when scoped to the live generation. Counted across all 255 offers ever ingested, AeroClip reads 9 and Q20i reads 5, because withdrawn offers from earlier generations still sit in the table. Any overlap figure quoted without a generation scope is not reproducible.",
+    "families": [
+      { "family": "AeroClip", "live_records": 8 },
+      { "family": "Motion X600", "live_records": 3 },
+      { "family": "Boom 2", "live_records": 6, "includes": ["Boom 2 Plus"] },
+      { "family": "Space One Pro", "live_records": 2 },
+      { "family": "Q20i", "live_records": 3 },
+      { "family": "Flare 2", "live_records": 0 },
+      { "family": "R60i", "live_records": 0 }
+    ],
+    "anchor_record": {
+      "title": "Motion X600 Polar Gray",
+      "merchant_offer_id": "A3130011",
+      "gtin": "194644126629",
+      "grade": "MEASURED",
+      "why": "One exact, verified (SKU, GTIN) pair to test a candidate feed's join against. A candidate that carries this GTIN has demonstrated real overlap; a candidate that merely lists a 'Motion X600' has demonstrated a title."
+    }
+  },
+
+  "merchants": [
+    {
+      "id": "soundcore",
+      "display_name": "Soundcore (Anker)",
+      "network": "cj",
+      "status": "live",
+      "gates": {
+        "eligibility": { "verdict": "pass", "grade": "MEASURED", "note": "relationship=approved, account active" },
+        "feed": { "verdict": "pass", "grade": "MEASURED" },
+        "identity": { "verdict": "pass", "grade": "MEASURED", "note": "0 of 255 offers lack a GTIN" },
+        "overlap": { "verdict": "n/a", "grade": "MEASURED", "note": "it IS our catalogue" },
+        "shipping": { "verdict": "fail", "grade": "MEASURED", "note": "0 of 255 offers carry verified shipping; all three shipping columns empty" },
+        "images": { "verdict": "pass", "grade": "DOCUMENTED" },
+        "currency_market": { "verdict": "pass", "grade": "MEASURED", "note": "USD only" }
+      }
+    },
+    {
+      "id": "target",
+      "display_name": "Target",
+      "network": "impact",
+      "application_url": "https://partners.target.com/",
+      "programme_info_url": "https://www.accelerationpartners.com/affiliate-programs/target/",
+      "status": "candidate",
+      "blocked_on": "founder_signin",
+      "correction": "Earlier working notes put Target on CJ. It runs through Impact. Applying on the wrong network is not a small error: it produces no relationship and no feed.",
+      "gates": {
+        "eligibility": { "verdict": "unknown", "grade": "UNKNOWN", "note": "international publisher eligibility not established from outside a signed-in Impact account" },
+        "feed": { "verdict": "unknown", "grade": "UNKNOWN" },
+        "identity": { "verdict": "unknown", "grade": "UNKNOWN" },
+        "overlap": { "verdict": "unknown", "grade": "REPORTED", "note": "Target is reported to stock Anker/Soundcore lines. Reported is not measured: a third-party listing is a potential match, never a verified GTIN match." },
+        "shipping": { "verdict": "unknown", "grade": "UNKNOWN" },
+        "images": { "verdict": "unknown", "grade": "UNKNOWN" },
+        "currency_market": { "verdict": "unknown", "grade": "DOCUMENTED", "note": "US market, USD" }
+      }
+    },
+    {
+      "id": "untilgone",
+      "display_name": "UntilGone",
+      "network": "cj",
+      "application_url": "https://untilgone.com/affiliates/",
+      "status": "candidate",
+      "blocked_on": "founder_signin",
+      "note": "Same network as the live merchant, so the existing CJ ingestion path and relationship check apply unchanged — the cheapest integration of any candidate IF the feed qualifies.",
+      "gates": {
+        "eligibility": { "verdict": "unknown", "grade": "UNKNOWN" },
+        "feed": { "verdict": "unknown", "grade": "UNKNOWN" },
+        "identity": { "verdict": "unknown", "grade": "UNKNOWN" },
+        "overlap": { "verdict": "unknown", "grade": "UNKNOWN", "note": "a closeout retailer's inventory changes constantly, which is itself a qualification question: overlap that disappears next week is not overlap" },
+        "shipping": { "verdict": "unknown", "grade": "UNKNOWN" },
+        "images": { "verdict": "unknown", "grade": "UNKNOWN" },
+        "currency_market": { "verdict": "unknown", "grade": "UNKNOWN" }
+      }
+    },
+    {
+      "id": "woot",
+      "display_name": "Woot",
+      "network": "unknown",
+      "status": "ineligible",
+      "ineligible_reason": "The official programme is restricted to US residents. We are not US-based, so there is no truthful application. Recorded here so it is not rediscovered and reconsidered every few weeks.",
+      "gates": {
+        "eligibility": { "verdict": "fail", "grade": "DOCUMENTED" }
+      }
+    },
+    {
+      "id": "best_buy",
+      "display_name": "Best Buy",
+      "network": "unknown",
+      "status": "ineligible",
+      "ineligible_reason": "A product API exists and its terms forbid this use. The API being reachable is not permission.",
+      "gates": {
+        "eligibility": { "verdict": "fail", "grade": "DOCUMENTED" }
+      }
+    },
+    {
+      "id": "amazon",
+      "display_name": "Amazon Associates",
+      "network": "amazon",
+      "status": "ineligible",
+      "ineligible_reason": "Programme documentation is disqualifying for this use for now.",
+      "gates": {
+        "eligibility": { "verdict": "fail", "grade": "DOCUMENTED" }
+      }
+    },
+    {
+      "id": "walmart",
+      "display_name": "Walmart",
+      "network": "unknown",
+      "status": "unexamined",
+      "gates": { "eligibility": { "verdict": "unknown", "grade": "UNKNOWN" } }
+    },
+    {
+      "id": "newegg",
+      "display_name": "Newegg",
+      "network": "unknown",
+      "status": "unexamined",
+      "gates": { "eligibility": { "verdict": "unknown", "grade": "UNKNOWN" } }
+    }
+  ],
+
+  "application_queue": [
+    { "position": 1, "merchant": "target", "network": "impact", "url": "https://partners.target.com/", "requires": "founder signed in to Impact", "submitted": false },
+    { "position": 2, "merchant": "untilgone", "network": "cj", "url": "https://untilgone.com/affiliates/", "requires": "founder signed in to CJ", "submitted": false }
+  ],
+  "application_policy": "Nothing in this queue is submitted without the founder's explicit authorization, and no application states residency or business facts that are not true."
+}
