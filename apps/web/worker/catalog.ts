@@ -639,8 +639,10 @@ export async function handleCatalogPage(
           listed.items.map((item) => item.productId),
         ),
       );
-      const drops = await verifiedDrops(catalogue);
-      const dropRows = await catalogue.priceDrops(8);
+      const drops = await verifiedDrops(catalogue, generation);
+      const dropRows = await generationScoped('home:drops8', generation, () =>
+        catalogue.priceDrops(8),
+      );
       let dropImages: ReadonlyMap<string, string> = new Map();
       try {
         dropImages = await generationScopedMap('home:dropImages', generation, () =>
@@ -726,7 +728,7 @@ export async function handleCatalogPage(
        * point: two rules for one claim is how a card and a page come to
        * disagree about whether we watched a price fall.
        */
-      const drops = await verifiedDrops(catalogue);
+      const drops = await verifiedDrops(catalogue, generation);
       return page(
         renderList({
           summary,
@@ -3055,16 +3057,43 @@ function productImage(
  * ornament rather than a wrong statement. The /price-drops page is where the
  * full set is answered for.
  */
-async function verifiedDrops(catalogue: PublicCatalogue): Promise<VerifiedDrops> {
-  const map = new Map<string, { previousMinor: number; currentMinor: number; currency: string }>();
+async function verifiedDrops(
+  catalogue: PublicCatalogue,
+  generation: string | number | null,
+): Promise<VerifiedDrops> {
   try {
-    for (const drop of await catalogue.priceDrops(250)) {
-      map.set(drop.slug, {
-        previousMinor: drop.previousMinor,
-        currentMinor: drop.currentMinor,
-        currency: drop.currency,
-      });
-    }
+    /*
+     * CACHED HERE RATHER THAN AT THE CALL SITES, because the call sites
+     * forgot. Every other read on the home page was generation-scoped and
+     * these were not, which is how the single most expensive statement in
+     * the database came to run uncached on the two busiest pages while
+     * /price-drops — the page almost nobody opens — was the only one that
+     * cached it.
+     *
+     * MEASURED, 2026-12-31: priceDrops() reads 7,344 rows a call against
+     * tables holding 876 + 257 + 231 rows, and across a rolling day it was
+     * 1,005,752 rows over 137 calls — 63% of every row this database read.
+     * The home page accounted for two of those calls per cold render, this
+     * one and priceDrops(8) below it.
+     *
+     * Putting the cache INSIDE the function rather than around it is the
+     * actual fix. A third caller cannot now forget, which is exactly what
+     * the second one did.
+     */
+    return await generationScopedMap('verifiedDrops', generation, async () => {
+      const map = new Map<
+        string,
+        { previousMinor: number; currentMinor: number; currency: string }
+      >();
+      for (const drop of await catalogue.priceDrops(250)) {
+        map.set(drop.slug, {
+          previousMinor: drop.previousMinor,
+          currentMinor: drop.currentMinor,
+          currency: drop.currency,
+        });
+      }
+      return map;
+    });
   } catch {
     /*
      * A BADGE IS NOT WORTH A PAGE. The listing above it is already read and
@@ -3074,7 +3103,6 @@ async function verifiedDrops(catalogue: PublicCatalogue): Promise<VerifiedDrops>
      */
     return NO_DROPS;
   }
-  return map;
 }
 
 /**
