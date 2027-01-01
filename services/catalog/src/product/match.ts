@@ -175,7 +175,9 @@ export function matchOffers(offers: readonly MatchableOffer[]): MatchResult {
      * still carried the same identity, and still came first — so the live
      * offer was rejected as the duplicate, the product was left with no active
      * offer, and two in-stock, correctly priced power banks were withdrawn
-     * from the catalogue at generation 35. Both URLs 404 today.
+     * from the catalogue at generation 35. Both URLs returned 404 when this
+     * was checked, on 19 Dec 2026 — a reading taken once, not a standing
+     * fact, and nothing here re-checks it.
      *
      * So an ACTIVE offer displaces a retired one. Between two offers of the
      * same state the incumbent still wins, exactly as before: changing that
