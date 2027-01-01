@@ -14,10 +14,44 @@
 # the owner wants one. Turning it into push-to-deploy later is a one-line edit.
 #
 # BEFORE THE FIRST RUN the owner must add one repository secret:
-#   CLOUDFLARE_API_TOKEN   — a token scoped to "Edit Cloudflare Workers" for
-#                            this account, nothing wider.
+#   CLOUDFLARE_API_TOKEN   — see the scope below.
 #   CLOUDFLARE_ACCOUNT_ID  — the account the Worker lives in.
-# Without them the job fails at the deploy step having changed nothing.
+# Without them the job fails at the deploy step having changed nothing. That
+# is what run 53060756474 did on 2027-01-01: "the deployment lock is
+# unreachable", because CLOUDFLARE_API_TOKEN had never been created. The
+# refusal was correct and production was untouched.
+#
+# THE TOKEN'S SCOPE, read off what this workflow actually calls rather than
+# copied from a template. deploy-cf.mjs is the whole surface:
+#
+#   Account · Workers Scripts : Edit   `wrangler deploy`, `versions view`,
+#                                      `deployments list`, and the asset
+#                                      upload behind [assets] in wrangler.toml
+#   Account · D1              : Edit   the deployment lock and the provenance
+#                                      ledger are SQL against
+#                                      honesttotal-catalog-prod. Read alone
+#                                      cannot take a lock, so this is Edit.
+#   Account · Workers KV      : Edit   the WAITLIST binding in wrangler.toml
+#   Account · Account Settings: Read   account resolution
+#   Zone honesttotal.com · Workers Routes : Edit
+#                                      the two custom_domain routes. Scoped to
+#                                      this one zone — the account holds
+#                                      another domain that has no business
+#                                      being in reach of a deploy token.
+#
+# Nothing else: no DNS, Pages, Containers, AI, R2, billing or member
+# administration. None of them appear anywhere in the deploy path.
+#
+# ROTATION. The token is created with a 30-day expiry, deliberately. An
+# expired token fails this workflow closed at the lock step, exactly as a
+# missing one does, so the failure mode of forgetting is a refused deploy
+# and never a silent one. Rotate it before it lapses:
+#   1. Create a replacement at the same scope, named for the month.
+#   2. Update the CLOUDFLARE_API_TOKEN secret.
+#   3. Dispatch this workflow once and confirm it reaches "Verify the live
+#      site answers" — that proves the new token before the old one dies.
+#   4. Only then delete the superseded token in the Cloudflare dashboard.
+# Doing it in that order means there is never a window with no working token.
 
 name: deploy-web
 
