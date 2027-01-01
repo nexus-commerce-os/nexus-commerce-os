@@ -41,6 +41,7 @@ import type {
   PublishedProduct,
 } from '../../../services/catalog/dist/public/read.js';
 import type { Money } from '../../../services/catalog/dist/money.js';
+import type { ItemCondition } from '../../../services/catalog/dist/offer.js';
 import { generationScoped, generationScopedMap } from './catalog-cache.js';
 import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
 /*
@@ -388,6 +389,12 @@ async function handleWatched(request: Request, env: CatalogEnv): Promise<Respons
           image: item.imageUrl !== null,
           deliveredTotal: item.fromPrice,
           itemPrice: item.fromItemPrice,
+          /*
+           * Sent so the watchlist can say the same thing every other card
+           * says. Without it this one surface shows a used unit's price
+           * under the unqualified words "lowest item price".
+           */
+          itemCondition: item.fromItemCondition,
         })),
       },
       200,
@@ -2604,7 +2611,8 @@ const WATCH_BOOT =
   "b.addEventListener('click',function(){" +
   "if(W.has(s)){W.remove(s);paint(false);}else{var m=b.getAttribute('data-minor');" +
   'W.add({slug:s,title:t,savedAt:new Date().toISOString().slice(0,10),' +
-  "priceMinor:m===null?null:Number(m),currency:b.getAttribute('data-cur')||null});" +
+  "priceMinor:m===null?null:Number(m),currency:b.getAttribute('data-cur')||null," +
+  "condition:b.getAttribute('data-cond')||null});" +
   'paint(true);}W.count();});})(all[k]);}})();';
 
 /*
@@ -2640,11 +2648,21 @@ function stamp(v){return esc(String(v==null?'':v).slice(0,16).replace('T',' '))+
 function priced(p){
 if(p.deliveredTotal)return fig(p.deliveredTotal.amountMinor,p.deliveredTotal.currency)+'<span class="ht-pricenote">delivered total</span>';
 if(!p.itemPrice)return '<span class="ht-unknown">No price published</span>';
-return fig(p.itemPrice.amountMinor,p.itemPrice.currency)+'<span class="ht-pricenote">'+(p.offerCount>1?'lowest item price':'item price')+'</span><span class="ht-unknown">Shipping not stated</span>';}
+var c=p.itemCondition&&p.itemCondition!=='new'?', '+esc(p.itemCondition):'';
+return fig(p.itemPrice.amountMinor,p.itemPrice.currency)+'<span class="ht-pricenote">'+(p.offerCount>1?'lowest item price':'item price')+c+'</span><span class="ht-unknown">Shipping not stated</span>';}
 function moved(saved,now){
 if(saved.priceMinor==null||saved.currency==null)return '<p class="ht-wl-flat">No price was recorded when you saved this, so there is nothing to compare.</p>';
 if(!now.itemPrice)return '<p class="ht-wl-flat">No price is published today, so there is nothing to compare.</p>';
 if(now.itemPrice.currency!==saved.currency)return '<p class="ht-wl-flat">Now priced in '+esc(now.itemPrice.currency)+', so there is nothing to compare.</p>';
+/* TWO FIGURES ARE COMPARABLE ONLY IF THEY BUY THE SAME THING. A price saved
+ * against a new unit, set beside today's cheaper used one, yields "down
+ * $19.00 since you saved it" from a change of goods and not a change of
+ * price. An entry saved before this site recorded conditions carries none;
+ * every offer published up to then was new (255 of 255, measured 1 January
+ * 2027), so it is compared against a new one and refused against any other
+ * rather than guessed at. */
+var nc=now.itemCondition||'new',sc=saved.condition||null;
+if(sc===null?nc!=='new':sc!==nc)return '<p class="ht-wl-flat">Now listed in a different condition ('+esc(nc)+'), so there is nothing to compare.</p>';
 var d=saved.priceMinor-now.itemPrice.amountMinor;
 if(d===0)return '<p class="ht-wl-flat">The same price as when you saved it.</p>';
 if(d>0)return '<p class="ht-wl-down">Down '+fig(d,saved.currency)+' since you saved it.</p>';
@@ -2708,12 +2726,25 @@ function saveButton(item: {
   readonly slug: string;
   readonly title: string;
   readonly fromItemPrice: Money | null;
+  readonly fromItemCondition: ItemCondition | null;
 }): string {
   const price = item.fromItemPrice;
+  /*
+   * THE CONDITION IS RECORDED WITH THE FIGURE, never after it.
+   *
+   * What the browser keeps is the evidence for a later sentence reading
+   * "down $19.00 since you saved it". A figure saved against a new unit and
+   * compared against a used one produces that sentence out of a change of
+   * goods rather than a change of price, which is a saving this site did not
+   * observe. The condition is the only thing that makes the two figures
+   * comparable, so it is stored at the same moment or the comparison is
+   * refused later.
+   */
   const figure =
     price === null
       ? ''
-      : ` data-minor="${price.amountMinor}" data-cur="${escapeHtml(price.currency)}"`;
+      : ` data-minor="${price.amountMinor}" data-cur="${escapeHtml(price.currency)}"` +
+        ` data-cond="${escapeHtml(item.fromItemCondition ?? 'new')}"`;
   return (
     `<button type="button" class="ht-save" hidden aria-pressed="false"` +
     ` data-slug="${escapeHtml(item.slug)}" data-title="${escapeHtml(item.title)}"${figure}>` +
