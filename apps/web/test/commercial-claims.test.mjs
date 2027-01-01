@@ -240,3 +240,57 @@ test('the count is never described as people', () => {
   assert.match(said, /recorded clicks/, 'the page must name what the number actually is');
   assert.match(said, /Automated traffic is counted too/, 'and admit bots are in it');
 });
+
+/*
+ * THE PAGES AND THE DEPLOYED CONFIGURATION MUST NOT DRIFT APART.
+ *
+ * The privacy pages now state that click counting is switched OFF. That is
+ * true only while `OUTBOUND_REDIRECT` is not set to '1' in wrangler.toml. The
+ * day somebody turns it on, those pages become false — quietly, with nothing
+ * failing — and a privacy page that is quietly false is worse than one that
+ * never made the promise.
+ *
+ * So the claim is tied to the configuration rather than to anybody's memory.
+ */
+const SAYS_OFF = /switched <strong>off<\/strong>|switched OFF|switched off|Not running yet/;
+
+function redirectEnabledInDeploy() {
+  const toml = readFileSync(join(WEB, 'wrangler.toml'), 'utf8');
+  return /^\s*OUTBOUND_REDIRECT\s*=\s*["']1["']/m.test(toml);
+}
+
+test('IF COUNTING IS OFF, EVERY PRIVACY PAGE SAYS IT IS OFF', () => {
+  if (redirectEnabledInDeploy()) return; // the other test owns that case
+  for (const name of ['cookies', 'faq', 'disclosure']) {
+    assert.match(
+      privacyPage(name),
+      SAYS_OFF,
+      `/${name} must not describe click counting as happening while it is switched off`,
+    );
+  }
+});
+
+test('AND IF IT IS TURNED ON, NO PAGE MAY STILL SAY IT IS OFF', () => {
+  if (!redirectEnabledInDeploy()) return; // the other test owns that case
+  for (const name of ['cookies', 'faq', 'disclosure']) {
+    assert.doesNotMatch(
+      privacyPage(name),
+      SAYS_OFF,
+      `/${name} still says counting is off, but wrangler.toml has turned it on`,
+    );
+  }
+});
+
+test('exactly one of those two cases is live, so neither can pass by being skipped', () => {
+  /*
+   * Both tests above begin with a conditional return. Without this, deleting
+   * the flag from wrangler.toml AND the wording from the pages would leave
+   * both of them vacuously green. This asserts the pair is exhaustive.
+   */
+  const off = SAYS_OFF.test(privacyPage('cookies'));
+  assert.equal(
+    off,
+    !redirectEnabledInDeploy(),
+    'the cookies page and wrangler.toml disagree about whether clicks are counted',
+  );
+});

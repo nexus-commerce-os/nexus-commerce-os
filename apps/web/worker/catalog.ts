@@ -73,6 +73,21 @@ import type { D1Like } from '../../../services/catalog/dist/store/d1/d1-client.j
 export interface CatalogEnv {
   readonly CATALOG?: D1Database;
   /*
+   * OUTBOUND REDIRECT AND CLICK COUNTING — OFF UNLESS THIS SAYS '1'.
+   *
+   * Counting clicks means routing them through `/go/<offerId>`, and that puts
+   * a D1 read between a buyer and the shop. Before it existed the link was a
+   * plain href that worked whatever the database was doing. INC-0015 was D1
+   * read exhaustion: the one failure we have actually had is exactly the one
+   * that would now break every affiliate click.
+   *
+   * So the measurement is opt-in, and stays off through the recovery
+   * observation window. Off, `handleOutboundClick` declines the route before
+   * it constructs a catalogue, and the rendered link is the merchant's own
+   * URL again — the path that has been working all along.
+   */
+  readonly OUTBOUND_REDIRECT?: string;
+  /*
    * The asset service, so these routes can ask whether the exported site
    * already has a page for this path before deciding to answer themselves.
    * Optional because the unit suites construct an env without it; a missing
@@ -456,6 +471,16 @@ const NO_FACETS: CatalogueFacets = {
 /* ────────────────────────── the outbound redirect ───────────────────────── */
 
 /*
+ * DEFAULT OFF, AND THE DEFAULT IS THE POINT. Anything but the exact string
+ * '1' leaves the direct links in place — an unset binding, a typo, a stray
+ * 'true'. A flag guarding the revenue path should fail towards the behaviour
+ * that earns.
+ */
+export function outboundRedirectEnabled(env: CatalogEnv): boolean {
+  return env.OUTBOUND_REDIRECT === '1';
+}
+
+/*
  * `/go/<offerId>` — THE ONLY PLACE A VISITOR LEAVES FOR A MERCHANT.
  *
  * WHY A HOP AT ALL. Until this existed, nobody could answer "does anyone
@@ -483,6 +508,13 @@ export async function handleOutboundClick(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/go/')) return null;
+  /*
+   * BEFORE ANY DATABASE WORK, deliberately. Disabled, this route costs
+   * exactly one string comparison and issues no D1 read and no D1 write —
+   * `catalog-worker.test.mjs` counts the statements to prove it rather than
+   * trusting the reading.
+   */
+  if (!outboundRedirectEnabled(env)) return null;
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('This link is followed, not posted to.', {
       status: 405,
@@ -1034,6 +1066,7 @@ export async function handleCatalogPage(
         categoryDecisions,
         observedHighs.get(detail.productId) ?? null,
         siblings,
+        outboundRedirectEnabled(env),
       ),
       nonce,
       200,
@@ -4630,6 +4663,12 @@ function renderOffer(
     readonly listPriceMinor: number | null;
   },
   observed: { minor: number; at: string } | null,
+  /*
+   * False sends the reader straight to the merchant, which is what this did
+   * before the counter existed and what it does again whenever the flag is
+   * off. True routes through `/go/` so the click can be counted.
+   */
+  viaRedirect = false,
 ): string {
   const inStock = offer.availability.toLowerCase().includes('in_stock');
   /*
@@ -4677,7 +4716,7 @@ function renderOffer(
    * be rendered and then decline to travel.
    */
   const cta = url.toLowerCase().startsWith('https://')
-    ? `<a class="ht-offer-cta" href="/go/${encodeURIComponent(offer.offerId)}" rel="sponsored nofollow noopener" target="_blank">Visit ${escapeHtml(
+    ? `<a class="ht-offer-cta" href="${viaRedirect ? `/go/${encodeURIComponent(offer.offerId)}` : escapeHtml(url)}" rel="sponsored nofollow noopener" target="_blank">Visit ${escapeHtml(
         offer.merchantName ?? offer.merchantId,
       )} &rarr;</a>`
     : `<span class="ht-meta">No link: this merchant supplied no destination for this offer.</span>`;
@@ -4906,6 +4945,8 @@ function renderDetail(
    * the rule declines to guess a family for any of them.
    */
   siblings: readonly { productId: string; slug: string; variant: string }[] = [],
+  /* See `outboundRedirectEnabled`. Off by default, here as everywhere. */
+  viaRedirect = false,
 ): string {
   const ledeBrand = publishedBrand(detail, brandDecisions);
   const relatedBrands = brandDecisions;
@@ -4947,7 +4988,7 @@ function renderDetail(
   const offers =
     detail.offers.length === 0
       ? `<div class="ht-empty"><strong>No offer is purchasable right now.</strong>Every merchant that listed this product is currently out of stock, or is no longer authorised.</div>`
-      : `${detail.offers.map((offer) => renderOffer(offer, observed)).join('')}
+      : `${detail.offers.map((offer) => renderOffer(offer, observed, viaRedirect)).join('')}
       <p class="ht-meta" style="margin-top:10px">A delivered total appears only where the merchant
       stated shipping <em>and</em> fees. Where it does not, no total is shown — an item price is not
       a checkout total.</p>

@@ -259,14 +259,22 @@ export default function CookiesPage() {
               <h2>We count clicks out, and nothing about you.</h2>
             </div>
             <p className="lede">
-              Added <strong>1 January 2027</strong>. Until then this site measured nothing at all,
-              which meant we could not tell whether anybody ever reached a merchant from here. That
-              is a hard thing to run a shop on.
+              <strong>Not running yet.</strong> This was built on <strong>1 January 2027</strong>{' '}
+              and is switched <strong>off</strong> in production. Nothing is being counted as you
+              read this, and we would rather say so here than let this page run ahead of the code.
             </p>
             <p>
-              So when you click <em>Visit&nbsp;&lt;merchant&gt;</em>, the link goes through this
-              site on its way out. We add <strong>1</strong> to a tally for that offer, for that
-              day, and send you on. The whole record is an offer, a date and a number.
+              What it will do, once it is turned on: clicking <em>Visit&nbsp;&lt;merchant&gt;</em>{' '}
+              will pass through this site on its way out, we will add <strong>1</strong> to a tally
+              for that offer, for that day, and send you on. The whole record would be an offer, a
+              date and a number. Today the link goes straight to the merchant and no tally is kept.
+            </p>
+            <p>
+              It is off because routing a click through our own server makes the journey to the shop
+              depend on our database. That database has failed before. A shopper unable to reach a
+              merchant is a worse outcome than our not knowing whether they did, so it stays off
+              until we are satisfied the database is steady &mdash; and this page will say so when
+              that changes.
             </p>
             <p>
               There is no cookie in it, no address, no browser string, no session and no referrer
