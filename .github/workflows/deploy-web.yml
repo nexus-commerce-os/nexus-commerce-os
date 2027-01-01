@@ -89,6 +89,17 @@ jobs:
           CONFIRM: ${{ inputs.confirm }}
 
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # FULL HISTORY, because the provenance gate is a git question.
+          #
+          # verify-deploy-provenance.mjs asks whether HEAD is the tip of a
+          # shippable branch, whether the tree is clean and whether the commit
+          # is on the remote. The default shallow clone gives it one commit and
+          # a truncated ref set to answer that with, and the gate fails closed
+          # when it cannot see — so a shallow checkout turns a passing deploy
+          # into a refused one for a reason that has nothing to do with the
+          # code. Cheap insurance on a repository this size.
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
 

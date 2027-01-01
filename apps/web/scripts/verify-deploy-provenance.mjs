@@ -29,7 +29,33 @@ const DEPLOY_COMMANDS = ['deploy', 'versions upload', 'versions deploy'];
 const SHIPPABLE_BRANCHES = ['release/product-catalog', 'main'];
 
 const wranglerCommand = process.env.WRANGLER_COMMAND ?? '';
-const isDeploy = DEPLOY_COMMANDS.some((c) => wranglerCommand.includes(c));
+
+/*
+ * `--enforce` EXISTS BECAUSE THIS GATE WAS SILENTLY OFF IN THE REAL DEPLOY.
+ *
+ * WRANGLER_COMMAND is set by wrangler when it runs the `[build] command` in
+ * wrangler.toml. That is how this script learns a deploy is happening — and
+ * it works, on that path.
+ *
+ * But `deploy:cf` also calls this script directly, and npm sets no such
+ * variable. So on the one path that actually ships the site, every check
+ * below was skipped, and the log line said "not a deploy", which was false:
+ * it was a deploy, and this was the gate meant to vet it. Run 53060756474
+ * printed exactly that at 00:26:08Z while deploying production.
+ *
+ * It was not unguarded — wrangler's own build hook runs this again, with the
+ * variable set, during `wrangler deploy`. But that is later, after the upload
+ * has begun, and wrangler.toml says in its own comment that Cloudflare does
+ * NOT document what happens when a build command exits non-zero. Resting a
+ * production gate on an undocumented abort, when it could simply run first,
+ * is a worse trade than it looks.
+ *
+ * So `deploy:cf` now passes --enforce and runs this AFTER the build, where
+ * out/ is the artifact about to ship rather than a stale one or nothing. The
+ * wrangler hook stays as defence in depth.
+ */
+const forced = process.argv.includes('--enforce');
+const isDeploy = forced || DEPLOY_COMMANDS.some((c) => wranglerCommand.includes(c));
 
 if (!isDeploy) {
   console.log(
@@ -37,6 +63,10 @@ if (!isDeploy) {
   );
   process.exit(0);
 }
+
+console.log(
+  `verify-deploy-provenance: enforcing (${forced ? '--enforce' : `WRANGLER_COMMAND=${wranglerCommand}`}).`,
+);
 
 /*
  * Inside GitHub Actions the workflow has already required `ci-gate`, and the
