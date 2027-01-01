@@ -4614,6 +4614,12 @@ const AVAILABILITY_WORDS: Readonly<Record<string, string>> = {
 
 function renderOffer(
   offer: {
+    /*
+     * The offer's own id, because the link now goes through `/go/<offerId>`
+     * rather than straight to the merchant. It is listed FIRST because it is
+     * the one field here that decides where a click lands.
+     */
+    readonly offerId: string;
     readonly merchantName: string | null;
     readonly merchantId: string;
     readonly itemPrice: Money | null;
