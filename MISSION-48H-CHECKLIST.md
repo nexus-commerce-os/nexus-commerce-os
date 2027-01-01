@@ -113,10 +113,62 @@ the artifact` — fixed in #308 and made un-repeatable in #309.
 | ✅ | Desktop hero sizing — the gap below, closed | **MERGED** (#310 `8a399d3`) |
 | ✅ | Family-first browsing on the drops page | **MERGED** (#310 `8a399d3`) |
 | ✅ | Family-first browsing on the home page | **MERGED** (#305) |
+| ✅ | Intelligent search | **ALREADY BUILT** — see the correction below |
+| ✅ | Contextual filtering | **ALREADY BUILT** — one-value facets withheld |
+| ✅ | Verified price-history charts | **ALREADY BUILT** — see the correction below |
 | ⬜ | Multi-image gallery | **NOT POSSIBLE YET** — one authorised image per product; a carousel over one photograph would be a fabricated carousel |
-| ⬜ | Intelligent search and discovery | **NOT STARTED** |
-| ⬜ | Verified price-history charts | **NOT STARTED** |
 | ⬜ | Watchlist and price-alert readiness | **NOT STARTED** |
+| ⬜ | Outbound click analytics | **NOT STARTED** |
+
+### Correction: two of these were already built and I had listed them as not started
+
+Checked before building anything, which is the only reason this was caught.
+
+**Verified price-history charts exist and are rendered.** The product page
+draws an SVG `polyline` inside `.ht-chart`, and `test/price-chart.test.mjs`
+holds twelve assertions that are mostly about honesty rather than drawing:
+one observation is not drawn as a line, a flat price is drawn flat rather
+than pinned to the top of the box, the series is the *effective* price, one
+point per day lowest across offers rather than one point per offer row, the
+days run oldest first, no script reaches the chart, and the chart states
+whose observation it is and explicitly denies the comparison a reader would
+otherwise assume.
+
+**Search exists and is not decorative.** It is multi-term: the query is split
+and each term becomes its own `LIKE`, ANDed, so "northwind travel mug" does
+not have to appear as one substring. Terms also match the column with its
+spaces removed, capped at eight terms, and a search with nothing searchable
+in it matches nothing rather than everything.
+
+Affiliate links already carry `rel="sponsored nofollow noopener"`.
+
+Genuinely not started, and not claimed: watchlist, price alerts, and
+outbound click analytics.
+
+### Ten viewports, two themes, measured locally on the merged tip
+
+Local Worker against the seeded fixture catalogue, 1 January, after #310:
+
+| viewport | hero | | viewport | hero |
+|---|---|---|---|---|
+| 320 | 258px | | 1024 | 310px |
+| 375 | 313px | | 1280 | 370px |
+| 390 | 328px | | 1366 | 370px |
+| 412 | 350px | | 1440 | **450px** |
+| 480 | 390px | | 1920 | 450px |
+| 768 | 310px | | | |
+
+**Zero horizontal page overflow and zero broken images at every width, in
+both themes.** The one element that bleeds past the viewport at 320 is an
+`<li>` inside `ul.ht-cats`, which has `overflow-x: auto` and is scrollable —
+a deliberate category scroller, not a defect. Dark mode renders Deep Jade
+`rgb(9,44,37)` and the product photo tile correctly stays white, because the
+photographs have white backgrounds and darkening the tile would ring them.
+
+The `sizes` attribute was checked against measured layout rather than
+assumed: at 1440 it claims `452px` and the element measures `450px`. The
+browser picks the `480w` candidate at dpr 1, and a `960w` candidate is in the
+`srcset` for dpr 2.
 
 **Measured, not asserted** (local Worker, production catalogue, 31 December):
 320/375/390/480/768/1024/1280/1366/1440/1920 in light and dark — zero
