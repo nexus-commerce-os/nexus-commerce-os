@@ -26,15 +26,61 @@ A thing is only ticked at the level it has actually reached.
 | ✅ | Mandatory CI remediation, no gate weakened | **MERGED** | `ci-gate` green, `limit-severities-for-sarif` left alone |
 | ✅ | PR #300 — identity registry Stage 1 | **MERGED** | `e7765be1`, 12:15:21Z |
 | ✅ | `3 · Unit tests` runs at all | **MERGED** | 22 schema tests, first CI run ever |
-| ✅ | D1 query optimisations written | **LOCAL** | drops filter, availability facet; PR #305 |
-| ⬜ | D1 optimisations deployed and measured | — | needs #305 merged, then a measurement window |
-| ⬜ | **Recovery acceptance** | **NOT MET** | 2,481,142 reads/day vs a 2,000,000 target |
-| ⬜ | Merchant application started | **BLOCKED** | needs the founder signed in to CJ |
+| ✅ | D1 query optimisations written | **MERGED** | drops filter, availability facet; #305 `c47011f` |
+| ✅ | PR #305 — Premium 4.5 identity and images | **MERGED** | `c47011f` |
+| ✅ | PR #307 — drops caching, minimal recovery release | **MERGED** | `457c1c4` |
+| ✅ | PR #308 — deploy shipped no D1-outage page | **MERGED** | `25da94a` |
+| ✅ | PR #309 — regression tests for that defect | **MERGED** | `7e67c0f` |
+| ✅ | Dependabot alerts enabled and verified | **VERIFIED** | 403 "disabled" → `[]`, zero open |
+| ⬜ | D1 optimisations **deployed** and measured | **BLOCKED** | see the deploy blocker below |
+| ⬜ | **Recovery acceptance** | **NOT MET** | under target, but not for a reason worth accepting — see below |
+| ⬜ | Merchant application started | **BLOCKED** | founder sign-in, then the advertiser's residency rule |
 
-**The one number that decides acceptance.** D1 read volume on 30→31 December
-was **2,481,142 rows/day**: safely under the 5,000,000 free-tier limit, and
-**24% over the internal 2,000,000 target**. Two fixes are waiting to be
-measured against it. Nothing here claims acceptance.
+### The one number that decides acceptance — and my estimate of it was wrong
+
+I wrote **2,481,142 rows/day** here as the baseline, and projected ~2,019,000
+after the fixes. Both were estimates. The **measured** figure, from
+`wrangler d1 insights --timePeriod 1d` on 31 December, is:
+
+| | |
+|---|---|
+| rows read | **1,595,854 / day** |
+| statement runs | 295 |
+| query shapes | 5 |
+| against the 2,000,000 target | **79.8%** |
+| against the 5,000,000 free limit | 31.9% |
+
+So the site was **already under target before any fix shipped**, and my error
+was in the direction that justifies work by overstating the problem. Recorded
+rather than quietly corrected.
+
+**This is still not acceptance**, and the reason matters. The site is under
+target because almost nobody visited, not because the queries are cheap. At
+the measured 5,410 rows per run, the free-tier limit arrives at **924 runs a
+day — 3.13× today's volume**. One query shape, a price-history CTE, read
+**1,005,752 rows over 137 runs (7,341 per run): 63% of everything read**.
+
+Acceptance needs a measured window *after* the recovery release is live.
+Baseline preserved in `apps/web/docs/d1-observation.jsonl`.
+
+### The deploy blocker, stated plainly
+
+Run `53060756474` was dispatched against `457c1c4`, approved by the founder at
+`00:26:02Z`, and **failed at 00:26:58Z having changed nothing**:
+
+```
+deploy-cf: refusing — the deployment lock is unreachable.
+"it's necessary to set a CLOUDFLARE_API_TOKEN environment variable"
+```
+
+**The repository secret `CLOUDFLARE_API_TOKEN` had never been created.** The
+refusal was correct and failed closed: nothing reached Cloudflare, production
+stayed on `a095cd6e` (100%, created 2026-12-29T13:04:57Z), and that version
+remains the rollback target. Creating the token requires handling a credential
+value, which is the founder's to do.
+
+The same log carried a second defect — `gate-catalog: /products withheld from
+the artifact` — fixed in #308 and made un-repeatable in #309.
 
 ### What was found on the way, and is not a tick
 
@@ -56,17 +102,21 @@ measured against it. Nothing here claims acceptance.
 
 | | item | state |
 |---|---|---|
-| ✅ | Brand identity: logo, favicon, app icons, manifest | **LOCAL** (#305) |
-| ✅ | Social sharing card, original artwork, no count claim | **LOCAL** (#305) |
-| ✅ | Responsive images 240/480/960 with real `sizes` | **LOCAL** (#305) |
-| ✅ | LCP image prioritised, one eager image per page | **LOCAL** (#305) |
-| ✅ | Skip link and keyboard access | **LOCAL** (#305) |
-| ✅ | Category names read as names, not slugs | **LOCAL** (#305) |
-| ✅ | Pagination: `?page=` works, page two is not page one | **LOCAL** (#305) |
+| ✅ | Brand identity: logo, favicon, app icons, manifest | **MERGED** (#305 `c47011f`) |
+| ✅ | Social sharing card, original artwork, no count claim | **MERGED** (#305 `c47011f`) |
+| ✅ | Responsive images 240/480/960 with real `sizes` | **MERGED** (#305 `c47011f`) |
+| ✅ | LCP image prioritised, one eager image per page | **MERGED** (#305 `c47011f`) |
+| ✅ | Skip link and keyboard access | **MERGED** (#305 `c47011f`) |
+| ✅ | Category names read as names, not slugs | **MERGED** (#305 `c47011f`) |
+| ✅ | Pagination: `?page=` works, page two is not page one | **MERGED** (#305 `c47011f`) |
 | ✅ | Ten viewports × two themes, zero overflow, zero broken images | **VERIFIED locally** |
-| ⬜ | Premium product image gallery | **NOT STARTED** |
-| ⬜ | Family-first browsing | **NOT STARTED** |
+| ✅ | Desktop hero sizing — the gap below, closed | **MERGED** (#310 `8a399d3`) |
+| ✅ | Family-first browsing on the drops page | **MERGED** (#310 `8a399d3`) |
+| ✅ | Family-first browsing on the home page | **MERGED** (#305) |
+| ⬜ | Multi-image gallery | **NOT POSSIBLE YET** — one authorised image per product; a carousel over one photograph would be a fabricated carousel |
 | ⬜ | Intelligent search and discovery | **NOT STARTED** |
+| ⬜ | Verified price-history charts | **NOT STARTED** |
+| ⬜ | Watchlist and price-alert readiness | **NOT STARTED** |
 
 **Measured, not asserted** (local Worker, production catalogue, 31 December):
 320/375/390/480/768/1024/1280/1366/1440/1920 in light and dark — zero
@@ -74,9 +124,20 @@ horizontal overflow, zero broken images, on home, listing and a product page.
 A card at 375px measures 164px and the browser picks the 240 candidate; the
 product hero measures 310px and picks 480.
 
-**The gap that measurement found:** the product hero renders at **310px on a
-1440px screen** — the same size it has on a phone. "Premium image gallery" is
-one small photograph. That is the next real piece of work, not a polish pass.
+**The gap that measurement found, and what closed it.** The product hero
+rendered at **310px on a 1440px screen** — the same size it has on a phone,
+because the grid gave the media column a share that never grew. Re-measured in
+a real browser after #310: **370px at 1280, 450px at 1440**, with 390 and 1024
+unchanged by design and `sizes` now describing those four bands honestly.
+
+A second thing measurement found: `/price-drops` showed **24 cards carrying
+about 12 products**. The P30i took five of them, and because the page is
+ordered by how far each price fell, those five landed at positions **1, 2, 3,
+22 and 23** — the same earbuds opened *and* closed the page. The folding rule
+already existed and the home page already used it; the drops page had simply
+never called it. Fixed in #310, together with a 503 that the fix itself
+introduced: the folding read was unguarded, so a classifier failure withheld a
+page of real verified price falls over a grouping nicety.
 
 ---
 
@@ -87,6 +148,9 @@ one small photograph. That is the next real piece of work, not a polish pass.
 | ✅ | Identity registry schema in production, empty | **VERIFIED** |
 | ⬜ | Identity Stage 2 — reconciliation, four approved pairs | **NOT STARTED** |
 | ⬜ | Identity Stage 3 — redirect activation | **NOT STARTED** |
+| ✅ | Machine-readable qualification matrix | **MERGED** (#306 → extracted as #311) |
+| ✅ | DailySteals and Tanga researched | **MERGED** (#311) |
+| ✅ | Founder-eligibility question split into its two halves | **MERGED** (#311) |
 | ⬜ | Reusable merchant ingestion adapter | **NOT STARTED** |
 | ⬜ | Multiple offers per product | **NOT STARTED** |
 | ⬜ | Target integration | **EXTERNALLY BLOCKED** |
@@ -104,11 +168,35 @@ prices for one product matched on GTIN. See
 
 ---
 
-## Hours 20–48 — not yet begun
+## The merchant shortlist, after research rather than before it
+
+The directive named UntilGone, DailySteals, Woot and Tanga. After looking:
+
+| merchant | verdict | why |
+|---|---|---|
+| **UntilGone** | best candidate | official affiliate page, on CJ, so it reuses the existing ingestion path |
+| **Tanga** | candidate | consistently on CJ, but directories conflict on open-vs-paused, commission and cookie |
+| **DailySteals** | **deprioritised** | no official page; directories report it paused, closed on two networks, and rebranded |
+| **Woot** | **ineligible** | programme restricted to US residents |
+
+**Eligibility is two questions and only the easy one can be answered from
+here.** Directories describe CJ publisher signup as open to nearly every
+country with Payoneer for non-US publishers — REPORTED, since CJ's own terms
+were never found. The half that decides is each *advertiser's* own publisher
+rules, and it is UNKNOWN for all four. Woot is the proof that it bites.
+
+Nothing is applied for. Every queue entry carries `eligibility_established:
+false`.
+
+---
+
+## Hours 20–48 — mostly not begun
 
 Shopping intelligence, price intelligence, revenue and growth readiness, and
-release acceptance are untouched. They are listed here so the gap is visible
-rather than implied.
+release acceptance are largely untouched. They are listed here so the gap is
+visible rather than implied. What *did* land in this stretch is recovery
+engineering — #308, #309, #310, #311 — because the deploy failed and the
+failure was worth understanding before anything was built on top of it.
 
 ---
 
@@ -124,3 +212,10 @@ away:
   as NOT MET rather than rounded down to the free-tier limit it does satisfy.
 - **No fabricated merchant data.** Where approval is pending, readiness is
   built against isolated fixtures and nothing is published.
+- **No credential was handled.** The Cloudflare token's scope was derived from
+  `deploy-cf.mjs` and `wrangler.toml` and the creation form was configured, but
+  the value itself was never read, screenshotted or typed into a field.
+- **My own wrong estimate was corrected in writing**, not overwritten. The
+  2,481,142 figure was mine and it was an estimate; the measured baseline is
+  1,595,854, and the error ran in the direction that would have justified work
+  by overstating the problem.
