@@ -146,3 +146,85 @@ test('THE FALLBACK MAKES NO CLAIM ABOUT A CATALOGUE IT CANNOT SEE', () => {
       'like this.',
   );
 });
+
+/*
+ * THE GATE THAT PRINTED A LINE AND CHECKED NOTHING.
+ *
+ * verify-deploy-provenance.mjs decides whether to run from WRANGLER_COMMAND,
+ * which wrangler sets when it runs the `[build] command` in wrangler.toml.
+ * That works on the wrangler path. But `deploy:cf` also called the script
+ * directly, and npm sets no such variable — so on the one path that actually
+ * ships the site, every check was skipped and the log read "not a deploy".
+ * Run 53060756474 printed that at 00:26:08Z while deploying production.
+ *
+ * It was not wholly unguarded: wrangler's own build hook runs the script
+ * again, with the variable set. But that is after the upload has begun, and
+ * wrangler.toml's own comment records that Cloudflare does NOT document what
+ * happens when a build command exits non-zero.
+ *
+ * And the ORDER mattered separately. The direct call ran before `pnpm run
+ * build`, so its out/products.html check read a stale artifact or none at
+ * all — it could never have seen the artifact about to ship.
+ */
+
+test('THE DEPLOY RUNS PROVENANCE, RATHER THAN MENTIONING IT', () => {
+  const chain = JSON.parse(read(WEB + 'package.json')).scripts['deploy:cf'];
+
+  assert.match(
+    chain,
+    /verify-deploy-provenance\.mjs --enforce/,
+    'deploy:cf calls verify-deploy-provenance.mjs without --enforce. npm sets ' +
+      'no WRANGLER_COMMAND, so the script skips every check and prints "not a ' +
+      'deploy" in the middle of a production deploy.',
+  );
+
+  const build = chain.indexOf('pnpm run build');
+  const provenance = chain.indexOf('verify-deploy-provenance.mjs');
+  assert.ok(build !== -1, 'deploy:cf no longer runs the verified build');
+  assert.ok(
+    provenance > build,
+    'verify-deploy-provenance runs BEFORE the build in deploy:cf, so its ' +
+      'out/products.html check reads a stale artifact or nothing. It has to ' +
+      'run after the build and before deploy-cf.mjs to see what will ship.',
+  );
+
+  const deploy = chain.indexOf('deploy-cf.mjs');
+  assert.ok(
+    deploy > provenance,
+    'deploy-cf.mjs runs before provenance. The gate has to refuse before ' +
+      'anything contacts Cloudflare.',
+  );
+});
+
+test('--enforce overrides the WRANGLER_COMMAND sniffing, and refuses nonzero', () => {
+  const source = read(WEB + 'scripts/verify-deploy-provenance.mjs');
+  assert.match(
+    source,
+    /argv\.includes\('--enforce'\)/,
+    'the script no longer honours --enforce, so deploy:cf passing it would ' +
+      'silently do nothing — the exact failure this guards.',
+  );
+  assert.match(
+    source,
+    /const isDeploy = forced \|\|/,
+    'the --enforce flag no longer forces enforcement; it has to short-circuit ' +
+      'the WRANGLER_COMMAND check, not merely sit beside it.',
+  );
+  assert.match(
+    source,
+    /process\.exit\(1\)/,
+    'the script no longer exits nonzero, so a refusal would not stop the && ' +
+      'chain and the deploy would continue past its own gate.',
+  );
+});
+
+test('the wrangler build hook keeps calling it too, as defence in depth', () => {
+  const toml = read(WEB + 'wrangler.toml');
+  assert.match(
+    toml,
+    /verify-deploy-provenance\.mjs/,
+    'wrangler.toml no longer runs the provenance gate in its [build] command. ' +
+      'That hook is the only thing covering a `wrangler deploy` typed by hand, ' +
+      'outside deploy:cf entirely.',
+  );
+});

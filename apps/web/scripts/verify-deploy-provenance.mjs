@@ -29,7 +29,33 @@ const DEPLOY_COMMANDS = ['deploy', 'versions upload', 'versions deploy'];
 const SHIPPABLE_BRANCHES = ['release/product-catalog', 'main'];
 
 const wranglerCommand = process.env.WRANGLER_COMMAND ?? '';
-const isDeploy = DEPLOY_COMMANDS.some((c) => wranglerCommand.includes(c));
+
+/*
+ * `--enforce` EXISTS BECAUSE THIS GATE WAS SILENTLY OFF IN THE REAL DEPLOY.
+ *
+ * WRANGLER_COMMAND is set by wrangler when it runs the `[build] command` in
+ * wrangler.toml. That is how this script learns a deploy is happening — and
+ * it works, on that path.
+ *
+ * But `deploy:cf` also calls this script directly, and npm sets no such
+ * variable. So on the one path that actually ships the site, every check
+ * below was skipped, and the log line said "not a deploy", which was false:
+ * it was a deploy, and this was the gate meant to vet it. Run 53060756474
+ * printed exactly that at 00:26:08Z while deploying production.
+ *
+ * It was not unguarded — wrangler's own build hook runs this again, with the
+ * variable set, during `wrangler deploy`. But that is later, after the upload
+ * has begun, and wrangler.toml says in its own comment that Cloudflare does
+ * NOT document what happens when a build command exits non-zero. Resting a
+ * production gate on an undocumented abort, when it could simply run first,
+ * is a worse trade than it looks.
+ *
+ * So `deploy:cf` now passes --enforce and runs this AFTER the build, where
+ * out/ is the artifact about to ship rather than a stale one or nothing. The
+ * wrangler hook stays as defence in depth.
+ */
+const forced = process.argv.includes('--enforce');
+const isDeploy = forced || DEPLOY_COMMANDS.some((c) => wranglerCommand.includes(c));
 
 if (!isDeploy) {
   console.log(
@@ -37,6 +63,10 @@ if (!isDeploy) {
   );
   process.exit(0);
 }
+
+console.log(
+  `verify-deploy-provenance: enforcing (${forced ? '--enforce' : `WRANGLER_COMMAND=${wranglerCommand}`}).`,
+);
 
 /*
  * Inside GitHub Actions the workflow has already required `ci-gate`, and the
@@ -46,6 +76,20 @@ if (!isDeploy) {
 const inCi = process.env.GITHUB_ACTIONS === 'true';
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+
+/*
+ * The same, but git's own stderr is captured instead of inherited.
+ *
+ * For probes whose failure is EXPECTED and already handled. `git rev-parse
+ * --verify main^{commit}` in a fresh CI checkout holds only the branch being
+ * deployed, so git writes "fatal: Needed a single revision" and the catch
+ * below does the right thing with it — but the word `fatal` has already
+ * landed in the deploy log, under a gate whose whole job is to be read and
+ * believed. A log that cries fatal on a healthy deploy teaches the operator
+ * to skim it.
+ */
+const gitQuiet = (...args) =>
+  execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const problems = [];
 
 let head = '';
@@ -87,7 +131,7 @@ if (head) {
       pinned: process.env.DEPLOY_SHA ?? '',
       localTips: SHIPPABLE_BRANCHES.map((branch) => {
         try {
-          return { branch, sha: git('rev-parse', '--verify', `${branch}^{commit}`) };
+          return { branch, sha: gitQuiet('rev-parse', '--verify', `${branch}^{commit}`) };
         } catch {
           // A worktree need not hold every shippable branch.
           return null;
