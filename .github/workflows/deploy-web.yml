@@ -78,6 +78,27 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # WITHOUT THIS, THE OUTAGE PAGE IS THE THING THAT GOES MISSING.
+          #
+          # gate-catalog.mjs withholds out/products.html unless this is '1',
+          # and that file is not a leftover demo catalogue — it is the page
+          # the Worker serves when D1 cannot be read, and it says so. Shipping
+          # an artifact without it leaves a D1 outage with no /products page
+          # at all, which is INC-0015 with the fallback removed.
+          #
+          # Run 53060756474 built exactly that artifact: the log reads
+          # "gate-catalog: /products withheld from the artifact". It never
+          # reached Cloudflare, because the deployment lock was unreachable
+          # and deploy-cf refused — but the refusal was for an unrelated
+          # reason, so the missing fallback would have shipped on the next
+          # attempt.
+          #
+          # verify-deploy-provenance.mjs already refuses an artifact with no
+          # out/products.html unless ALLOW_CATALOG_WITHDRAWAL=1, and says in
+          # so many words "Build with PUBLISH_CATALOG=1 to keep it". This is
+          # the workflow finally doing what that message asks. Withdrawing the
+          # catalogue stays possible, but it stays a deliberate act.
+          PUBLISH_CATALOG: '1'
 
       - name: Verify the live site answers
         # A deploy that reports success while the site is broken is the failure
