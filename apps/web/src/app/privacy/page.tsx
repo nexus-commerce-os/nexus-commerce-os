@@ -42,6 +42,18 @@ const CONTACT = 'privacy@honesttotal.com';
  * ADDRESS is a MAILING address, not a registered office -- an individual has no
  * registered office, and describing it as one would invent a company
  * registration that does not exist.
+ *
+ * SPELLING, AND AN UNRESOLVED CONFLICT. The founder's official identity,
+ * supplied 2 January 2027, is "Md. Samsuzzaman" WITH a full stop, and that is
+ * what this constant now holds. But `apps/web/src/app/legal/legal.tsx` on the
+ * main lineage records the opposite, and records it as checked: "CONFIRMED by
+ * the owner against official identification: no full stop after Md". Both
+ * statements come from the owner and they disagree by one character.
+ *
+ * This matters beyond typography: a W-8BEN has to match the name on the
+ * identification, so the question is which form the identification itself
+ * carries. Until the owner answers, this change is PREPARED AND HELD -- not
+ * merged, not deployed, and no pull request opened.
  */
 const OPERATOR = 'Md. Samsuzzaman';
 const ADDRESS = 'Self Help Building, Rural Development Academy, Sherpur, Bogura, Bangladesh';
