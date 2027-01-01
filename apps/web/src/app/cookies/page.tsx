@@ -9,9 +9,17 @@ import { SHARE, SHARE_TWITTER } from '@/lib/share';
  * TRUTH RULE FOR THIS FILE: the central claim was verified at runtime, not
  * inferred. `document.cookie` is empty on a loaded page, every script and
  * stylesheet in the build is same-origin /_next/*, and the only browser
- * storage the site writes is a single localStorage key, `nexus-theme`, written
- * by the theme toggle in page.tsx. That key is NOT a cookie and the page says
- * so rather than quietly counting it as one — or quietly omitting it.
+ * storage the site writes is localStorage: `nexus-theme`, written by the theme
+ * toggle in page.tsx, and `ht-watchlist`, written by the save control on the
+ * catalogue. Neither is a cookie and the page says so rather than quietly
+ * counting them as cookies — or quietly omitting them.
+ *
+ * THE WATCHLIST BROKE A SENTENCE ON THIS PAGE AND THE SENTENCE WAS CORRECTED
+ * RATHER THAN SOFTENED. It used to read "local storage stays on your device
+ * unless a script deliberately reads and sends it, and nothing here does".
+ * Opening /watchlist now posts the saved slugs to /api/catalog/watched to look
+ * up today's prices, so a script here DOES read and send one key. The honest
+ * version names it, says what travels, and says what does not.
  *
  * The page exists despite having almost nothing to declare because reviewers
  * and visitors look for the URL. It is kept short instead of padded: inventing
@@ -20,7 +28,15 @@ import { SHARE, SHARE_TWITTER } from '@/lib/share';
  */
 
 const BASE = 'https://honesttotal.com';
-const EFFECTIVE = '5 August 2026';
+/*
+ * BUMPED WHEN THE PAGE'S SUBSTANCE CHANGES, NOT WHEN ITS PROSE DOES.
+ *
+ * 5 August 2026 stood through several rewrites of the wording because the
+ * facts were the same: no cookies, one theme key, nothing sent. The watchlist
+ * changed a fact - a second key, and the first data this site sends back from
+ * a visitor's browser - so the date moves with it.
+ */
+const EFFECTIVE = '1 January 2027';
 
 export const metadata: Metadata = {
   title: 'Cookies — HonestTotal',
@@ -53,8 +69,8 @@ const STORAGE = [
   },
   {
     n: 'Local storage',
-    d: 'One key, nexus-theme, holding the word “light” or “dark” — and only if you press the theme toggle. It stays in your browser; it is never sent to us and we cannot read it.',
-    state: 'One key',
+    d: 'Two keys, neither written unless you ask for it. nexus-theme holds the word “light” or “dark” if you press the theme toggle, and never leaves your browser. ht-watchlist holds the products you pressed Save on — a slug, a title, a date and the price we showed you — and opening your watchlist sends those slugs to us to look up today’s prices. Both are described below.',
+    state: 'Two keys',
     tone: 'warn',
   },
   {
@@ -76,7 +92,8 @@ const VERIFY = [
   'Open your browser’s developer tools — F12 on Windows, ⌥⌘I on a Mac',
   'Go to the Application tab (Chrome, Edge) or Storage tab (Firefox, Safari)',
   'Look under Cookies for honesttotal.com — the list is empty',
-  'Look under Local Storage — you will see nexus-theme only if you have used the theme toggle',
+  'Look under Local Storage — nexus-theme appears only if you have used the theme toggle, ht-watchlist only if you have saved a product',
+  'Save a product, then read ht-watchlist yourself: a slug, a title, a date and a price, and nothing that identifies you',
   'Open the Network tab and reload: every request goes to honesttotal.com and nowhere else',
 ];
 
@@ -87,7 +104,7 @@ const FAQ = [
   },
   {
     q: 'Is local storage not just a cookie with a different name?',
-    a: 'They are genuinely different in the way that matters. A cookie is attached to every request your browser makes to us, so it travels; local storage stays on your device unless a script deliberately reads and sends it, and nothing here does. We mention it anyway rather than hiding behind the distinction — the honest summary is “one word, on your machine, that we never see”.',
+    a: 'They are genuinely different in the way that matters. A cookie is attached to every request your browser makes to us, relevant or not; local storage stays on your device until a script deliberately reads and sends it. One of our two keys never moves at all: the theme. The other, your watchlist, moves only when you open the watchlist page, and only as a list of product addresses with no name, cookie or identifier beside it — so we learn what some browser asked the price of, and never whose. This page would rather say that plainly than hide behind the distinction.',
   },
   {
     q: 'So why is there no consent banner?',
@@ -95,7 +112,7 @@ const FAQ = [
   },
   {
     q: 'What would make this page change?',
-    a: 'Adding analytics, embedding anything from another domain, or building a product that needs to remember a session. Any of those would be published here first, named specifically, and dated — and if consent were genuinely required, the banner would arrive with it rather than as an afterthought. The first of those has now happened: outbound click counting, 1 January 2027, described above. It sets no cookie, which is why the count on this page is still zero.',
+    a: 'Adding analytics, embedding anything from another domain, or building a product that needs to remember a session. Any of those would be published here first, named specifically, and dated — and if consent were genuinely required, the banner would arrive with it rather than as an afterthought. Two have now happened, both on 1 January 2027 and both described above: outbound click counting, which is built and switched off, and the watchlist, which is a second local-storage key. Neither sets a cookie, which is why the count on this page is still zero.',
   },
   {
     q: 'Does your host set anything?',
@@ -291,6 +308,58 @@ export default function CookiesPage() {
           </div>
         </section>
 
+        {/* 3.6 — the one thing stored */}
+        <section id="watchlist">
+          <div className="wrap">
+            <div className="sec-head">
+              <p className="eyebrow">02c &middot; The one thing we store</p>
+              <h2>Your watchlist is a key in your browser.</h2>
+            </div>
+            <p className="lede">
+              Built on <strong>1 January 2027</strong>, and on this site from the release that
+              carries this page &mdash; the control and this description ship together, so if you
+              are reading this, it is running. Press <em>Save</em> on a product and one line goes
+              into <code>ht-watchlist</code> in this browser&rsquo;s local storage: the
+              product&rsquo;s address, its name, today&rsquo;s date and the price we showed you.
+              Nothing is created on our side, because there is nothing on our side for it to be
+              created in.
+            </p>
+            <p>
+              That is the whole reason it works this way. A watchlist normally means an account, and
+              an account means a row that says <em>this person wants this product</em> &mdash; a
+              shopping-intent record, which is the most commercially valuable thing a site like this
+              could collect and the thing this page exists to say we do not. We have no accounts, so
+              we built the feature in the only place left: your machine.
+            </p>
+            <p>
+              <strong>One thing does leave.</strong> When you open your watchlist, your browser
+              sends us the list of product addresses on it &mdash; a POST to{' '}
+              <code>/api/catalog/watched</code> &mdash; so we can answer with today&rsquo;s prices.
+              It is a POST and not a link precisely so the list is not in a URL, where it would land
+              in a request log. The request carries no cookie, no name and no identifier, we write
+              nothing down when we answer it, and the answer is not cached. What we can see is that
+              some browser asked the price of some products; what we cannot see is whose.
+            </p>
+            <p>
+              What follows from that is worth saying out loud rather than leaving you to work out.
+              Another browser shows a different list, and there is no syncing it &mdash; the same
+              property that stops anyone, us included, from collecting it. Clearing your browser
+              storage deletes it with no way for us to restore it. And{' '}
+              <strong>we cannot email you when a price falls</strong>, because we do not know your
+              address and do not know what you are watching. The list tells you what changed when
+              you come back to it.
+            </p>
+            <p>
+              The comparison on that page is against <em>your own</em> record: &ldquo;down $3 since
+              you saved it&rdquo; means the figure your browser kept, against the figure we publish
+              now. It is not the same claim as a verified drop on{' '}
+              <a href="/price-drops">price drops</a>, which is a reduction this pipeline watched
+              happen in its own price history. Two different statements, kept under two different
+              names.
+            </p>
+          </div>
+        </section>
+
         {/* 4 — no banner */}
         <section id="banner">
           <div className="wrap">
@@ -328,6 +397,12 @@ export default function CookiesPage() {
                   <li>
                     Adding analytics of any kind, cookie-based or not &mdash;{' '}
                     <strong>this happened on 1 January 2027</strong>, and is described above
+                  </li>
+                  <li>
+                    Storing anything in your browser beyond the theme &mdash;{' '}
+                    <strong>this happened on 1 January 2027</strong> too: the watchlist, described
+                    above, which is also the first feature that sends anything from your browser
+                    back to us
                   </li>
                   <li>Embedding anything served from another domain</li>
                   <li>A product feature that needs to remember a session</li>

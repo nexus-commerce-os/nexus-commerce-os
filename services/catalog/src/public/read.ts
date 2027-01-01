@@ -2349,6 +2349,79 @@ export class PublicCatalogue {
     return row !== null && row !== undefined;
   }
 
+  /**
+   * THE PUBLISHED ROWS FOR A SET OF SLUGS, AS LISTING CARDS.
+   *
+   * Exists for the browser-local watchlist, whose whole design rests on the
+   * site never being told who is watching what. The browser keeps the list;
+   * when a visitor opens it, the browser asks for the CURRENT price of those
+   * slugs and nothing else travels. So the read has to be by slug, in one
+   * statement, with no identifier anywhere in it.
+   *
+   * IT RETURNS `PublishedProduct`, NOT `ProductDetail`, AND THAT IS THE
+   * POINT. `bySlug` is the detail read: offers, history, siblings, the
+   * merchant claim. Calling it once per watched item would read an order of
+   * magnitude more rows than the page needs and would turn a ten-item
+   * watchlist into ten statements. This reads exactly what a card prints.
+   *
+   * ONE STATEMENT PER 50 SLUGS, for the measured 100-bind-parameter ceiling
+   * D1 enforces: each chunk binds its slugs plus the two generation bounds.
+   *
+   * A SLUG THAT IS NOT LIVE SIMPLY HAS NO ROW HERE, and the caller must say
+   * so rather than quietly dropping it. That is how a watched product being
+   * withdrawn becomes visible to the person watching it instead of silently
+   * disappearing from their own list.
+   *
+   * The order of the result follows the rows, not the argument: a caller that
+   * needs its own order has the slugs and can impose it.
+   */
+  async bySlugs(slugs: readonly string[]): Promise<readonly PublishedProduct[]> {
+    if (slugs.length === 0) return [];
+    const live = await this.liveGeneration();
+    /* Nothing published is an EMPTY ANSWER, exactly as `list()` treats it. */
+    if (live === null) return [];
+
+    /* Deduplicated before it reaches SQL: a repeated slug costs a bind
+     * parameter and returns the same row twice. */
+    const unique = [...new Set(slugs)];
+    const rows: Record<string, unknown>[] = [];
+    for (let at = 0; at < unique.length; at += 50) {
+      const chunk = unique.slice(at, at + 50);
+      const holes = chunk.map(() => '?').join(', ');
+      const found = await this.db
+        .prepare(
+          `SELECT ${LIST_COLUMNS('catalog_published_product')}
+             FROM catalog_published_product
+             ${CATEGORY_OVERRIDE_JOIN('catalog_published_product')}
+            WHERE catalog_published_product.slug IN (${holes})
+              AND ${LIVE_WINDOW}`,
+        )
+        .bind(...chunk, live, live)
+        .all<Record<string, unknown>>();
+      rows.push(...found.results);
+    }
+    if (rows.length === 0) return [];
+
+    /*
+     * THE SAME TWO PER-PAGE READS THE LISTING MAKES, for the same reason:
+     * the price is read live from the offers so a watchlist cannot quote a
+     * figure the product page contradicts, and the photograph passes the
+     * same licence gate it passes everywhere else.
+     */
+    const ids = rows.map((row) => String(row.product_id));
+    const [prices, images] = await Promise.all([
+      this.lowestItemPrices(ids),
+      this.licensedImages(ids),
+    ]);
+    return rows.map((row) =>
+      toPublished(
+        row,
+        prices.get(String(row.product_id)) ?? null,
+        images.get(String(row.product_id)) ?? null,
+      ),
+    );
+  }
+
   async bySlug(slug: string): Promise<ProductDetail | null> {
     const live = await this.liveGeneration();
     if (live === null) return null;
