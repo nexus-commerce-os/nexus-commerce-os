@@ -2912,6 +2912,7 @@ th{color:var(--muted);font-weight:650;font-size:var(--fs-sm);letter-spacing:.02e
 .ht-offer-cta:hover{box-shadow:var(--e2);color:#06281c}
 .ht-offer-cta:active{transform:translateY(1px)}
 .ht-badge{display:inline-block;padding:3px 9px;border-radius:7px;font-size:var(--fs-xs);font-weight:650;background:var(--accent-wash);color:var(--accent-ink)}
+.ht-badge-cond{background:var(--amber-wash);color:var(--amber-ink)}
 .ht-badge-out{background:var(--amber-wash);color:var(--amber-ink)}
 /* A reduction WE recorded is the only one that gets the accent. A
    merchant's claim stays in muted body text, because colour is emphasis
@@ -3081,11 +3082,21 @@ function cardPrice(item: PublishedProduct): string {
      */
     return '<span class="ht-unknown">No price published</span>';
   }
+  /*
+   * THE CONDITION IS PART OF THE LABEL, not an afterthought beside it.
+   * "Lowest item price" for a product whose cheapest offer is a used unit
+   * describes a different purchase from the one the title names, and the
+   * note is the only place on a card with room to say which.
+   */
+  const condition =
+    item.fromItemCondition === null || item.fromItemCondition === 'new'
+      ? ''
+      : `, ${item.fromItemCondition}`;
   return (
     `${money(item.fromItemPrice)}` +
     `<span class="ht-pricenote">${
       item.offerCount > 1 ? 'lowest item price' : 'item price'
-    }</span>` +
+    }${condition}</span>` +
     // The wording the rest of the site uses for this, unchanged.
     `<span class="ht-unknown">Shipping not stated</span>`
   );
@@ -4736,6 +4747,7 @@ function renderOffer(
     readonly itemPrice: Money | null;
     readonly deliveredTotal: Money | null;
     readonly availability: string;
+    readonly condition: string;
     readonly lastSeenAt: string;
     readonly destinationUrl: string;
     readonly listPriceMinor: number | null;
@@ -4804,6 +4816,7 @@ function renderOffer(
     `<div class="ht-offer-seller">${escapeHtml(offer.merchantName ?? offer.merchantId)}</div>` +
     `<div class="ht-meta">` +
     `<span class="ht-badge${inStock ? '' : ' ht-badge-out'}">${availabilityText}</span>` +
+    conditionBadge(offer.condition) +
     ` · checked ${when(offer.lastSeenAt)}</div>` +
     `</div>` +
     `<div><div class="ht-offer-price">${money(offer.itemPrice)}</div>` +
@@ -4812,6 +4825,27 @@ function renderOffer(
     `<div>${cta}</div>` +
     `</div>`
   );
+}
+
+/**
+ * THE CONDITION, SHOWN ONLY WHEN IT IS NOT `new`.
+ *
+ * Two sellers of one GTIN can be selling two different things: the barcode
+ * is the same on a boxed unit and on somebody's returned one. A page that
+ * printed USD 24.99 beside USD 5.99 with nothing between them would be
+ * comparing those two and inviting the reader to call the gap a saving.
+ *
+ * `new` is not printed, and the silence is not an omission. Every offer in
+ * this catalogue is new today, so a "New" chip on all 212 of them would be
+ * noise on every row and would make the one row that matters harder to see,
+ * not easier. The guard refuses any feed row whose condition is not one of
+ * the three, so a missing badge means `new` and never "unstated".
+ */
+function conditionBadge(condition: string): string {
+  const word = condition.trim().toLowerCase();
+  if (word === '' || word === 'new') return '';
+  const label = word === 'refurbished' ? 'Refurbished' : word === 'used' ? 'Used' : condition;
+  return ` <span class="ht-badge ht-badge-cond">${escapeHtml(label)}</span>`;
 }
 
 /*
