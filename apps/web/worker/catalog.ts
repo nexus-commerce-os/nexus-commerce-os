@@ -575,9 +575,53 @@ export async function handleCatalogPage(
 
     if (isDrops) {
       const dropsGeneration = await catalogue.cacheEpoch();
-      const drops = await generationScoped('priceDrops', dropsGeneration, () =>
-        catalogue.priceDrops(),
+      /*
+       * MORE THAN ARE SHOWN, because colours are folded below.
+       *
+       * MEASURED on the local fixture before this changed: 24 cards carried
+       * 11 products. The P30i alone took five of them, and — because the
+       * page is ordered by how far each price fell — those five were split
+       * across positions 2, 3, 4, 23 and 24, so the same earbuds opened and
+       * closed the page. Half the page was one product said again.
+       *
+       * Asking for more rows is nearly free: the cost of this statement is
+       * the history scan, not the LIMIT. Measured on production, the 24-row
+       * call and the 250-row call both read about 7,344 rows.
+       */
+      const dropPool = await generationScoped('priceDrops:pool', dropsGeneration, () =>
+        catalogue.priceDrops(250),
       );
+      /*
+       * THE FOLDING IS AN ORNAMENT AND MUST NOT COST THE PAGE.
+       *
+       * A failed classifier read here used to throw, and the throw reached
+       * the outer handler, and /price-drops answered 503 — a page of real
+       * verified price falls withheld because the nicety of grouping two
+       * colours together could not be computed. The drops are the point.
+       *
+       * Caught, the page renders the pool as it arrived: 24 rows, colours
+       * possibly repeated, every one of them true. That is strictly what
+       * the page showed before the folding existed.
+       */
+      let dropFamilies: ReadonlyMap<string, string | null> = new Map();
+      try {
+        dropFamilies = await generationScopedMap('priceDrops:families', dropsGeneration, () =>
+          catalogue.classifications(
+            'family',
+            dropPool.map((drop) => drop.productId),
+          ),
+        );
+      } catch {
+        dropFamilies = new Map();
+      }
+      /*
+       * The SAME rule the home page uses, not a second one: where the
+       * classifier resolved no family, the product is its own family, so
+       * "we could not tell" never quietly becomes "these are the same".
+       * An empty map is therefore the safe answer above: every product
+       * becomes its own family and nothing is folded that should not be.
+       */
+      const drops = oneOfEachFamily(dropPool, dropFamilies, 24);
       /*
        * One query for the whole page, after the drops are known: the slugs
        * are not knowable before. A failure here costs the photographs and not
@@ -2595,6 +2639,8 @@ button:active{transform:translateY(1px)}
    the layout this page had before images existed. */
 .ht-head{display:grid;grid-template-columns:1fr;gap:0}
 .ht-head-media{grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:28px;align-items:start}
+@media (min-width:1100px){.ht-head-media{grid-template-columns:minmax(0,400px) minmax(0,1fr);gap:34px}}
+@media (min-width:1400px){.ht-head-media{grid-template-columns:minmax(0,480px) minmax(0,1fr);gap:40px}}
 .ht-hero{margin:0 0 10px;padding:14px;background:var(--shot-bg);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi)}
 .ht-hero img{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:contain}
 .ht-headtext{min-width:0}
@@ -2921,8 +2967,24 @@ const SIZES = {
    * No 240 candidate: the smallest box this is ever drawn in is 90vw of a
    * 320px phone, which is 288 CSS pixels, so a 240 would never be chosen
    * and listing it would only widen the attribute.
+   *
+   * THE DESKTOP HERO WAS THE PHONE HERO. Until 2027-01-01 the image column
+   * was a flat 340px at every width above 760, so a product photograph on a
+   * 1440px screen was drawn at 312 CSS pixels — the same size it gets on a
+   * phone, on the one page whose entire job is to show the thing being
+   * bought. The column now grows at 1100 and 1400, and these numbers follow
+   * it: 400 and 480 less the 14px of padding on each side.
+   *
+   * IT STOPS AT 480 ON PURPOSE. 480 CSS pixels at 2x is 960, which is the
+   * largest variant the proxy allows. Going wider would either upscale a 960
+   * or need a fourth entry in an allowlist whose own comment explains why it
+   * is short — a bigger picture is not worth an open resizing surface.
    */
-  hero: { sizes: '(max-width:760px) min(392px,90vw), 312px', widths: [480, 960] },
+  hero: {
+    sizes:
+      '(max-width:760px) min(392px,90vw), (max-width:1100px) 312px, (max-width:1400px) 372px, 452px',
+    widths: [480, 960],
+  },
   /*
    * `.ht-tile-lead` is the wider half of the two-column `.ht-stage`
    * (`minmax(0,1fr) minmax(0,1.05fr)`), and the tile takes 9% padding. The
@@ -3166,13 +3228,13 @@ function dropBadge(slug: string, drops: VerifiedDrops): string {
  * `variant_none_stated` — the product is its own family, because "we could
  * not tell" must not quietly become "these are the same thing".
  */
-function oneOfEachFamily(
-  items: readonly PublishedProduct[],
+function oneOfEachFamily<T extends { readonly productId: string }>(
+  items: readonly T[],
   families: ReadonlyMap<string, string | null>,
   limit: number,
-): readonly PublishedProduct[] {
+): readonly T[] {
   const seen = new Set<string>();
-  const picked: PublishedProduct[] = [];
+  const picked: T[] = [];
   for (const item of items) {
     const family = families.get(item.productId) ?? null;
     const key = family === null ? `product:${item.productId}` : `family:${family}`;

@@ -1334,8 +1334,13 @@ test('THE FEATURED ROWS SHOW ONE OF EACH FAMILY, not six colours of one speaker'
    * products from the home page.
    */
   const source = readFileSync(join(packageRoot, 'worker', 'catalog.ts'), 'utf8');
-  const start = source.indexOf('function oneOfEachFamily(');
-  assert.notEqual(start, -1);
+  /*
+   * No open paren in the anchor: the function took a type parameter when the
+   * drops page began reusing it, and an anchor that includes the punctuation
+   * fails on a signature change rather than on a behaviour change.
+   */
+  const start = source.indexOf('function oneOfEachFamily');
+  assert.notEqual(start, -1, 'oneOfEachFamily has been renamed or removed');
   const block = source.slice(start, source.indexOf('\n}', start));
   assert.match(block, /families\.get\(item\.productId\)/, 'the key comes from the override table');
   assert.match(block, /product:\$\{item\.productId\}/, 'an unresolved family is its own group');
