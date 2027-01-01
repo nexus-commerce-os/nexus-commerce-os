@@ -616,7 +616,19 @@ test('THE LINK GOES TO THE PRODUCT, not to the merchant front page', async () =>
   const body = await detail.text();
 
   /*
-   * THE HREF IS NOW OUR OWN /go/, SO THE PROPERTY IS CHECKED WHERE IT LIVES.
+   * DEFAULT OFF: the href is the merchant's own per-product tracking link,
+   * exactly as it was before the counter existed. This is the path that runs
+   * in production through the recovery window, so it is asserted first.
+   */
+  assert.match(
+    body,
+    /track\.example\.invalid\/click-9999999/,
+    'with the redirect off, the per-product tracking link must be the href',
+  );
+  assert.doesNotMatch(body, /href="\/go\//, 'nothing should route through /go/ when it is off');
+
+  /*
+   * FLAG ON: THE PROPERTY IS CHECKED WHERE IT THEN LIVES.
    *
    * The thing this test has always protected is that a reader who clicks a
    * named product ARRIVES at that product's own tracking link, not at the
@@ -625,10 +637,14 @@ test('THE LINK GOES TO THE PRODUCT, not to the merchant front page', async () =>
    * relaxed to fit it. Weakening it to "the href contains /go/" would have
    * left the front-page regression completely unguarded while still passing.
    */
-  const href = /href="(\/go\/[^"]+)"/.exec(body);
-  assert.ok(href, 'the offer must still render a link');
+  const onEnv = { ...env, OUTBOUND_REDIRECT: '1' };
+  const onBody = await (
+    await handleCatalogPage(get(`/products/${listed.items[0].slug}`), onEnv, 'n')
+  ).text();
+  const href = /href="(\/go\/[^"]+)"/.exec(onBody);
+  assert.ok(href, 'with the redirect on, the offer must route through /go/');
 
-  const hop = await handleOutboundClick(get(href[1]), env);
+  const hop = await handleOutboundClick(get(href[1]), onEnv);
   assert.equal(hop.status, 302, 'the hop must redirect rather than render');
   assert.match(
     hop.headers.get('location') ?? '',
@@ -1375,6 +1391,14 @@ test('THE FEATURED ROWS SHOW ONE OF EACH FAMILY, not six colours of one speaker'
  * Both of those are worth guarding closely.
  */
 
+/*
+ * Every test below drives the route DELIBERATELY ENABLED. The disabled
+ * behaviour is not an afterthought here — it has its own file,
+ * `outbound-flag.test.mjs`, which counts D1 statements to prove that off
+ * really means off.
+ */
+const enabled = (env) => ({ ...env, OUTBOUND_REDIRECT: '1' });
+
 async function goLink(db, env) {
   const listed = await (await handleCatalogApi(get('/api/catalog/products'), env)).json();
   const body = await (
@@ -1390,7 +1414,7 @@ test('A CLICK IS COUNTED, AND NOTHING ABOUT WHO CLICKED', async () => {
   // The table is NOT created here: createSqliteD1 reads the real migrations
   // directory, so 0026 has already made it. Creating it again would throw,
   // which is how this was found.
-  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const env = enabled({ CATALOG: db, ASSETS: assets(false).binding });
   const link = await goLink(db, env);
 
   await handleOutboundClick(get(link), env);
@@ -1423,7 +1447,7 @@ test('THE COUNT IS NEVER WORTH A LOST SALE', async () => {
    * which is what it did when first written.
    */
   const db = await publishedWithLink('https://shop.invalid/q30');
-  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const env = enabled({ CATALOG: db, ASSETS: assets(false).binding });
   const link = await goLink(db, env);
 
   await db.prepare('DROP TABLE catalog_outbound_click').run();
@@ -1439,7 +1463,7 @@ test('THE COUNT IS NEVER WORTH A LOST SALE', async () => {
 
 test('A DATABASE FAILURE IS NOT REPORTED AS A MISSING OFFER', async () => {
   const db = await publishedWithLink('https://shop.invalid/q30');
-  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const env = enabled({ CATALOG: db, ASSETS: assets(false).binding });
   const link = await goLink(db, env);
 
   const broken = {
@@ -1461,7 +1485,7 @@ test('A DATABASE FAILURE IS NOT REPORTED AS A MISSING OFFER', async () => {
 
 test('/go/ CANNOT BE TALKED INTO REDIRECTING SOMEWHERE ELSE', async () => {
   const db = await publishedWithLink('https://shop.invalid/q30');
-  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const env = enabled({ CATALOG: db, ASSETS: assets(false).binding });
 
   /*
    * THE DISCRIMINATING CASE FIRST: a VALID offer id carrying a url parameter.
@@ -1503,7 +1527,7 @@ test('/go/ CANNOT BE TALKED INTO REDIRECTING SOMEWHERE ELSE', async () => {
 
 test('a withdrawn offer stops sending people, without anyone editing a page', async () => {
   const db = await publishedWithLink('https://shop.invalid/q30');
-  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const env = enabled({ CATALOG: db, ASSETS: assets(false).binding });
   const link = await goLink(db, env);
   assert.equal((await handleOutboundClick(get(link), env)).status, 302, 'precondition: it travels');
 
@@ -1514,7 +1538,132 @@ test('a withdrawn offer stops sending people, without anyone editing a page', as
 
 test('the redirect is never cached, or the count is a fiction', async () => {
   const db = await publishedWithLink('https://shop.invalid/q30');
-  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const env = enabled({ CATALOG: db, ASSETS: assets(false).binding });
   const hop = await handleOutboundClick(get(await goLink(db, env)), env);
   assert.match(hop.headers.get('cache-control') ?? '', /no-store/);
+});
+
+/* ──────────────── off means off: the flag and the revenue path ──────────── */
+
+/*
+ * THE RISK THIS GUARDS. Before `/go/` existed, clicking through to a merchant
+ * was a plain href that worked whatever the database was doing. Routing it
+ * through our own Worker puts a D1 read between a buyer and the shop — and
+ * INC-0015 was D1 read exhaustion, so the one failure this site has actually
+ * suffered is precisely the one that would now break every affiliate click.
+ *
+ * Hence a flag, default off, and hence these tests: "off" has to mean no
+ * extra statement, not merely a different-looking page.
+ */
+
+/** Wraps a db so every prepared statement is counted. */
+function counting(db) {
+  const sql = [];
+  return { db: { prepare: (q) => (sql.push(q), db.prepare(q)) }, sql };
+}
+
+test('OFF, A CLICK COSTS THE DATABASE NOTHING AT ALL', async () => {
+  const db = await publishedWithLink('https://shop.invalid/q30');
+  const base = { CATALOG: db, ASSETS: assets(false).binding };
+
+  // Get a real /go/ path by asking with the flag ON, then spend it with it OFF.
+  const link = await goLink(db, enabled(base));
+
+  const { db: watched, sql } = counting(db);
+  const off = await handleOutboundClick(get(link), { ...base, CATALOG: watched });
+
+  assert.equal(off, null, 'disabled, the route must decline rather than answer');
+  assert.deepEqual(sql, [], 'disabled, it must issue no statement of any kind');
+});
+
+test('and the rendered link is the merchant, not us', async () => {
+  const tracked = 'https://track.example.invalid/click-1-2?url=x';
+  const db = await publishedWithLink(tracked);
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+
+  const listed = await (await handleCatalogApi(get('/api/catalog/products'), env)).json();
+  const body = await (
+    await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
+  ).text();
+
+  assert.match(body, /href="https:\/\/track\.example\.invalid/, 'the direct link must be back');
+  assert.doesNotMatch(body, /href="\/go\//);
+});
+
+test('RENDERING A PRODUCT PAGE COSTS NO MORE WITH THE FLAG OFF THAN IT EVER DID', async () => {
+  const db = await publishedWithLink('https://shop.invalid/q30');
+  const base = { CATALOG: db, ASSETS: assets(false).binding };
+  const listed = await (await handleCatalogApi(get('/api/catalog/products'), base)).json();
+  const path = `/products/${listed.items[0].slug}`;
+
+  const a = counting(db);
+  await handleCatalogPage(get(path), { ...base, CATALOG: a.db }, 'n');
+  const b = counting(db);
+  await handleCatalogPage(get(path), enabled({ ...base, CATALOG: b.db }), 'n');
+
+  assert.ok(
+    a.sql.length > 0,
+    'precondition: rendering must read something, or this proves nothing',
+  );
+  assert.equal(
+    a.sql.length,
+    b.sql.length,
+    'the flag must change where the link points, not what the page reads',
+  );
+});
+
+test('anything that is not exactly "1" leaves the safe path in place', async () => {
+  const db = await publishedWithLink('https://shop.invalid/q30');
+  const base = { CATALOG: db, ASSETS: assets(false).binding };
+  const link = await goLink(db, enabled(base));
+
+  for (const value of [undefined, '', '0', 'true', 'yes', 'ON', '1 ', 1]) {
+    const answer = await handleOutboundClick(get(link), { ...base, OUTBOUND_REDIRECT: value });
+    assert.equal(answer, null, `OUTBOUND_REDIRECT=${JSON.stringify(value)} must not enable it`);
+  }
+  assert.notEqual(
+    await handleOutboundClick(get(link), { ...base, OUTBOUND_REDIRECT: '1' }),
+    null,
+    "precondition: '1' really does enable it, or the loop above proves nothing",
+  );
+});
+
+test('A STORED DESTINATION THAT IS NOT HTTPS IS NOT A DESTINATION', async () => {
+  /*
+   * The rendered page already refuses these — `A FEED CANNOT PUT A SCRIPT URL
+   * IN AN HREF` covers that. This is the OTHER end: the hop resolves the url
+   * again at click time, from the database, so it has to make the same
+   * judgement independently. A row that turned bad between publish and click
+   * must not become a redirect.
+   */
+  for (const bad of ['javascript:alert(1)', 'http://plain.invalid/q30', '/relative', 'data:,x']) {
+    const db = await publishedWithLink('https://shop.invalid/q30');
+    const env = enabled({ CATALOG: db, ASSETS: assets(false).binding });
+    const link = await goLink(db, env);
+    assert.equal(
+      (await handleOutboundClick(get(link), env)).status,
+      302,
+      'precondition: it travels before the destination is spoiled',
+    );
+
+    await db.prepare('UPDATE catalog_merchant_offer SET product_url = ?').bind(bad).run();
+    const hop = await handleOutboundClick(get(link), env);
+    assert.notEqual(hop.status, 302, `${bad} must not be redirected to`);
+    assert.equal(hop.headers.get('location'), null, `${bad} must not reach a location header`);
+  }
+});
+
+test('the tracking link survives the hop intact, or the click earns nothing', async () => {
+  /*
+   * AFFILIATE ATTRIBUTION. The network credits the click by the query string
+   * it issued. A hop that dropped, re-encoded or truncated it would look
+   * perfectly fine and quietly stop paying.
+   */
+  const tracked =
+    'https://track.example.invalid/click-7-7?url=https%3A%2F%2Fex.invalid%2Fq30&sid=abc';
+  const db = await publishedWithLink(tracked);
+  const env = enabled({ CATALOG: db, ASSETS: assets(false).binding });
+
+  const hop = await handleOutboundClick(get(await goLink(db, env)), env);
+  assert.equal(hop.headers.get('location'), tracked, 'byte-for-byte, parameters and all');
 });
