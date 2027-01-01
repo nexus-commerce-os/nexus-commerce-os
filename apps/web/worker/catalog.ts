@@ -1386,6 +1386,76 @@ function publishedBrand(
  * correction may only point at a category the catalogue already has, or a
  * rule change silently creates an empty hub page.
  */
+/*
+ * WHICH GUIDE, IF ANY, IS HONESTLY ABOUT THIS KIND OF PRODUCT.
+ *
+ * MEASURED AGAINST THE REAL CATALOGUE, not guessed. The live categories are
+ * headphone, the earbud family (clip, open-ear, true-wireless, sleep,
+ * translation, ttshop), speaker, voice-recorder, projectors, and a set of
+ * home-security and household lines. Four of the thirteen guides — SSDs,
+ * mechanical keyboards, laptops, OLED televisions — describe categories this
+ * shop does not sell a single product in. They stay unlinked from any
+ * product, because there is no product they belong to.
+ *
+ * THE DELIBERATE OMISSIONS ARE THE POINT. A speaker, a projector, a robot
+ * vacuum and a doorbell camera get NOTHING here. It would be easy to attach
+ * "How noise cancelling actually works" to anything that makes a sound and
+ * call the page richer, and it would be a small lie about relevance told
+ * hundreds of times.
+ *
+ * EARBUDS GET THE FIT COMPARISON AND NOT THE OVER-EAR GUIDE. In-ear is one of
+ * the three things that guide compares, so it speaks to an earbud buyer;
+ * "How to choose over-ear headphones" does not, however close the shelf.
+ *
+ * And no ANC guide is attached by category, because the category does not say
+ * whether a given model has ANC. Sending somebody to read about a feature
+ * their product may not have is the same small lie in a different coat.
+ */
+const IN_EAR = [
+  'clip-earbuds',
+  'open-ear-earbuds',
+  'true-wireless-earbuds',
+  'sleep-headphones',
+  'translation-earbuds',
+  'ttshop-earbuds',
+] as const;
+
+const GUIDES_FOR_CATEGORY: ReadonlyMap<string, readonly { slug: string; title: string }[]> =
+  new Map([
+    [
+      'headphone',
+      [
+        { slug: 'over-ear-headphones', title: 'How to choose over-ear headphones' },
+        { slug: 'over-ear-vs-on-ear-vs-in-ear', title: 'Over-ear vs on-ear vs in-ear' },
+      ],
+    ],
+    ...IN_EAR.map(
+      (slug) =>
+        [
+          slug,
+          [{ slug: 'over-ear-vs-on-ear-vs-in-ear', title: 'Over-ear vs on-ear vs in-ear' }],
+        ] as [string, readonly { slug: string; title: string }[]],
+    ),
+  ]);
+
+/*
+ * Renders nothing at all when no guide fits, rather than a heading over an
+ * empty list. An empty "Background reading" box would advertise an absence.
+ */
+export function guideSection(categorySlug: string | null): string {
+  const guides = categorySlug === null ? undefined : GUIDES_FOR_CATEGORY.get(categorySlug);
+  if (guides === undefined || guides.length === 0) return '';
+  return (
+    `<section class="ht-guides"><h2>Background reading</h2>` +
+    `<p class="ht-meta">How this kind of product works, with no model named and nothing ranked. ` +
+    `These are explainers, not recommendations.</p><ul>` +
+    guides
+      .map((guide) => `<li><a href="/guides/${guide.slug}">${escapeHtml(guide.title)}</a></li>`)
+      .join('') +
+    `</ul><p class="ht-meta"><a href="/guides">All buying guides</a></p></section>`
+  );
+}
+
 function publishedCategory(
   item: {
     readonly productId: string;
@@ -2456,6 +2526,11 @@ const DESTINATIONS: readonly {
   { href: '/categories', label: 'Categories', bar: { label: 'Categories', mark: '☰' } },
   { href: '/price-drops', label: 'Price drops', bar: { label: 'Drops', mark: '↓' } },
   { href: '/how-we-rank', label: 'How we rank' },
+  /*
+   * The guides were reachable only by exact URL until the hub was built, and
+   * a hub nothing links to is the same problem one level up.
+   */
+  { href: '/guides', label: 'Guides' },
 ];
 
 /* One current-page rule, so the two bars can never disagree about where
@@ -2826,6 +2901,9 @@ th{color:var(--muted);font-weight:650;font-size:var(--fs-sm);letter-spacing:.02e
 .ht-figures summary{cursor:pointer;color:var(--muted);font-size:var(--fs-md);padding:6px 0;font-weight:500}
 .ht-figures summary:hover{color:var(--ink)}
 /* The merchant offer, as a card rather than a row. */
+.ht-guides{margin:28px 0}
+.ht-guides ul{margin:10px 0 6px;padding-left:20px}
+.ht-guides li{margin-bottom:6px}
 .ht-offer{display:flex;flex-wrap:wrap;align-items:center;gap:14px 22px;padding:20px;margin-bottom:12px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi)}
 .ht-offer-main{flex:1 1 220px;min-width:0}
 .ht-offer-seller{font-weight:650;letter-spacing:-.01em;font-size:var(--fs-lg)}
@@ -5115,6 +5193,7 @@ function renderDetail(
     </div>
     <h2>Offers</h2>
     ${offers}
+    ${guideSection(shownCategory)}
     ${alsoIn}
     ${specs}
     ${history}
