@@ -154,3 +154,132 @@ catalogue handles.
 Until a packet is sent, the candidate list stays exactly as `merchant-candidates.md`
 left it: measured where it could be measured, UNKNOWN where only a dashboard can
 answer, and empty rather than invented.
+
+---
+
+## 8. Verification against the programmes themselves, 1 January 2027
+
+Read from each programme's own pages, not from directories about them. Where a
+thing was not found, that is written as not found — not as absent.
+
+### 8.1 What changed in the ordering, and why
+
+The founder's stated priority was UntilGone, then Target, then Newegg. Two
+measurements cut against it, and they are recorded here rather than acted on.
+
+**UntilGone's overlap with this catalogue is ZERO today, measured.** Its store
+search returns **17 results for `anker`**, of which **one** is audio — *Anker
+Soundcore Flare 2 Bluetooth Speaker*. The remaining sixteen are chargers, power
+banks and charging stations. This catalogue holds 41 speakers and **no product
+whose title contains "flare"** (measured against production D1, 231 rows read).
+So the single candidate for a shared product is not a product we publish.
+
+That does not make the packet worthless — UntilGone lists 30,669 products and
+a storefront search is not a feed — but "zero measured overlap today" is the
+honest state, and it replaces "UNEXAMINED" in §4.
+
+**Newegg's documented application URL is dead.** `promotions.newegg.com/affiliate/`
+and `/affiliate/index.html` both return **404 — File or directory not found**.
+No official Newegg page confirming a current network was found. Third-party
+directories name Rakuten, CJ, Impact and FlexOffers, and they contradict each
+other; none is Newegg's own page, so **no network is asserted here.** Packet C
+cannot be sent, because there is nowhere verified to send it.
+
+### 8.2 Packet B — UntilGone: network confirmed, one clause to resolve
+
+| Question | Answer | Source |
+|---|---|---|
+| Network | **CJ, confirmed.** Its "Sign Up Now" button targets `signup.cj.com/member/signup/publisher/?cid=6185946` | the programme page |
+| Advertiser id | **CJ CID 6185946** | same |
+| What we must do | **not sign up.** A CJ publisher account already exists; this is an application to an advertiser from inside it | |
+| Cost to join | free; "up to 10%" payout; commissions on sales "for up to seven days" | stated |
+| Integration cost | **zero new engineering.** `verifyAdvertiserRelationship` and `retrieveCjFeed` already speak CJ | |
+| Product feed | **NOT MENTIONED ANYWHERE on the programme page.** Feed access, GTIN coverage and shipping fields all UNKNOWN | |
+| Price comparison | **not addressed.** Unread is not permissive | |
+| Original content | required: *"provide your own original website copy... and not directly copy the UntilGone.com website"* — we comply | stated |
+| Privacy policy | required, and linked — we have one | stated |
+| Spam email, trademark bidding | both forbidden — we do neither | stated |
+
+**The clause that needs a decision before applying.** The policies say the
+affiliate agrees:
+
+> *"As a sales agent of UntilGone.com, to follow all direction from UntilGone.com
+> as to the sales price and recommended retail price of its deals, as may be
+> communicated from time to time"*
+
+Two things sit uneasily with this site. It casts the publisher as a **sales
+agent** rather than an independent comparison service; and it gives the merchant
+direction over how **recommended retail price** is presented, where this project's
+standing rule is that a merchant's claimed list-price discount is never shown as
+an independently verified saving. This is not a refusal — it is the one term that
+must be raised with UntilGone before any application, because accepting it
+silently would be accepting a constraint on the product itself.
+
+### 8.3 Packet A — Target: a feed exists, and it may not carry the key we join on
+
+Read from `partners.target.com` and its terms and conditions (64,636 characters).
+
+| Question | Answer | Source |
+|---|---|---|
+| Network | **Impact, confirmed** — *"easy tracking links through Impact"* | programme page |
+| Cost, rate | free to apply; *"Earn up to 8%"*; *"over 1 million products"* | programme page |
+| Product feed | **EXISTS.** *"Merchandiser Datafeed ... lists Target's products and is available through the Target Vendor. The feed includes Target Catalog Identification Number ("TCIN"), price, product description, and other product information"* | terms, definitions |
+| **GTIN** | **The strings GTIN, UPC, EAN and "barcode" do not appear anywhere in the terms.** The only identifier named is **TCIN**, Target's own catalogue number | terms, searched |
+| Shipping cost in the feed | **not mentioned.** Price is; shipping is not | terms |
+| Price comparison | *"price comparison"*, *"comparison shopping"* and *"compare prices"* **do not appear.** Neither permitted nor forbidden | terms, searched |
+| Scraping | forbidden without written consent — we do not scrape | terms §2.3 |
+| Framing | forbidden — we do not frame | terms §2.3 |
+| Images | Target "Content" including images is Target's or its licensors' property, supplied in connection with an Offer. Republication rights therefore come through the programme, not from the feed's existence | terms, definitions |
+| Governing law | **Minnesota, USA**; venue Hennepin County, Minnesota | terms §21.2 |
+| FTC disclosure | required; we disclose on every page carrying an outbound link | terms |
+| **Payment** | *"you may be required to fill out and submit a **W-9** ... Only after your W-9 has been received will you be eligible to receive Referral Fee payments"* | terms §9.8 |
+
+**Two findings that change this packet's readiness.**
+
+**GTIN.** Gate 2 asks for a GTIN on every feed row, because without one there is
+no evidence-backed way to say a Target listing and a Soundcore listing are the
+same physical product, and inferring it from the title is exactly what this
+project refuses to do. The terms name TCIN and never name GTIN. *"Other product
+information"* may or may not include one. Until that is answered inside the
+Impact dashboard, Target's 161 measured `soundcore` results are **products we
+could list, not products we could compare** — and listing without comparing is
+not what this site is for.
+
+**W-9 and a Bangladesh operator.** A W-9 is the United States tax form for a
+**US person**. A Bangladesh-based operator is a foreign person and would expect
+to file a **W-8BEN / W-8BEN-E** instead. The agreement names only the W-9. This
+does not establish ineligibility — Impact, as the "Target Vendor", handles
+publisher payments and does support foreign tax forms — but the contract as
+written names a form this operator cannot sign, and that must be settled before
+applying rather than after.
+
+### 8.4 The questions to ask, now sharpened by the above
+
+For **UntilGone**, inside CJ, before or with the application:
+
+1. Is there a product datafeed, and does it carry a **GTIN/UPC** on every row?
+2. Does it carry a **shipping cost** column per destination, and a currency?
+3. Does **condition** appear per row? (Closeout stock is where it varies most.)
+4. Does the "sales agent / recommended retail price" clause permit an
+   independent price comparison that does not repeat UntilGone's own RRP claim?
+
+For **Target**, inside Impact:
+
+1. Does the Merchandiser Datafeed carry **GTIN/UPC** as well as TCIN?
+2. Does it carry **shipping cost** per destination?
+3. Is **price comparison against other merchants** permitted?
+4. Can a publisher **outside the United States** be paid, and on which tax form?
+
+For **Newegg**: find the programme's current official page and network first.
+Nothing else about it is worth recording until that exists.
+
+### 8.5 State of each packet after this verification
+
+| | Ready to send? | What blocks it |
+|---|---|---|
+| **B — UntilGone (CJ)** | **Materially ready.** Network, advertiser id and terms all verified; zero integration cost | one clause to raise; zero measured overlap today |
+| **A — Target (Impact)** | **Ready to apply, not ready to rely on** | GTIN unconfirmed; W-9 vs W-8 unresolved; new Impact verifier needed |
+| **C — Newegg** | **NOT READY** | no verified application URL and no verified network |
+
+Nothing here has been submitted, no account has been created, and no programme
+terms have been accepted.
