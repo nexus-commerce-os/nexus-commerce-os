@@ -1,0 +1,155 @@
+# Merchant application tracker
+
+One row per candidate, one state per row, and a date against every claim. The
+point of this file is that nobody — founder, reviewer or a later version of
+me — has to reconstruct from prose what was read, what was measured and what is
+still guesswork.
+
+**Nothing in this file has been submitted.** No application has been sent, no
+programme terms have been accepted, and no contractual obligation has been
+created. Sending is the founder's action and nobody else's.
+
+Measured 1–2 January 2027. All times UTC.
+
+## 1. Our side of the join, measured not assumed
+
+One query against production D1 at 2027-01-01T23:0xZ, 1,534 rows read:
+
+| quantity                              | measured |
+| ------------------------------------- | -------- |
+| products in `catalog_product`         | 257      |
+| …carrying a GTIN                      | **257 (100%)** |
+| offers in `catalog_merchant_offer`    | 255      |
+| …carrying a GTIN                      | **255 (100%)** |
+| distinct merchants across all offers  | **1**    |
+| offers with `shipping_verified = 1`   | **0**    |
+
+Two things follow, and they decide everything below.
+
+1. **We can join on GTIN, because every row we hold has one.** The identity
+   risk is therefore entirely on the other side of the join: whether the new
+   merchant publishes a GTIN at all. It is not a risk about our data.
+2. **One merchant means zero comparisons.** Multi-merchant comparison is not
+   "partly live" or "in progress" on production. It does not exist, and it
+   cannot exist until a second merchant's offers are in that table under real
+   authorisation.
+
+`shipping_verified = 0` across all 255 offers is the measured reason no page
+claims a delivered price. It is not a defect to be fixed in code.
+
+## 2. The five gates, unchanged
+
+Restated in one line each so this table can be read on its own. The long form,
+with the measured failure behind each gate, is in `merchant-shortlist.md`.
+
+- **Gate 1 — relationship.** Verified from the network, not inferred from the
+  existence of a feed.
+- **Gate 2 — identity, price, availability** on every row.
+- **Gate 3 — shipping cost, destination and currency.** The gate that decides
+  whether an offer can enter an all-in ranking.
+- **Gate 4 — currency and market.** USD, US destination.
+- **Gate 5 — overlap.** Exact GTIN overlap with what we already hold, measured
+  rather than expected.
+
+## 3. The tracker
+
+| # | Merchant | Network | Gate 1 relationship | Gate 2 identity | Gate 3 shipping | Gate 5 overlap | State | Next action, and whose |
+|---|----------|---------|--------------------|-----------------|-----------------|----------------|-------|------------------------|
+| 1 | **Soundcore / Anker** | CJ (adv. in hand) | account exists; **approval UNVERIFIED** | ✅ identity, price, availability 100% of 228 measured rows | ❌ **0/228** US L2 shipping | n/a — it is the catalogue | **live data, feed DISABLED** pending approval verification | verify approval in the CJ dashboard — founder |
+| 2 | **Target** | **Impact** (confirmed, own terms) | not applied | ⚠️ feed names **TCIN, price, description**; **GTIN/UPC appear nowhere in 64,509 chars of terms** | ❓ terms are **silent on shipping** | ✅ **measured**: 161 `soundcore` results with a Soundcore brand filter | **packet complete, NOT SENT** | approve submission — founder |
+| 3 | **Newegg** | **Rakuten Advertising** (confirmed 2 Jan, corrected from CJ) | not applied; **registration form lists Bangladesh** among 240 countries | ❓ unknown; KB describes **deep links only**, no feed | ❓ unknown | ❓ **UNMEASURED** — site search serves bot verification, not bypassed | **packet rewritten, NOT SENT** | approve submission — founder |
+| 4 | **UntilGone** | CJ, advertiser **6185946** | not applied; zero integration cost | ❓ feed **not mentioned anywhere** on the programme pages | ❓ unknown | ❌ **measured ZERO today** (17 `anker` results, 1 audio; 0 of our 257 titles contain "flare") | **enquiry drafted, NOT SENT** — blocked on one clause | send the enquiry — founder |
+| 5 | **Walmart** | Impact (confirmed, own terms) | — | — | — | — | ❌ **DISQUALIFIED on its own terms, 2 Jan** | none. Do not apply |
+| 6 | **Best Buy** | — | — | — | — | — | ❌ disqualified: API terms forbid this use | none |
+| 7 | **Amazon** | Associates | — | — | — | — | ❌ documentation disqualifying for now | none |
+| 8 | **eBay (EPN)** | EPN | feeds and APIs documented | — | — | — | ⏸️ deprioritised: marketplace condition/seller variance | revisit only after 3 merchants live |
+| 9 | **B&H Photo** | **unverified** — secondary sources split between Impact, in-house and Skimlinks | — | — | — | ❓ unmeasured, bot interstitial | 🔍 **unexamined**, not rejected | read the programme's own page before any packet |
+| 10 | **Adorama** | **unverified** — secondary sources say Impact | — | — | — | ❓ unmeasured | 🔍 **unexamined**, not rejected | read `adorama.com/g/affiliate-signup` |
+
+Rows 9 and 10 carry no verified facts at all. They are listed so that an
+unexamined candidate is never mistaken for a rejected one — the mistake that
+put Best Buy first for a week.
+
+## 4. Walmart — why a candidate on the right network is still disqualified
+
+Walmart sits on Impact, the same platform as Target, so it would have cost
+nothing extra to integrate once Target was done. It is disqualified anyway, by
+a single clause in its own Operating Agreement (last updated June 2026, read in
+full 2 January 2027). Among the things a publisher may NOT do:
+
+> include in your Affiliate Website any price tracking and/or price alerting
+> functionality relating to products sold on the Sites
+
+HonestTotal is a price-tracking site with a price-alerting watchlist. Price
+history, `/price-drops` and "down $19.00 since you saved it" are not features
+we could drop and still be the same product. The clause is not ambiguous and it
+is not negotiable by us.
+
+Recorded so nobody re-opens it: **Walmart was rejected on a read clause, not on
+a guess, and not because it was hard to integrate.**
+
+Two further Walmart clauses, for the record, because they will recur elsewhere:
+
+- images and trademarks may only be those **provided by Walmart or the
+  Platform** — an image-licensing constraint identical in shape to ours;
+- commission is computed on sale price and **excludes shipping**, which tells
+  us nothing about whether the feed carries a shipping cost.
+
+## 5. What is true of every candidate, and is the real blocker
+
+**No candidate has been shown to publish a GTIN.** Not one.
+
+- Target's terms name TCIN, price and description, then "other product
+  information". GTIN, UPC, EAN and barcode appear nowhere in the document.
+- Newegg's current affiliate documentation describes a link generator and deep
+  links. It does not mention a feed at all.
+- UntilGone's pages do not mention a feed.
+
+Our side is 100% GTIN. Their side is unknown in all three cases, and in every
+case the answer sits behind a dashboard that only an approved publisher can
+open. That is the actual shape of the problem: **the decisive fact is on the
+far side of the approval, so approval has to come first and the integration
+estimate cannot be firmed up before it.** Applying is how we find out. It is
+also why no integration work should be scheduled against a feed nobody has
+seen.
+
+The same is true of shipping, Gate 3, which has already failed once on real
+measured data.
+
+## 6. Sequencing, by integration cost
+
+Three networks, not ten merchants. Each network is one verifier, one
+credential path, one attribution format; each merchant after the first on a
+network is close to free.
+
+1. **CJ — already integrated.** UntilGone adds no new code. Blocked on one
+   clause, not on engineering.
+2. **Impact — one new verifier.** Target first, because it is the only
+   candidate with measured overlap. Adorama and B&H, if their network is
+   confirmed as Impact, then ride the same integration.
+3. **Rakuten — one new verifier.** Newegg only, so far.
+
+This ordering is by what it costs us, not by what it might pay. Nothing here
+estimates revenue, and nothing here should.
+
+## 7. What must never appear in an application
+
+- **A traffic figure.** Outbound analytics is off and click counting is not
+  instrumented, so any number would be invented. No packet contains one and
+  none is to be added. A merchant that needs a number can be told, truthfully,
+  that the site is new and the figure is not measured.
+- **A sales history**, for the same reason, and because there is one sale.
+- **A merchant relationship we do not have.** One merchant's data is live and
+  its approval is unverified. That is the whole of it.
+
+## 8. Change log
+
+- **2027-01-02** — Newegg's network corrected from CJ to **Rakuten
+  Advertising**, from Newegg's own footer and knowledge base. Walmart read in
+  full and **disqualified**. Target's terms searched for a price-tracking
+  prohibition: **there is none**. Our own GTIN and shipping coverage measured.
+  B&H and Adorama added as unexamined.
+- **2027-01-01** — UntilGone network confirmed as CJ advertiser 6185946;
+  UntilGone overlap measured at zero; pre-application enquiry drafted.
+- **2026-12-31** — three packets drafted; Best Buy disqualified on its API
+  licence; Target identified as the only candidate with measured overlap.

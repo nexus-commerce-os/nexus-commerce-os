@@ -283,3 +283,122 @@ Nothing else about it is worth recording until that exists.
 
 Nothing here has been submitted, no account has been created, and no programme
 terms have been accepted.
+
+## 9. Second verification round, 2 January 2027
+
+Read from each programme's own pages while UntilGone's answer is outstanding,
+because waiting two weeks on one merchant is not a plan. Three results: one
+candidate gained its missing fact, one candidate was disqualified, and the
+strongest candidate survived the clause that killed the other.
+
+### 9.1 Packet C — Newegg: the network was wrong, and is now known
+
+The packet said *apply at `promotions.newegg.com`*. **That page is gone** — both
+`promotions.newegg.com/affiliate/index.html` and `/affiliates/index.html` return
+404, and so does `newegg.com/affiliate-program`. The advertised *"detailed
+product catalog updated multiple times daily"* quoted in §5 came from that dead
+page, so it is **no longer supported by anything live** and should not be
+repeated in an application.
+
+The current route, from **newegg.com's own footer**:
+
+> Affiliate Link Generator — Start Earning. **Apply Now** →
+> `https://newegg.rmaffiliate.com/login`
+
+That portal's own heading reads **"Elite Partner Dashboard — Powered by Rakuten
+Advertising"**. Newegg's knowledge base (*Affiliate Link Generator*, updated 21
+July 2026) says the same in prose: the generator *"works in connection with your
+**Rakuten** account"*, and step one is *"Log in to your **Rakuten Publisher
+Dashboard**"*.
+
+**So Newegg is on Rakuten Advertising, not CJ.** Secondary directories still
+list CJ; they are out of date. This is a third network, which means a third
+verifier — it does **not** ride on the CJ account we already have.
+
+Two further facts from the portal itself:
+
+- The registration form's country list holds **240 entries and includes
+  Bangladesh**. That is the form accepting the country. It is **not** the
+  programme accepting a publisher, and it is not a tax or payment answer.
+- The documented tooling is a **link generator and deep links**. The current
+  documentation mentions **no product feed at all**. Whether a Rakuten product
+  feed is available for Newegg is UNKNOWN and only the dashboard can answer it.
+
+**Overlap is still UNMEASURED.** `newegg.com/p/pl?d=soundcore` answered HTTP 403
+with a bot-verification interstitial. It was not worked around, so Gate 5 for
+Newegg stays open. The homepage and the knowledge base answered normally, which
+is why the facts above are safe to record and the overlap is not.
+
+### 9.2 Walmart — read in full, and disqualified by one clause
+
+Walmart runs on **Impact**, from its own Operating Agreement: *"Walmart
+currently uses Impact Radius as our Program service provider."* Same platform as
+Target, so it would have been nearly free to add once Target was integrated.
+
+It is disqualified anyway. The prohibitions in §3 include:
+
+> include in your Affiliate Website any price tracking and/or price alerting
+> functionality relating to products sold on the Sites
+
+Price history, `/price-drops` and the watchlist's *"down $19.00 since you saved
+it"* are the product. **Walmart is therefore rejected on a read clause, not on a
+guess** — and recorded in the tracker so it is not re-opened.
+
+Its eligibility clause, for contrast with Woot, is worth keeping: a publisher
+must be *"of majority age in the jurisdiction you reside"* and not a Walmart
+employee. **No US-residency requirement is stated.** The obstacle was never
+Bangladesh. It was the clause.
+
+### 9.3 Packet A — Target: the clause that killed Walmart is not in Target's terms
+
+Target's agreement was searched for the same prohibition, in 64,509 characters:
+
+| searched for   | found |
+| -------------- | ----- |
+| `price track`  | **not present** |
+| `price alert`  | **not present** |
+| `price monitor`| **not present** |
+| `compar`       | **not present** |
+
+So Target **does not forbid price tracking or price alerting**. It is also
+silent on comparison, in either direction — and after Best Buy, silence is not
+permission. The honest statement is narrow and it is the one to use: *Target's
+terms contain no clause prohibiting what this site does; Walmart's do.*
+
+What the terms do say, verbatim, about the feed:
+
+> The feed includes Target Catalog Identification Number ("TCIN"), price,
+> product description, and other product information.
+
+**TCIN, price, description.** GTIN, UPC, EAN and barcode appear nowhere in the
+document, and neither does shipping. "Other product information" is not a field
+list. So Gate 2 is partly answered and **Gate 3 is wholly unanswered**, which is
+exactly what the enquiry questions exist to settle.
+
+Three constraints to carry into the application, all verbatim:
+
+- the feed may not be used *"on a site other than the site we have approved"*,
+  and may not be distributed *"to a third party shopping site"* — we would be
+  the approved site, not a distributor, so this is compatible as read;
+- no *"framing"* of Target.com, and no *"scraping"* or *"spidering"* for images,
+  logos or text without express written consent — which is why a feed, not a
+  scrape, is the only route;
+- *"you may be required to fill out and submit a W-9"*. A Bangladesh operator
+  files a W-8BEN, not a W-9. **This remains the one open eligibility question on
+  packet A**, and the form's own wording is "may be required", so it is a
+  question for Impact and not a refusal.
+
+### 9.4 State after this round
+
+| packet | network | what changed today | state |
+| ------ | ------- | ------------------ | ----- |
+| A — Target | Impact | survived the price-tracking test; feed fields named; W-9 clause located | **complete, NOT SENT** |
+| B — UntilGone | CJ 6185946 | unchanged | **enquiry drafted, NOT SENT** |
+| C — Newegg | **Rakuten** | network corrected; dead URL replaced; Bangladesh in the country list | **rewritten, NOT SENT** |
+| — Walmart | Impact | read in full | **DISQUALIFIED** |
+
+Nothing was submitted. No terms were accepted. No form was filled: the Newegg
+registration form was read, including its country list, and left untouched.
+
+The per-candidate state, the gates and our own measured GTIN coverage now live
+in `merchant-application-tracker.md`, which is the file to read first.
