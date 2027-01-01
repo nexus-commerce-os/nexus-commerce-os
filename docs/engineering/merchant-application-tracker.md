@@ -11,6 +11,37 @@ created. Sending is the founder's action and nobody else's.
 
 Measured 1–2 January 2027. All times UTC.
 
+## 0. Official identity — the one place it is written down
+
+Supplied by the founder on 2 January 2027 and to be used **verbatim** in every
+merchant application, every piece of business correspondence and every affiliate
+partnership document:
+
+| field | value |
+| --- | --- |
+| Full name | **Md. Samsuzzaman** |
+| Role | **Founder, HonestTotal** |
+| Website | `https://honesttotal.com` |
+| Business email | `support@honesttotal.com` |
+| Country of residence | Bangladesh |
+| Target consumer market | United States |
+| Operating as | an individual — there is no incorporated company |
+| Tax form | **W-8BEN** (individual). Not a W-9, not a W-8BEN-E. |
+
+Note the **full stop after "Md"**. Every application pack and the UntilGone
+enquiry now carry this exact form; the placeholders are gone.
+
+**One discrepancy is open and it is on production, not in these documents.** The
+live privacy and terms pages render the operator as `Md Samsuzzaman`, without
+the full stop — in `apps/web/src/app/privacy/page.tsx`,
+`apps/web/src/app/terms/page.tsx` (twice) and `apps/web/src/app/legal/legal.tsx`
+on the main lineage. Bringing those into line is a **code change to live legal
+text**, which needs a deployment, and the observation window is frozen. It is
+prepared and not deployed. The same spelling is also configured in the Loops
+email footer, which is an external account setting and therefore the founder's
+to change; if one is corrected the other must be, or the legal page and every
+outbound email will disagree.
+
 ## 1. Our side of the join, measured not assumed
 
 One query against production D1 at 2027-01-01T23:0xZ, 1,534 rows read:

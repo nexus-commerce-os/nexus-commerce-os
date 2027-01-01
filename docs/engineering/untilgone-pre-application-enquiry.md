@@ -38,8 +38,12 @@ where the advertiser is obliged to look.
 
 ## What must be checked before it is sent
 
-* The sign-off is a placeholder. Fill in the name and role to be used.
-* The reply-to address is the founder's to choose. Nothing here assumes one.
+* The sign-off is now filled with the founder's official identity, supplied
+  2 January 2027: **Md. Samsuzzaman, Founder, HonestTotal**. Note the full
+  stop after "Md" — that is the form the founder gave, and it is the form to
+  use in every application and every piece of correspondence from here on.
+* The reply-to address is **support@honesttotal.com**, the published business
+  address, which has been delivery-verified by a real inbound test.
 * No traffic figure appears anywhere in the draft, and none should be added.
   Outbound analytics is off and the number is not instrumented; an invented one
   would be the first false thing this site ever said to a merchant.
@@ -107,9 +111,10 @@ before replying.
 
 Thank you for your time.
 
-[NAME]
-[ROLE]
-HonestTotal — https://honesttotal.com
+Md. Samsuzzaman
+Founder, HonestTotal
+https://honesttotal.com
+support@honesttotal.com
 
 ---
 

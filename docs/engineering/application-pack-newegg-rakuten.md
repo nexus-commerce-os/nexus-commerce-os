@@ -55,7 +55,7 @@ Approval of 1 is not approval of 2, and only 2 produces revenue.
 
 | Field | Answer |
 | --- | --- |
-| First name / Last name | founder's legal name *(placeholder: `[FIRST]` `[LAST]`)* |
+| First name / Last name | **Md. Samsuzzaman** — first `Md.`, last `Samsuzzaman` |
 | Email | **`support@honesttotal.com`** — already published, delivery-verified, and on the domain being claimed, which is what a domain-matching verification needs |
 | Username | `honesttotal` |
 | **Country** | **Bangladesh** |
@@ -115,8 +115,9 @@ Two clauses to carry in:
   certain tax laws depending on the location of your operations…"*, and the
   publisher must *"provide the necessary financial and tax information,
   including Value Added Tax (VAT) and company registration numbers and the
-  like"*. A non-US publisher files **W-8BEN** (individual) or **W-8BEN-E**
-  (company). **The tax form is the founder's to complete. I will not fill one.**
+  like"*. A non-US publisher files a **W-8BEN** — the individual form, because
+  there is no incorporated company behind the site, as its own terms page
+  states. **The tax form is the founder's to complete. I will not fill one.**
 - **Feedback and analytics** are owned by the supplier — ordinary for a network,
   and worth knowing before agreeing.
 

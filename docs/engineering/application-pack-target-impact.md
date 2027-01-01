@@ -80,7 +80,7 @@ invented percentage.
 | --- | --- |
 | Sign up with | **Email** — not Apple, not Google. See §4: the email choice decides whether a deploy is needed. |
 | Email | **an `@honesttotal.com` address** — see §4. |
-| First / Last name | founder's legal name *(placeholder: `[FIRST]` `[LAST]`)* |
+| First / Last name | **Md. Samsuzzaman** — first `Md.`, last `Samsuzzaman`. If the form rejects a full stop in the first-name field, enter `Md` there and raise it with support rather than dropping the honorific. |
 | Mobile number + region | founder's own *(placeholder: `[PHONE]`)*. **A verification code is sent to it** — this step cannot be completed by anyone but the founder. |
 | Country | Bangladesh — the operator's real country. Pre-filled from IP; check it. |
 | Timezone | Asia/Dhaka |
@@ -95,7 +95,7 @@ Four drop-downs. The answers that describe this site truthfully:
 | Field | Answer |
 | --- | --- |
 | **I am** | a content / comparison website publisher — whichever option says "content site" or "review / comparison site". **Not** an influencer, not a loyalty or cashback site, not a coupon site, not a sub-network. |
-| **Operating as** | single individual / sole operator, unless the founder has a registered company to name. This must match the tax form in §6. |
+| **Operating as** | **an individual.** This is not a judgement call: the site's own terms page already states the operator is *"an individual, operating HonestTotal as an individually operated business"* and that *"there is no incorporated company behind this site"*. It must match the tax form in §6 — which therefore means **W-8BEN**, not W-8BEN-E. |
 | **Who promotes primarily through** | website / content. No social channel is connected, and none should be claimed. |
 | **Where I provide** | the option describing editorial content and product comparison for consumers in the US. |
 
@@ -185,9 +185,10 @@ Reading these before pressing submit is the point of the pack.
   distributed *"to a third party shopping site"*. We would be the approved site,
   not a distributor — compatible as read, and worth confirming in writing.
 - **Tax**: *"you may be required to fill out and submit a W-9"*. A Bangladesh
-  operator files **W-8BEN** (individual) or **W-8BEN-E** (company), not a W-9.
-  Whichever is filed must match the "Operating as" answer in §3. **The tax form
-  is the founder's to complete. I will not fill one.**
+  operator files a **W-8BEN** — the individual form, because there is no
+  company — and not a W-9 and not a W-8BEN-E. This must match the "Operating
+  as" answer in §3. **The tax form is the founder's to complete. I will not
+  fill one.**
 
 ## 7. After approval — the four questions that decide integration
 
