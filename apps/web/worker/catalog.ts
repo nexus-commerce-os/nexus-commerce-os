@@ -195,6 +195,13 @@ export async function handleCatalogApi(
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/api/catalog/')) return null;
 
+  /*
+   * THE ONE POST, TAKEN BEFORE THE METHOD GUARD. See handleWatched for why a
+   * watchlist lookup must not be a GET: its argument is the visitor's own
+   * list, and a query string is a log entry.
+   */
+  if (url.pathname === '/api/catalog/watched') return await handleWatched(request, env);
+
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return json({ error: 'method not allowed' }, 405);
   }
@@ -273,6 +280,124 @@ export async function handleCatalogApi(
   }
 
   return json({ error: 'not found' }, 404);
+}
+
+/*
+ * THE WATCHLIST LOOKUP.
+ *
+ * A watchlist normally means an account: a row with your identifier on it, a
+ * cookie to recognise you by, and a promise about what is done with both.
+ * This one is a list in your own browser. The site never learns who keeps it,
+ * and there is no table it could be written into.
+ *
+ * So this endpoint answers one question and keeps nothing: given these slugs,
+ * what do they cost NOW. It is the only POST in the catalogue API, and the
+ * method is the point rather than a preference -- a GET would put the list in
+ * a query string, where it would land in a request log, and "we keep no
+ * record of who watches what" would stop being true of our own logs.
+ *
+ * THE COST IS BOUNDED AND DELIBERATE. `bySlugs` reads a listing row rather
+ * than a detail record, in one statement per fifty slugs, capped at sixty per
+ * request. This database has been exhausted once; a feature whose read cost
+ * grew with the length of someone's list would put that budget in a
+ * visitor's hands instead of ours.
+ */
+const WATCH_MAX = 60;
+
+/** Larger than sixty slugs can be, small enough that a junk body is refused early. */
+const WATCH_BODY_LIMIT = 8192;
+
+/*
+ * A SLUG AS THIS CATALOGUE ACTUALLY MAKES THEM: lower-case, digits, hyphens,
+ * no slash. Anything else cannot match a published row, so it is dropped
+ * before it reaches SQL rather than bound into an IN list -- a rejected
+ * request would tell a prober which shapes we consider interesting, and
+ * binding them would spend parameters on guesses.
+ */
+const WATCH_SLUG = /^[a-z0-9][a-z0-9-]{0,118}[a-z0-9]$/;
+
+const NO_STORE = { 'cache-control': 'no-store' } as const;
+
+async function handleWatched(request: Request, env: CatalogEnv): Promise<Response> {
+  if (request.method !== 'POST') {
+    return json({ error: 'method not allowed' }, 405, { ...NO_STORE, allow: 'POST' });
+  }
+
+  /*
+   * NO BINDING IS A FAILURE, the same rule the rest of this API follows. An
+   * empty answer here would tell a visitor their saved products no longer
+   * exist, which is a far worse lie than an honest 503.
+   */
+  if (env.CATALOG === undefined) {
+    console.error('watchlist: the CATALOG binding is absent from this deployment');
+    return json({ error: 'the catalogue is not configured in this deployment' }, 503, NO_STORE);
+  }
+
+  let body: string;
+  try {
+    body = await request.text();
+  } catch {
+    return json({ error: 'the request body could not be read' }, 400, NO_STORE);
+  }
+  if (body.length > WATCH_BODY_LIMIT) {
+    return json({ error: 'the request body is too large' }, 413, NO_STORE);
+  }
+
+  let asked: unknown;
+  try {
+    asked = JSON.parse(body === '' ? 'null' : body);
+  } catch {
+    return json({ error: 'the request body must be JSON' }, 400, NO_STORE);
+  }
+  const slugs = (asked as { slugs?: unknown } | null)?.slugs;
+  if (!Array.isArray(slugs)) {
+    return json({ error: 'expected {"slugs": [...]}' }, 400, NO_STORE);
+  }
+  if (slugs.length > WATCH_MAX) {
+    return json({ error: `at most ${WATCH_MAX} slugs in one request` }, 400, NO_STORE);
+  }
+
+  const wanted = slugs.filter(
+    (slug): slug is string => typeof slug === 'string' && WATCH_SLUG.test(slug),
+  );
+  /*
+   * NOTHING ASKABLE MEANS NOTHING ASKED. An empty list is a legitimate state
+   * -- a visitor who cleared their watchlist -- and it must not cost a read.
+   */
+  if (wanted.length === 0) return json({ products: [] }, 200, NO_STORE);
+
+  try {
+    const catalogue = new PublicCatalogue(env.CATALOG as unknown as D1Like, {
+      pinGeneration: true,
+    });
+    const found = await catalogue.bySlugs(wanted);
+    return json(
+      {
+        products: found.map((item) => ({
+          slug: item.slug,
+          title: item.title,
+          offerCount: item.offerCount,
+          dataVerifiedAt: item.dataVerifiedAt,
+          /*
+           * A FLAG, NEVER THE MERCHANT'S URL. The browser builds
+           * `/img/<slug>` from this, which is our own origin and the same
+           * proxy every other page uses; handing out the upstream address
+           * would put a third-party image host in the browser for the first
+           * time on this site.
+           */
+          image: item.imageUrl !== null,
+          deliveredTotal: item.fromPrice,
+          itemPrice: item.fromItemPrice,
+        })),
+      },
+      200,
+      NO_STORE,
+    );
+  } catch (error) {
+    // The message, never the query -- the same rule the listing API follows.
+    console.error(`watchlist read failed: ${(error as Error).message}`);
+    return json({ error: 'the catalogue is temporarily unavailable' }, 503, NO_STORE);
+  }
 }
 
 /**
@@ -615,6 +740,7 @@ export async function handleCatalogPage(
   const isCategories = url.pathname === '/categories' || url.pathname === '/categories/';
   const isFamilies = url.pathname === '/families' || url.pathname === '/families/';
   const isDrops = url.pathname === '/price-drops' || url.pathname === '/price-drops/';
+  const isWatchlist = url.pathname === '/watchlist' || url.pathname === '/watchlist/';
   const isDetail = url.pathname.startsWith('/products/') && !isList && categorySlug === null;
   /*
    * THE HOME PAGE MOVES HERE FROM THE EXPORTED SITE.
@@ -639,9 +765,20 @@ export async function handleCatalogPage(
     !isCategories &&
     !isFamilies &&
     !isDrops &&
+    !isWatchlist &&
     !isHome
   )
     return null;
+
+  /*
+   * ANSWERED BEFORE THE DATABASE IS EVEN LOOKED AT, and that is a property
+   * worth keeping rather than an accident of ordering. This page holds no
+   * catalogue data: the list is in the visitor's browser and the prices are
+   * fetched by it afterwards. So it is the one page on this site that still
+   * works while D1 is down -- it will say it could not refresh the prices,
+   * which is exactly what a reader needs to know.
+   */
+  if (isWatchlist) return page(renderWatchlist(nonce), nonce, 200, WATCHLIST_META);
 
   if (env.CATALOG === undefined) {
     if (await exportedPageExists(request, env)) return null;
@@ -2280,7 +2417,8 @@ ${meta.noindex === true ? '<meta name="robots" content="noindex,follow">\n' : ''
 <meta property="og:url" content="${escapeHtml(meta.canonical)}">
 ${SHARE_CARD}
 <style nonce="${nonce}">${STYLE}</style>
-<script nonce="${nonce}">${THEME_BOOT}</script>${structured}
+<script nonce="${nonce}">${THEME_BOOT}</script>
+<script nonce="${nonce}">${WATCH_LIB}</script>${structured}
 </head><body>
 <a class="ht-skip" href="#main-content">Skip to content</a>
 <header class="ht-top">
@@ -2298,6 +2436,7 @@ ${SHARE_CARD}
 </footer>
 <nav class="ht-bottom" aria-label="Sections">${bottomNav(meta.canonical)}</nav>
 <script nonce="${nonce}">${THEME_TOGGLE}</script>
+<script nonce="${nonce}">${WATCH_BOOT}</script>
 </body></html>`,
     {
       status,
@@ -2399,6 +2538,252 @@ const THEME_TOGGLE =
   "localStorage.setItem('nexus-theme',n)}catch(e){}})})();";
 
 /*
+ * THE WATCHLIST, AND WHY IT LIVES IN THE BROWSER.
+ *
+ * Every other site's watchlist is an account: a row that says this person
+ * wants this product, which is a shopping-intent record of exactly the kind
+ * this project's privacy page promises does not exist here. There is no
+ * account to hang one on and no table to write one into.
+ *
+ * So the list is a single localStorage key, `ht-watchlist`, holding the slug,
+ * the title, the date and the price AT THE MOMENT IT WAS SAVED. That last
+ * field is what makes the feature worth having: without it a list can only
+ * say what something costs now, which the product page already said.
+ *
+ * DEFINED IN <head>, USED AT THE END OF <body>. It only declares functions,
+ * and every one that touches storage is wrapped -- a browser with storage
+ * disabled, or a full quota, must lose the watchlist and nothing else.
+ */
+const WATCH_LIB =
+  "window.HTW=(function(){var K='ht-watchlist',M=60;" +
+  'function read(){try{var r=localStorage.getItem(K);if(!r)return[];' +
+  'var d=JSON.parse(r),a=(d&&d.items)||[];' +
+  "return a.filter(function(i){return i&&typeof i.slug==='string'&&i.slug!=='';});}" +
+  'catch(e){return[];}}' +
+  'function write(a){try{localStorage.setItem(K,JSON.stringify({v:1,items:a.slice(0,M)}));}catch(e){}}' +
+  'return{key:K,max:M,read:read,write:write,' +
+  'has:function(s){return read().some(function(i){return i.slug===s;});},' +
+  'add:function(i){var a=read().filter(function(x){return x.slug!==i.slug;});a.unshift(i);write(a);},' +
+  'remove:function(s){write(read().filter(function(i){return i.slug!==s;}));},' +
+  'clear:function(){try{localStorage.removeItem(K);}catch(e){}},' +
+  /*
+   * The count on the navigation link, painted from the list rather than
+   * counted anywhere else, so the badge and the page can never disagree.
+   * Absent at zero: a nav item reading "Watchlist 0" is noise.
+   */
+  'count:function(){var a=document.querySelector(\'.ht-nav a[href="/watchlist"]\');if(!a)return;' +
+  "var n=read().length,b=a.querySelector('i');" +
+  'if(n===0){if(b)a.removeChild(b);return;}' +
+  "if(!b){b=document.createElement('i');b.className='ht-wn';a.appendChild(b);}" +
+  'b.textContent=String(n);}};})();';
+
+/*
+ * THE SAVE CONTROLS, BOUND WHERE THEY EXIST AND NOWHERE ELSE.
+ *
+ * Runs on every Worker-rendered page: a page with no save button binds
+ * nothing and only repaints the navigation count, which it must do anyway so
+ * the badge is right after a visitor removes something and navigates back.
+ *
+ * The button is rendered `hidden` by the server and unhidden HERE. A control
+ * whose whole behaviour is client-side must not appear to a reader who has no
+ * client-side behaviour -- that is the decorative control this project
+ * refuses to ship, and hiding it is the honest version of a graceful
+ * degradation.
+ */
+const WATCH_BOOT =
+  '(function(){var W=window.HTW;if(!W)return;W.count();' +
+  "var all=document.querySelectorAll('button.ht-save');" +
+  'for(var k=0;k<all.length;k++){(function(b){' +
+  "var s=b.getAttribute('data-slug'),t=b.getAttribute('data-title')||s;" +
+  'if(!s)return;' +
+  "function paint(on){b.setAttribute('aria-pressed',on?'true':'false');" +
+  "b.querySelector('span').textContent=on?'Saved':'Save';" +
+  "b.querySelector('i').textContent=on?'\\u2713':'+';" +
+  "b.setAttribute('aria-label',(on?'Remove '+t+' from':'Save '+t+' to')+' your watchlist');}" +
+  'paint(W.has(s));b.hidden=false;' +
+  "b.addEventListener('click',function(){" +
+  "if(W.has(s)){W.remove(s);paint(false);}else{var m=b.getAttribute('data-minor');" +
+  'W.add({slug:s,title:t,savedAt:new Date().toISOString().slice(0,10),' +
+  "priceMinor:m===null?null:Number(m),currency:b.getAttribute('data-cur')||null});" +
+  'paint(true);}W.count();});})(all[k]);}})();';
+
+/*
+ * THE WATCHLIST PAGE ITSELF.
+ *
+ * Four states, and the last two are the ones most implementations get wrong:
+ *
+ *   1. nothing saved -- say so, and point at the catalogue;
+ *   2. saved and refreshed -- the CURRENT price, beside what it was when it
+ *      was saved, with the difference named;
+ *   3. saved, lookup still in flight -- the saved figures, labelled as being
+ *      checked. This state is its own rather than borrowed from state 4
+ *      because the first version reused the failure text for it, so every
+ *      card announced that today's price could not be read during the
+ *      fraction of a second before it was;
+ *   4. saved and NOT refreshed, because the lookup failed -- the saved
+ *      figures, labelled as a record in this browser and explicitly not as
+ *      today's price. A watchlist that silently shows a stale number as a
+ *      live one is the same defect as a catalogue that serves an empty page
+ *      when its database is down, and this project has already refused that.
+ *
+ * A slug the catalogue no longer publishes is reported, not dropped. Someone
+ * watching a withdrawn product has to be told it was withdrawn.
+ */
+const WATCH_PAGE = `(function(){
+var W=window.HTW;if(!W)return;
+var list=document.getElementById('ht-wl'),note=document.getElementById('ht-wl-note'),
+tools=document.getElementById('ht-wl-tools'),blank=document.getElementById('ht-wl-blank');
+if(!list||!note||!tools||!blank)return;
+function esc(v){var d=document.createElement('div');d.textContent=v==null?'':String(v);return d.innerHTML;}
+function fig(m,c){return esc(c==null?'':c)+'\\u00a0'+(Number(m)/100).toFixed(2);}
+function stamp(v){return esc(String(v==null?'':v).slice(0,16).replace('T',' '))+' UTC';}
+function priced(p){
+if(p.deliveredTotal)return fig(p.deliveredTotal.amountMinor,p.deliveredTotal.currency)+'<span class="ht-pricenote">delivered total</span>';
+if(!p.itemPrice)return '<span class="ht-unknown">No price published</span>';
+return fig(p.itemPrice.amountMinor,p.itemPrice.currency)+'<span class="ht-pricenote">'+(p.offerCount>1?'lowest item price':'item price')+'</span><span class="ht-unknown">Shipping not stated</span>';}
+function moved(saved,now){
+if(saved.priceMinor==null||saved.currency==null)return '<p class="ht-wl-flat">No price was recorded when you saved this, so there is nothing to compare.</p>';
+if(!now.itemPrice)return '<p class="ht-wl-flat">No price is published today, so there is nothing to compare.</p>';
+if(now.itemPrice.currency!==saved.currency)return '<p class="ht-wl-flat">Now priced in '+esc(now.itemPrice.currency)+', so there is nothing to compare.</p>';
+var d=saved.priceMinor-now.itemPrice.amountMinor;
+if(d===0)return '<p class="ht-wl-flat">The same price as when you saved it.</p>';
+if(d>0)return '<p class="ht-wl-down">Down '+fig(d,saved.currency)+' since you saved it.</p>';
+return '<p class="ht-wl-up">Up '+fig(-d,saved.currency)+' since you saved it.</p>';}
+function saved_line(saved){
+if(saved.priceMinor==null||saved.currency==null)return 'Saved '+esc(saved.savedAt||'')+', with no price recorded';
+return 'Saved '+esc(saved.savedAt||'')+' at '+fig(saved.priceMinor,saved.currency);}
+function card(saved,now,state){
+var href='/products/'+encodeURIComponent(saved.slug);
+var img='/img/'+encodeURIComponent(saved.slug);
+var shot=now&&now.image?'<a class="ht-shot" href="'+href+'" tabindex="-1" aria-hidden="true"><img src="'+img+'?w=240" srcset="'+img+'?w=240 240w, '+img+'?w=480 480w" sizes="(max-width:760px) 47vw, (max-width:1000px) 32vw, 270px" alt="" loading="lazy" decoding="async" width="240" height="240"></a>':'';
+var body;
+if(state==='pending'){body='<div class="ht-meta">'+saved_line(saved)+'</div><p class="ht-wl-flat">Checking today\\u2019s price\\u2026</p>';}
+else if(state==='failed'){body='<div class="ht-meta">'+saved_line(saved)+'</div><p class="ht-wl-flat">Today\\u2019s price could not be read, so this is the figure recorded in your browser and not the price now.</p>';}
+else if(now===null){body='<div class="ht-unknown">No longer listed</div><div class="ht-meta">'+saved_line(saved)+'. We publish no offer for it today.</div>';}
+else{body='<div class="ht-price">'+priced(now)+'</div>'+moved(saved,now)+'<div class="ht-meta">'+saved_line(saved)+'</div><div class="ht-meta">Verified '+stamp(now.dataVerifiedAt)+'</div>';}
+return '<li class="ht-card'+(shot===''?'':' ht-card-media')+'"><a href="'+href+'">'+esc((now&&now.title)||saved.title||saved.slug)+'</a>'+body+'<button type="button" class="ht-wl-rm" data-slug="'+esc(saved.slug)+'">Remove<span class="ht-sr"> '+esc(saved.title||saved.slug)+' from your watchlist</span></button></li>';}
+function draw(items,current,state){
+list.innerHTML=items.map(function(i){
+return card(i,state==='ok'?(current[i.slug]||null):null,state);}).join('');
+var rm=list.querySelectorAll('button.ht-wl-rm');
+for(var k=0;k<rm.length;k++){(function(b){b.addEventListener('click',function(){
+W.remove(b.getAttribute('data-slug'));render();});})(rm[k]);}}
+function render(){
+var items=W.read();
+W.count();
+blank.hidden=items.length>0;
+tools.hidden=items.length===0;
+list.hidden=items.length===0;
+if(items.length===0){note.textContent='';list.innerHTML='';return;}
+note.textContent='Checking today\\u2019s prices\\u2026';
+draw(items,{},'pending');
+var slugs=items.slice(0,W.max).map(function(i){return i.slug;});
+fetch('/api/catalog/watched',{method:'POST',headers:{'content-type':'application/json'},
+body:JSON.stringify({slugs:slugs})}).then(function(r){
+if(!r.ok)throw new Error('status '+r.status);return r.json();}).then(function(d){
+var current={};(d&&d.products||[]).forEach(function(p){current[p.slug]=p;});
+note.textContent='';
+draw(items,current,'ok');}).catch(function(){
+note.textContent='Today\\u2019s prices could not be read just now. Everything below is what your browser recorded when you saved it.';
+draw(items,{},'failed');});}
+var clear=document.getElementById('ht-wl-clear');
+if(clear)clear.addEventListener('click',function(){
+if(!window.confirm('Remove every product from this browser\\u2019s watchlist?'))return;
+W.clear();render();});
+render();})();`;
+
+/**
+ * THE SAVE CONTROL.
+ *
+ * Hidden in the markup and unhidden by WATCH_BOOT. The price travels in data
+ * attributes so the watchlist can later say what the figure WAS -- it is the
+ * figure this very card is printing, so the two cannot disagree, and a
+ * product with no published price simply carries no price attributes rather
+ * than a zero.
+ *
+ * No `aria-label` here: WATCH_BOOT sets one from `data-title`, which keeps
+ * the product name out of the markup a third time on a page of 48 cards.
+ */
+function saveButton(item: {
+  readonly slug: string;
+  readonly title: string;
+  readonly fromItemPrice: Money | null;
+}): string {
+  const price = item.fromItemPrice;
+  const figure =
+    price === null
+      ? ''
+      : ` data-minor="${price.amountMinor}" data-cur="${escapeHtml(price.currency)}"`;
+  return (
+    `<button type="button" class="ht-save" hidden aria-pressed="false"` +
+    ` data-slug="${escapeHtml(item.slug)}" data-title="${escapeHtml(item.title)}"${figure}>` +
+    `<i aria-hidden="true">+</i><span>Save</span></button>`
+  );
+}
+
+const WATCHLIST_META: PageMeta = {
+  title: 'Your watchlist',
+  description:
+    'Products you have saved in this browser, with what they cost now against what they cost when you saved them. No account, no cookie, nothing kept on our side.',
+  canonical: `${ORIGIN}/watchlist`,
+  /*
+   * NOINDEX, because there is nothing here to index. The page a crawler sees
+   * is an empty shell -- the contents exist only in one visitor's browser --
+   * and letting it into the index would put a permanently empty result in
+   * front of people searching for this site. `follow`, so the links out of
+   * it still count.
+   */
+  noindex: true,
+};
+
+/**
+ * THE WATCHLIST PAGE SHELL.
+ *
+ * Deliberately static and deliberately empty: the server cannot know what is
+ * on this list and must not pretend to. Everything a reader can verify about
+ * the feature -- where the list lives, what leaves the browser, how to delete
+ * it -- is in the prose, which is rendered for everyone including a reader
+ * with no scripting, who is told plainly that the list itself needs it.
+ */
+function renderWatchlist(nonce: string): string {
+  return (
+    `<h1>Your watchlist</h1>` +
+    `<p class="ht-lede">Saved in this browser, not in an account. We cannot see this list, ` +
+    `and there is nothing on our side to delete.</p>` +
+    `<noscript><div class="ht-empty"><strong>This page needs JavaScript.</strong>` +
+    `The list is held in your own browser rather than on our server, so reading it is ` +
+    `something only your browser can do. Every other page on this site works without it.` +
+    `</div></noscript>` +
+    `<p class="ht-note" id="ht-wl-note" role="status" aria-live="polite"></p>` +
+    `<div class="ht-empty" id="ht-wl-blank" hidden><strong>Nothing saved yet.</strong>` +
+    `Press <b>Save</b> on any product and it will appear here, with the price it had on the day ` +
+    `you saved it. <p style="margin:14px 0 0"><a href="/products">Browse the catalogue</a></p></div>` +
+    `<ul class="ht-grid" id="ht-wl" hidden></ul>` +
+    `<div class="ht-wl-tools" id="ht-wl-tools" hidden>` +
+    `<button type="button" id="ht-wl-clear" class="ht-wl-clear">Clear the whole list</button>` +
+    `<span class="ht-meta">Deletes it from this browser. Nothing is sent to us.</span></div>` +
+    `<h2>What this does and does not do</h2>` +
+    `<ul class="ht-wl-facts">` +
+    `<li><b>It is one key in this browser.</b> <code>ht-watchlist</code> in local storage, holding ` +
+    `a slug, a title, a date and the price we showed you. Open your developer tools and read it.</li>` +
+    `<li><b>Another browser shows a different list.</b> There is no account to sync it with, ` +
+    `which is the same reason nobody can take it from us.</li>` +
+    `<li><b>Opening this page asks us for prices.</b> Your browser posts the saved slugs to ` +
+    `<code>/api/catalog/watched</code> and we answer with today's figures. The request carries ` +
+    `no identifier, no cookie and no name, and we write nothing down when we answer it. ` +
+    `It is described on our <a href="/cookies#watchlist">cookie page</a>.</li>` +
+    `<li><b>The comparison is against your own record.</b> "Down $3 since you saved it" means the ` +
+    `price your browser recorded, against the price published now. Where we have watched a ` +
+    `reduction happen ourselves, it is on <a href="/price-drops">price drops</a> instead.</li>` +
+    `<li><b>Prices are item prices.</b> Shipping is stated by almost no merchant in this ` +
+    `catalogue, so a figure here is what the item costs and not what arrives at your door. ` +
+    `<a href="/how-we-rank">How we rank</a> explains why we refuse to add the two up.</li>` +
+    `</ul>` +
+    `<script nonce="${nonce}">${WATCH_PAGE}</script>`
+  );
+}
+
+/*
  * The main navigation, with the current section marked.
  *
  * `aria-current="page"` is matched on the canonical URL the page already
@@ -2455,6 +2840,11 @@ const DESTINATIONS: readonly {
   { href: '/families', label: 'Families' },
   { href: '/categories', label: 'Categories', bar: { label: 'Categories', mark: '☰' } },
   { href: '/price-drops', label: 'Price drops', bar: { label: 'Drops', mark: '↓' } },
+  /* Not in the bottom bar either, and for a second reason on top of the
+   * four-target limit: the bar is how a phone reaches the catalogue, and a
+   * list that is empty for most visitors does not belong in it. The count
+   * WATCH_LIB paints on this link is what advertises it once it is not. */
+  { href: '/watchlist', label: 'Watchlist' },
   { href: '/how-we-rank', label: 'How we rank' },
 ];
 
@@ -2786,6 +3176,27 @@ button:active{transform:translateY(1px)}
 .ht-price{margin-top:auto;padding-top:12px;font-size:var(--fs-xl);font-variant-numeric:tabular-nums;font-weight:650;letter-spacing:-.01em}
 .ht-unknown{color:var(--amber-ink);background:var(--amber-wash);border-radius:7px;padding:3px 8px;font-size:var(--fs-xs);font-weight:650;display:inline-block}
 .ht-pricenote{display:block;font-size:var(--fs-2xs);font-weight:400;color:var(--muted);letter-spacing:.03em;text-transform:uppercase;margin-top:3px}
+.ht-save{display:inline-flex;align-items:center;gap:7px;margin-top:12px;align-self:flex-start;min-height:44px;padding:10px 15px;background:var(--card);color:var(--muted);border:1px solid var(--line-strong);font-size:var(--fs-md);font-weight:600}
+.ht-save[hidden]{display:none}
+.ht-save i{font-style:normal;font-size:var(--fs-lg);line-height:1;color:var(--accent-ink)}
+.ht-save:hover{color:var(--ink);border-color:var(--accent);box-shadow:var(--e1)}
+.ht-save[aria-pressed=true]{background:var(--accent-wash);border-color:transparent;color:var(--accent-ink)}
+.ht-wn{font-style:normal;margin-left:7px;padding:1px 7px;border-radius:999px;background:var(--accent);color:#06281c;font-size:var(--fs-2xs);font-weight:700;font-variant-numeric:tabular-nums}
+.ht-note{color:var(--muted);font-size:var(--fs-md);margin:0 0 18px}
+.ht-note:empty{display:none}
+.ht-wl-tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:26px 0 0}
+.ht-wl-clear{background:var(--card);color:var(--danger-ink);border:1px solid var(--danger);min-height:44px;font-weight:650}
+.ht-wl-clear:hover{background:var(--danger-wash)}
+.ht-wl-rm{margin-top:12px;align-self:flex-start;min-height:44px;background:var(--card);color:var(--muted);border:1px solid var(--line-strong);font-size:var(--fs-md);font-weight:600}
+.ht-wl-rm:hover{color:var(--danger-ink);border-color:var(--danger)}
+.ht-wl-down,.ht-wl-up{margin:8px 0 0;border-radius:7px;padding:5px 9px;font-size:var(--fs-sm);font-weight:650;display:inline-block;font-variant-numeric:tabular-nums}
+.ht-wl-down{color:var(--accent-ink);background:var(--accent-wash)}
+.ht-wl-up{color:var(--amber-ink);background:var(--amber-wash)}
+.ht-wl-flat{margin:8px 0 0;color:var(--muted);font-size:var(--fs-sm)}
+.ht-wl-facts{margin:0;padding:0;list-style:none;display:grid;gap:12px;max-width:72ch}
+.ht-wl-facts li{padding:14px 16px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--e1),var(--surface-hi);color:var(--muted);font-size:var(--fs-md)}
+.ht-wl-facts b{color:var(--ink)}
+.ht-wl-facts code{font-size:var(--fs-sm);background:var(--accent-wash);color:var(--accent-ink);padding:1px 6px;border-radius:5px}
 table{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--fs-md);margin-top:12px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;box-shadow:var(--e1)}
 th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--line)}
 tr:last-child td{border-bottom:0}
@@ -3820,6 +4231,7 @@ function renderCards(
           <div class="ht-price">${cardPrice(item)}</div>
           ${dropBadge(item.slug, drops)}
           <div class="ht-meta">Verified ${when(item.dataVerifiedAt)}</div>
+          ${saveButton(item)}
         </li>`;
     })
     .join('')}</ul>`;
@@ -5111,6 +5523,7 @@ function renderDetail(
     <div class="ht-headtext">
     <h1>${escapeHtml(detail.title)}</h1>
     <p class="ht-lede">${lede}</p>
+    ${saveButton(detail)}
     </div>
     </div>
     <h2>Offers</h2>
