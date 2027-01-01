@@ -56,7 +56,7 @@ Approval of 1 is not approval of 2, and only 2 produces revenue.
 | Field | Answer |
 | --- | --- |
 | First name / Last name | founder's legal name *(placeholder: `[FIRST]` `[LAST]`)* |
-| Email | an **`@honesttotal.com`** address — keeps the identity consistent with the domain being claimed |
+| Email | **`support@honesttotal.com`** — already published, delivery-verified, and on the domain being claimed, which is what a domain-matching verification needs |
 | Username | `honesttotal` |
 | **Country** | **Bangladesh** |
 | Phone | founder's own *(placeholder: `[PHONE]`)* |

@@ -137,9 +137,12 @@ impact.com offers exactly four instant methods. Verbatim:
   turn[s] regular links on your site into impact.com partner links"* — which is
   precisely the kind of silent link rewriting this site must never do.
 
-So: **sign up with an `@honesttotal.com` address.** Both published contact
-addresses on that domain have been delivery-verified, so the inbox exists and
-the verification email will arrive.
+So: **sign up with an `@honesttotal.com` address.** The concrete
+recommendation is **`support@honesttotal.com`** — it is already published on the
+site, and its delivery has been verified by a real inbound test, so the
+verification email will arrive. A dedicated `partners@honesttotal.com` would be
+tidier, but creating it means changing Cloudflare Email Routing, which is an
+account setting and therefore the founder's call, not a prerequisite.
 
 If email verification fails, the fallback is impact.com support, *"generally
 3-5 business days"* — still no deploy.
