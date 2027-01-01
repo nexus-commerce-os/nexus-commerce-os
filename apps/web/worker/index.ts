@@ -24,7 +24,7 @@ import {
   type WaitlistEntry,
   type WaitlistStore,
 } from '../src/lib/waitlist-contract';
-import { handleCatalogApi, handleCatalogPage } from './catalog';
+import { handleCatalogApi, handleCatalogPage, handleOutboundClick } from './catalog';
 import { handleSitemap } from './sitemap';
 import { handleProductImage } from './image';
 
@@ -503,6 +503,15 @@ export default {
 
     const sitemap = await handleSitemap(request, env);
     if (sitemap !== null) return withDocumentSecurity(sitemap, nonce);
+
+    /*
+     * The outbound redirect, before the API and the pages. It owns only /go/
+     * and returns null for everything else. It is early because it must not
+     * be shadowed by anything, and because it is the one route on this site
+     * whose whole job is to be fast on the way out.
+     */
+    const outbound = await handleOutboundClick(request, env);
+    if (outbound !== null) return outbound;
 
     const api = await handleCatalogApi(request, env);
     if (api !== null) return withDocumentSecurity(api, nonce);

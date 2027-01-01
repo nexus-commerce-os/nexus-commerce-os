@@ -95,7 +95,7 @@ const FAQ = [
   },
   {
     q: 'What would make this page change?',
-    a: 'Adding analytics, embedding anything from another domain, or building a product that needs to remember a session. Any of those would be published here first, named specifically, and dated — and if consent were genuinely required, the banner would arrive with it rather than as an afterthought.',
+    a: 'Adding analytics, embedding anything from another domain, or building a product that needs to remember a session. Any of those would be published here first, named specifically, and dated — and if consent were genuinely required, the banner would arrive with it rather than as an afterthought. The first of those has now happened: outbound click counting, 1 January 2027, described above. It sets no cookie, which is why the count on this page is still zero.',
   },
   {
     q: 'Does your host set anything?',
@@ -251,6 +251,38 @@ export default function CookiesPage() {
           </div>
         </section>
 
+        {/* 3.5 — the one thing counted */}
+        <section id="counted">
+          <div className="wrap">
+            <div className="sec-head">
+              <p className="eyebrow">02b &middot; The one thing we count</p>
+              <h2>We count clicks out, and nothing about you.</h2>
+            </div>
+            <p className="lede">
+              Added <strong>1 January 2027</strong>. Until then this site measured nothing at all,
+              which meant we could not tell whether anybody ever reached a merchant from here. That
+              is a hard thing to run a shop on.
+            </p>
+            <p>
+              So when you click <em>Visit&nbsp;&lt;merchant&gt;</em>, the link goes through this
+              site on its way out. We add <strong>1</strong> to a tally for that offer, for that
+              day, and send you on. The whole record is an offer, a date and a number.
+            </p>
+            <p>
+              There is no cookie in it, no address, no browser string, no session and no referrer
+              &mdash; not as a policy, but because the table has no column that could hold one. You
+              remain indistinguishable from every other reader, which is the promise this page has
+              always made and still makes.
+            </p>
+            <p>
+              Two honest limits. Automated traffic is counted too and nothing separates it out, so
+              the number is <strong>recorded clicks</strong> and never people. And the count is
+              best-effort: if it fails, your click still goes through. We would rather lose the
+              number than your place in the queue.
+            </p>
+          </div>
+        </section>
+
         {/* 4 — no banner */}
         <section id="banner">
           <div className="wrap">
@@ -285,7 +317,10 @@ export default function CookiesPage() {
               <div className="card blind">
                 <h3>Would require an update here</h3>
                 <ul className="tick-list">
-                  <li>Adding analytics of any kind, cookie-based or not</li>
+                  <li>
+                    Adding analytics of any kind, cookie-based or not &mdash;{' '}
+                    <strong>this happened on 1 January 2027</strong>, and is described above
+                  </li>
                   <li>Embedding anything served from another domain</li>
                   <li>A product feature that needs to remember a session</li>
                   <li>Our host beginning to set a cookie on this configuration</li>

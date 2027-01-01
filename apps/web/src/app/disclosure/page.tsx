@@ -79,7 +79,7 @@ const PRIVACY = [
   },
   {
     k: 'No tracking pixels, no ad-tech',
-    v: 'This site currently sets no advertising cookies and embeds no third-party trackers. If analytics are ever added, this page will name them.',
+    v: 'This site sets no advertising cookies and embeds no third-party trackers. This page said analytics would be named here if they were ever added, so: on 1 January 2027 we began counting outbound clicks, per offer, per day, as a plain tally on our own server. Nothing is loaded from anyone else to do it, and the tally cannot tell two readers apart. It exists so we can find out whether this catalogue sends anybody anywhere — a question we previously could not answer at all.',
   },
   {
     k: 'No sale of personal data',

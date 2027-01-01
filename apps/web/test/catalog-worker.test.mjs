@@ -36,7 +36,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const catalogUrl = pathToFileURL(join(packageRoot, '.worker-test', 'worker', 'catalog.js'));
-const { handleCatalogApi, handleCatalogPage } = await import(catalogUrl.href);
+const { handleCatalogApi, handleCatalogPage, handleOutboundClick } = await import(catalogUrl.href);
 
 /*
  * The real pipeline, imported from the compiled catalogue rather than
@@ -615,12 +615,32 @@ test('THE LINK GOES TO THE PRODUCT, not to the merchant front page', async () =>
   const detail = await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n');
   const body = await detail.text();
 
+  /*
+   * THE HREF IS NOW OUR OWN /go/, SO THE PROPERTY IS CHECKED WHERE IT LIVES.
+   *
+   * The thing this test has always protected is that a reader who clicks a
+   * named product ARRIVES at that product's own tracking link, not at the
+   * programme's front page. That is still exactly what is asserted; only the
+   * hop in between is new, so the assertion follows the hop rather than being
+   * relaxed to fit it. Weakening it to "the href contains /go/" would have
+   * left the front-page regression completely unguarded while still passing.
+   */
+  const href = /href="(\/go\/[^"]+)"/.exec(body);
+  assert.ok(href, 'the offer must still render a link');
+
+  const hop = await handleOutboundClick(get(href[1]), env);
+  assert.equal(hop.status, 302, 'the hop must redirect rather than render');
   assert.match(
-    body,
+    hop.headers.get('location') ?? '',
     /track\.example\.invalid\/click-9999999/,
-    'the per-product tracking link must be the href',
+    'the per-product tracking link must be where the click lands',
   );
-  assert.doesNotMatch(body, /href="https:\/\/merchant\.invalid/, 'not the programme-wide url');
+  assert.doesNotMatch(
+    hop.headers.get('location') ?? '',
+    /^https:\/\/merchant\.invalid/,
+    'not the programme-wide url',
+  );
+  assert.doesNotMatch(body, /href="https:\/\/merchant\.invalid/, 'nor in the page');
 });
 
 test('and it carries rel="sponsored nofollow noopener", with the disclosure beside it', async () => {
@@ -1345,4 +1365,156 @@ test('THE FEATURED ROWS SHOW ONE OF EACH FAMILY, not six colours of one speaker'
   assert.match(block, /families\.get\(item\.productId\)/, 'the key comes from the override table');
   assert.match(block, /product:\$\{item\.productId\}/, 'an unresolved family is its own group');
   assert.doesNotMatch(block, /replace\(|\.split\(|toLowerCase\(/, 'no title is parsed here');
+});
+
+/* ───────────────────── the outbound redirect and its count ──────────────── */
+
+/*
+ * These exist because /go/ is the one route on this site that sends a reader
+ * somewhere else, and because it writes to the database on a public request.
+ * Both of those are worth guarding closely.
+ */
+
+async function goLink(db, env) {
+  const listed = await (await handleCatalogApi(get('/api/catalog/products'), env)).json();
+  const body = await (
+    await handleCatalogPage(get(`/products/${listed.items[0].slug}`), env, 'n')
+  ).text();
+  const href = /href="(\/go\/[^"]+)"/.exec(body);
+  assert.ok(href, 'precondition: the fixture must render an offer link');
+  return href[1];
+}
+
+test('A CLICK IS COUNTED, AND NOTHING ABOUT WHO CLICKED', async () => {
+  const db = await publishedWithLink('https://shop.invalid/q30');
+  // The table is NOT created here: createSqliteD1 reads the real migrations
+  // directory, so 0026 has already made it. Creating it again would throw,
+  // which is how this was found.
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const link = await goLink(db, env);
+
+  await handleOutboundClick(get(link), env);
+  await handleOutboundClick(get(link), env);
+
+  const rows = await db.prepare('SELECT * FROM catalog_outbound_click').all();
+  assert.equal(rows.results.length, 1, 'two clicks on one offer are one row, not two');
+  assert.equal(rows.results[0].clicks, 2, 'the second click must increment, not overwrite');
+
+  /*
+   * THE SHAPE IS THE PRIVACY PROMISE. /cookies and /faq say in public that no
+   * reader is distinguishable from any other. If a column ever appears here
+   * that could tell two people apart, those pages have become false — so the
+   * assertion is on the column list itself, not on today's values.
+   */
+  assert.deepEqual(
+    Object.keys(rows.results[0]).sort(),
+    ['clicks', 'day', 'offer_id'],
+    'no column may exist here that could distinguish one reader from another',
+  );
+});
+
+test('THE COUNT IS NEVER WORTH A LOST SALE', async () => {
+  /*
+   * PRODUCTION BETWEEN A DEPLOY AND ITS MIGRATION, which is a real state —
+   * INC-0002 was exactly that gap.
+   *
+   * The drop is the whole test. Without it the fixture schema already holds
+   * the table, the write succeeds, and this passes while proving nothing —
+   * which is what it did when first written.
+   */
+  const db = await publishedWithLink('https://shop.invalid/q30');
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const link = await goLink(db, env);
+
+  await db.prepare('DROP TABLE catalog_outbound_click').run();
+  await assert.rejects(
+    () => db.prepare('SELECT 1 FROM catalog_outbound_click').all(),
+    'precondition: the table must really be gone, or this test proves nothing',
+  );
+
+  const hop = await handleOutboundClick(get(link), env);
+  assert.equal(hop.status, 302, 'an uncountable click must still travel');
+  assert.match(hop.headers.get('location') ?? '', /shop\.invalid/);
+});
+
+test('A DATABASE FAILURE IS NOT REPORTED AS A MISSING OFFER', async () => {
+  const db = await publishedWithLink('https://shop.invalid/q30');
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const link = await goLink(db, env);
+
+  const broken = {
+    prepare() {
+      throw new Error('D1_ERROR: storage is unreachable');
+    },
+  };
+  const hop = await handleOutboundClick(get(link), { ...env, CATALOG: broken });
+
+  assert.equal(hop.status, 503, 'an unreachable database is 503, never 404');
+  const said = await hop.text();
+  assert.match(said, /unreachable/i);
+  assert.doesNotMatch(
+    said,
+    /no longer listed|withdrawn/i,
+    'telling a shopper the offer is gone, when we simply could not look, is a lie',
+  );
+});
+
+test('/go/ CANNOT BE TALKED INTO REDIRECTING SOMEWHERE ELSE', async () => {
+  const db = await publishedWithLink('https://shop.invalid/q30');
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+
+  /*
+   * THE DISCRIMINATING CASE FIRST: a VALID offer id carrying a url parameter.
+   *
+   * The list below all fail the empty-id guard before any lookup happens, so
+   * on their own they never exercise the destination at all — a mutation that
+   * made this route honour `?url=` passed every one of them. This case has a
+   * real id, so the only thing that can decide where it lands is whether the
+   * parameter is consulted.
+   */
+  const real = await goLink(db, env);
+  const smuggled = await handleOutboundClick(get(`${real}?url=https%3A%2F%2Fevil.invalid`), env);
+  assert.equal(smuggled.status, 302, 'precondition: a real offer still travels');
+  assert.match(
+    smuggled.headers.get('location') ?? '',
+    /shop\.invalid/,
+    'the destination must come from the database, never from the request',
+  );
+  assert.doesNotMatch(smuggled.headers.get('location') ?? '', /evil\.invalid/);
+
+  for (const attempt of [
+    '/go/?url=https://evil.invalid',
+    '/go/https://evil.invalid',
+    '/go/' + encodeURIComponent('https://evil.invalid'),
+    '/go/../evil',
+    '/go/',
+  ]) {
+    const hop = await handleOutboundClick(get(attempt), env);
+    /*
+     * null is a SAFE answer, not a missing one: `/go/../evil` is normalised
+     * by the URL parser to `/evil`, which this route correctly declines to
+     * own. What matters is only that nothing here ever redirects.
+     */
+    if (hop === null) continue;
+    assert.notEqual(hop.status, 302, `${attempt} must not redirect`);
+    assert.equal(hop.headers.get('location'), null, `${attempt} must name no destination`);
+  }
+});
+
+test('a withdrawn offer stops sending people, without anyone editing a page', async () => {
+  const db = await publishedWithLink('https://shop.invalid/q30');
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const link = await goLink(db, env);
+  assert.equal((await handleOutboundClick(get(link), env)).status, 302, 'precondition: it travels');
+
+  await db.prepare(`UPDATE catalog_merchant SET relationship = 'pending'`).run();
+  const hop = await handleOutboundClick(get(link), env);
+  assert.equal(hop.status, 404, 'a merchant no longer approved must stop receiving clicks');
+});
+
+test('the redirect is never cached, or the count is a fiction', async () => {
+  const db = await publishedWithLink('https://shop.invalid/q30');
+  const env = { CATALOG: db, ASSETS: assets(false).binding };
+  const hop = await handleOutboundClick(get(await goLink(db, env)), env);
+  assert.match(hop.headers.get('cache-control') ?? '', /no-store/);
 });

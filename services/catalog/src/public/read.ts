@@ -1594,6 +1594,76 @@ export class PublicCatalogue {
     return siblings;
   }
 
+  /*
+   * WHERE A CLICK ON "VISIT <MERCHANT>" IS ALLOWED TO LAND.
+   *
+   * The destination comes from HERE and from nowhere else. `/go/<offerId>`
+   * takes an offer id and never a URL, so there is no parameter a stranger
+   * could fill in to make this site redirect somewhere of their choosing.
+   * That is the whole reason this method exists rather than the worker simply
+   * forwarding what it was handed.
+   *
+   * The gate is the same one the offer list uses — an ACTIVE offer on an
+   * APPROVED merchant, attached to a product that is currently published.
+   * A retired offer, a withheld product or a merchant whose relationship
+   * lapsed therefore stops redirecting the moment it stops being shown, which
+   * is the behaviour you would want if a programme were ever suspended.
+   *
+   * Returns null when there is no such offer. The caller must treat that as
+   * "no", never as "probably fine".
+   */
+  async outboundTarget(offerId: string): Promise<string | null> {
+    const live = await this.liveGeneration();
+    if (live === null) return null;
+    const row = await this.db
+      .prepare(
+        `SELECT o.product_url, m.affiliate_url, m.destination_url
+           FROM catalog_merchant_offer AS o
+           JOIN catalog_merchant AS m ON m.id = o.merchant_id
+           JOIN catalog_product_offer AS po ON po.offer_id = o.id
+           JOIN catalog_published_product AS p ON p.product_id = po.product_id
+          WHERE o.id = ?
+            AND o.state = 'active'
+            AND m.relationship = 'approved'
+            AND ${LIVE_WINDOW}
+          LIMIT 1`,
+      )
+      .bind(offerId, live, live)
+      .first<Record<string, unknown>>();
+    if (!row) return null;
+    const url = firstUrl(row.product_url, row.affiliate_url, row.destination_url);
+    /*
+     * The same https-only test the rendered CTA applies. An offer whose
+     * stored link is http, a relative path, or a javascript: URL is not a
+     * destination, and discovering that here rather than in the browser is
+     * the point of resolving server-side at all.
+     */
+    return url.toLowerCase().startsWith('https://') ? url : null;
+  }
+
+  /*
+   * COUNT A CLICK. AGGREGATE, AND NOTHING ELSE.
+   *
+   * One row per offer per UTC day holding a number. No identifier of any kind
+   * is accepted by this method, so none can be stored by it — the signature
+   * is the privacy guarantee, not a promise in a comment.
+   *
+   * This THROWS on failure rather than swallowing, so the caller decides. The
+   * worker swallows it, deliberately: a shopper's click must not depend on
+   * our bookkeeping. Somewhere that wanted to know whether counting worked
+   * would otherwise have no way to find out.
+   */
+  async recordOutboundClick(offerId: string, day: string): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO catalog_outbound_click (offer_id, day, clicks)
+              VALUES (?, ?, 1)
+         ON CONFLICT (offer_id, day) DO UPDATE SET clicks = clicks + 1`,
+      )
+      .bind(offerId, day)
+      .run();
+  }
+
   async classifications(
     subject: 'brand' | 'category' | 'family' | 'variant',
     productIds: readonly string[],

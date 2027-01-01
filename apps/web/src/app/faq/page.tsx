@@ -215,7 +215,7 @@ const GROUPS: Group[] = [
       },
       {
         q: 'Do you know who I am while I read this page?',
-        a: 'No. There is no analytics, no cookie and no fingerprinting, so you are not distinguishable from any other reader. Our host sees the technical details of the request, as any host must, and that is the whole of it.',
+        a: 'No. There is no cookie and no fingerprinting, so you are not distinguishable from any other reader. Since 1 January 2027 one thing is counted: when you click through to a merchant, we add 1 to a tally for that offer for that day. The tally holds an offer, a date and a number — no address, no browser, no session, nothing that could be you. Our host sees the technical details of the request, as any host must, and that is the whole of it.',
       },
       {
         q: 'Do you use AI on anything I write to you?',
