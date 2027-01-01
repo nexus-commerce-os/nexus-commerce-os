@@ -41,7 +41,7 @@ const CONTACT = 'support@honesttotal.com';
  * ADDRESS is a MAILING address, never a registered office: an individual has no
  * registered office, and calling it one would invent a company registration.
  */
-const OPERATOR = 'Md Samsuzzaman';
+const OPERATOR = 'Md. Samsuzzaman';
 const ADDRESS = 'Self Help Building, Rural Development Academy, Sherpur, Bogura, Bangladesh';
 const EFFECTIVE = '20 November 2026';
 
@@ -121,7 +121,7 @@ const FAQ = [
   },
   {
     q: 'Who exactly am I agreeing with?',
-    a: 'Md Samsuzzaman, an individual, operating HonestTotal as an individually operated business. Post reaches us at Self Help Building, Rural Development Academy, Sherpur, Bogura, Bangladesh. There is no incorporated company behind this site — it is founder-built and self-funded, as /about says. If a company is ever formed, this page will name it, and the date at the top will change so you can see when that happened.',
+    a: 'Md. Samsuzzaman, an individual, operating HonestTotal as an individually operated business. Post reaches us at Self Help Building, Rural Development Academy, Sherpur, Bogura, Bangladesh. There is no incorporated company behind this site — it is founder-built and self-funded, as /about says. If a company is ever formed, this page will name it, and the date at the top will change so you can see when that happened.',
   },
   {
     q: 'Which country’s law applies?',

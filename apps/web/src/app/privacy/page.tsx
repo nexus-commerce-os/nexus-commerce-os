@@ -43,7 +43,7 @@ const CONTACT = 'privacy@honesttotal.com';
  * registered office, and describing it as one would invent a company
  * registration that does not exist.
  */
-const OPERATOR = 'Md Samsuzzaman';
+const OPERATOR = 'Md. Samsuzzaman';
 const ADDRESS = 'Self Help Building, Rural Development Academy, Sherpur, Bogura, Bangladesh';
 const EFFECTIVE = '20 November 2026';
 
