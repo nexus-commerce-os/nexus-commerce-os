@@ -591,16 +591,35 @@ export async function handleCatalogPage(
       const dropPool = await generationScoped('priceDrops:pool', dropsGeneration, () =>
         catalogue.priceDrops(250),
       );
-      const dropFamilies = await generationScopedMap('priceDrops:families', dropsGeneration, () =>
-        catalogue.classifications(
-          'family',
-          dropPool.map((drop) => drop.productId),
-        ),
-      );
+      /*
+       * THE FOLDING IS AN ORNAMENT AND MUST NOT COST THE PAGE.
+       *
+       * A failed classifier read here used to throw, and the throw reached
+       * the outer handler, and /price-drops answered 503 — a page of real
+       * verified price falls withheld because the nicety of grouping two
+       * colours together could not be computed. The drops are the point.
+       *
+       * Caught, the page renders the pool as it arrived: 24 rows, colours
+       * possibly repeated, every one of them true. That is strictly what
+       * the page showed before the folding existed.
+       */
+      let dropFamilies: ReadonlyMap<string, string | null> = new Map();
+      try {
+        dropFamilies = await generationScopedMap('priceDrops:families', dropsGeneration, () =>
+          catalogue.classifications(
+            'family',
+            dropPool.map((drop) => drop.productId),
+          ),
+        );
+      } catch {
+        dropFamilies = new Map();
+      }
       /*
        * The SAME rule the home page uses, not a second one: where the
        * classifier resolved no family, the product is its own family, so
        * "we could not tell" never quietly becomes "these are the same".
+       * An empty map is therefore the safe answer above: every product
+       * becomes its own family and nothing is folded that should not be.
        */
       const drops = oneOfEachFamily(dropPool, dropFamilies, 24);
       /*

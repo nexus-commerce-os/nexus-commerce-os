@@ -786,3 +786,89 @@ test('COLOURS OF ONE PRODUCT ARE ONE CARD ON THE DROPS PAGE', async () => {
   const cardsAfter = (after.match(/class="ht-card/g) ?? []).length;
   assert.equal(cardsAfter, 1, `three colours of one product must be one card, got ${cardsAfter}`);
 });
+
+/**
+ * A db where one statement shape fails and every other one does not.
+ *
+ * Keyed on the SELECT list rather than the table, deliberately:
+ * catalog_classification_override is also read by cacheEpoch() and by the
+ * listing's own brand and category joins. Breaking the table breaks the
+ * page for a reason that has nothing to do with the folding, and the test
+ * would then pass while proving nothing.
+ */
+function breaking(db, marker) {
+  const wrap = (sql, stmt) => {
+    const boom = () => {
+      throw new Error('D1_ERROR: no such table: catalog_classification_override');
+    };
+    const hits = sql.includes(marker);
+    return {
+      bind: (...v) => wrap(sql, stmt.bind(...v)),
+      all: async () => (hits ? boom() : stmt.all()),
+      first: async (...a) => (hits ? boom() : stmt.first(...a)),
+      run: async () => (hits ? boom() : stmt.run()),
+    };
+  };
+  return {
+    raw: db.raw,
+    prepare: (sql) => wrap(sql, db.prepare(sql)),
+    exec: (...a) => db.exec(...a),
+    batch: (...a) => db.batch(...a),
+  };
+}
+
+test('A BROKEN CLASSIFIER COSTS THE GROUPING, NOT THE PAGE', async () => {
+  /*
+   * The folding added above reads catalog_classification_override. That read
+   * was unguarded, so a failure threw, the throw reached the outer handler,
+   * and /price-drops answered 503: a page of real verified price falls
+   * withheld because the nicety of grouping two colours could not be
+   * computed.
+   *
+   * This is the rule the image read on the same page already follows — a
+   * failure there costs the photographs and not the page.
+   */
+  const db = await catalogueWith(12);
+  const ids = await db
+    .prepare('SELECT product_id FROM catalog_published_product ORDER BY product_id')
+    .all();
+  const three = ids.results.slice(0, 3).map((r) => r.product_id);
+  for (const [i, id] of three.entries()) {
+    const offer = await db
+      .prepare('SELECT offer_id FROM catalog_product_offer WHERE product_id = ?')
+      .bind(id)
+      .first();
+    await withADrop(db, {
+      offerIndex: null,
+      offerId: offer.offer_id,
+      tag: `b${i}`,
+      from: 9900 - i * 100,
+      to: 3900,
+    });
+  }
+  /* The three ARE one family, so a working classifier would fold them to one. */
+  await sameFamily(db, three, 'p30i');
+
+  const working = stubCache();
+  globalThis.caches = working.api;
+  const folded = await render({ CATALOG: db, ASSETS: assets() }, '/price-drops');
+  assert.equal(
+    (folded.match(/class="ht-card/g) ?? []).length,
+    1,
+    'precondition: with the classifier working these three fold to one card',
+  );
+
+  const cache = stubCache();
+  globalThis.caches = cache.api;
+  /* render() itself asserts 200, so a 503 fails here rather than later. */
+  const html = await render(
+    { CATALOG: breaking(db, 'SELECT product_id, normalised_value'), ASSETS: assets() },
+    '/price-drops',
+  );
+  const cards = (html.match(/class="ht-card/g) ?? []).length;
+  assert.equal(
+    cards,
+    3,
+    `a classifier that cannot be read must leave the drops unfolded and true, got ${cards} cards`,
+  );
+});
