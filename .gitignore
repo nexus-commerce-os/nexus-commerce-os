@@ -69,3 +69,10 @@ services/catalog/fixtures/*.zip
 # directory, not here — but a stray bundle in the working tree makes the
 # provenance gate refuse the NEXT deploy, so the name is ignored as well.
 .deploy-bundle-*/
+
+# wrangler's own cache. `.wrangler/cache/wrangler-account.json` holds the
+# Cloudflare account it is signed in to, and the directory appears in any
+# worktree where a wrangler command has been run. It was sitting UNTRACKED and
+# unignored on 1 January 2027, which means one `git add -A` would have
+# committed account details to a public repository.
+.wrangler/
