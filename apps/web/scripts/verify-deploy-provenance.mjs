@@ -76,6 +76,20 @@ console.log(
 const inCi = process.env.GITHUB_ACTIONS === 'true';
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+
+/*
+ * The same, but git's own stderr is captured instead of inherited.
+ *
+ * For probes whose failure is EXPECTED and already handled. `git rev-parse
+ * --verify main^{commit}` in a fresh CI checkout holds only the branch being
+ * deployed, so git writes "fatal: Needed a single revision" and the catch
+ * below does the right thing with it — but the word `fatal` has already
+ * landed in the deploy log, under a gate whose whole job is to be read and
+ * believed. A log that cries fatal on a healthy deploy teaches the operator
+ * to skim it.
+ */
+const gitQuiet = (...args) =>
+  execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const problems = [];
 
 let head = '';
@@ -117,7 +131,7 @@ if (head) {
       pinned: process.env.DEPLOY_SHA ?? '',
       localTips: SHIPPABLE_BRANCHES.map((branch) => {
         try {
-          return { branch, sha: git('rev-parse', '--verify', `${branch}^{commit}`) };
+          return { branch, sha: gitQuiet('rev-parse', '--verify', `${branch}^{commit}`) };
         } catch {
           // A worktree need not hold every shippable branch.
           return null;
