@@ -56,8 +56,8 @@ with the measured failure behind each gate, is in `merchant-shortlist.md`.
 | # | Merchant | Network | Gate 1 relationship | Gate 2 identity | Gate 3 shipping | Gate 5 overlap | State | Next action, and whose |
 |---|----------|---------|--------------------|-----------------|-----------------|----------------|-------|------------------------|
 | 1 | **Soundcore / Anker** | CJ (adv. in hand) | account exists; **approval UNVERIFIED** | ✅ identity, price, availability 100% of 228 measured rows | ❌ **0/228** US L2 shipping | n/a — it is the catalogue | **live data, feed DISABLED** pending approval verification | verify approval in the CJ dashboard — founder |
-| 2 | **Target** | **Impact** (confirmed, own terms) | not applied | ⚠️ feed names **TCIN, price, description**; **GTIN/UPC appear nowhere in 64,509 chars of terms** | ❓ terms are **silent on shipping** | ✅ **measured**: 161 `soundcore` results with a Soundcore brand filter | **packet complete, NOT SENT** | approve submission — founder |
-| 3 | **Newegg** | **Rakuten Advertising** (confirmed 2 Jan, corrected from CJ) | not applied; **registration form lists Bangladesh** among 240 countries | ❓ unknown; KB describes **deep links only**, no feed | ❓ unknown | ❓ **UNMEASURED** — site search serves bot verification, not bypassed | **packet rewritten, NOT SENT** | approve submission — founder |
+| 2 | **Target** | **Impact** (confirmed, own terms) | not applied; **outside-US publishers accepted** by Target's own FAQ, conditional on Impact supporting Bangladesh (**unverified**) | ⚠️ feed names **TCIN, price, description**; **GTIN/UPC appear nowhere in 64,509 chars of terms** | ❓ terms are **silent on shipping** | ✅ **measured**: 161 `soundcore` results with a Soundcore brand filter | **fill-ready pack written, NOT SENT** | approve submission — founder |
+| 3 | **Newegg** | **Rakuten Advertising** (confirmed 2 Jan, corrected from CJ) | not applied; **registration form lists Bangladesh** among 240 countries | ❓ unknown; KB describes **deep links only**, no feed | ❓ unknown | ❓ **UNMEASURED** — site search serves bot verification, not bypassed | **fill-ready pack written, NOT SENT** | approve submission — founder |
 | 4 | **UntilGone** | CJ, advertiser **6185946** | not applied; zero integration cost | ❓ feed **not mentioned anywhere** on the programme pages | ❓ unknown | ❌ **measured ZERO today** (17 `anker` results, 1 audio; 0 of our 257 titles contain "flare") | **enquiry drafted, NOT SENT** — blocked on one clause | send the enquiry — founder |
 | 5 | **Walmart** | Impact (confirmed, own terms) | — | — | — | — | ❌ **DISQUALIFIED on its own terms, 2 Jan** | none. Do not apply |
 | 6 | **Best Buy** | — | — | — | — | — | ❌ disqualified: API terms forbid this use | none |
@@ -142,8 +142,39 @@ estimates revenue, and nothing here should.
 - **A merchant relationship we do not have.** One merchant's data is live and
   its approval is unverified. That is the whole of it.
 
-## 8. Change log
+## 8. The two fill-ready packs
 
+Written 2 January 2027, neither sent:
+
+- `application-pack-target-impact.md` — Impact account, then Target's programme
+  inside it. Eligibility for an outside-US publisher **answered yes** by
+  Target's own FAQ, conditional on Impact supporting Bangladesh, which is the
+  one open question left on this packet.
+- `application-pack-newegg-rakuten.md` — Rakuten publisher account, then a
+  Newegg "Engagement", then the link generator. Three steps, not one.
+
+**One finding from writing them changes the order of operations.** impact.com
+verifies a website by one of four methods, and three of them — meta tag,
+tracking script, page content — require editing the **live homepage**, which
+means a production deployment inside the frozen observation window. The fourth,
+**"Verify with my email address"**, needs a signup email on the site's own
+domain and **no code change at all**. So both applications should be made from
+an `@honesttotal.com` address, and the tracking-script method must be refused
+outright: it injects a third-party script into a per-response-nonce CSP and
+*"automatically turn[s] regular links on your site into impact.com partner
+links"*, which is exactly the silent link rewriting this site must never do.
+
+## 9. Change log
+
+- **2027-01-02, later** — fill-ready application packs written for Target and
+  Newegg. Target's FAQ answers the outside-US question: *"we accept partners and
+  associates from anywhere in the world, as long as Impact Radius supports your
+  country of residence and your content is directed toward the U.S. market."*
+  Rakuten's Publisher Membership Agreement read in full, 71,807 characters: it
+  contains **no** price-tracking, price-alerting or comparison prohibition — but
+  Newegg's own Engagement terms sit behind approval and are unread. impact.com's
+  four website-verification methods read; only the email method avoids a
+  deployment.
 - **2027-01-02** — Newegg's network corrected from CJ to **Rakuten
   Advertising**, from Newegg's own footer and knowledge base. Walmart read in
   full and **disqualified**. Target's terms searched for a price-tracking
