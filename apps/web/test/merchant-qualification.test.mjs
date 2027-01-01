@@ -169,3 +169,94 @@ test('the live-generation scoping warning is present and the counts are internal
   assert.match(anchor.gtin, /^\d{12,14}$/, 'the anchor GTIN is not a GTIN');
   assert.ok(anchor.merchant_offer_id.length > 0);
 });
+
+/*
+ * ELIGIBILITY HAS TWO HALVES AND ONLY THE EASY ONE IS ANSWERABLE FROM OUTSIDE.
+ *
+ * Whether CJ accepts a Bangladesh-resident publisher is the network's
+ * question, and third-party directories say yes. Whether any given ADVERTISER
+ * accepts one is a separate rule each advertiser sets on top, and it is the
+ * half that actually decides. Woot is the proof: its programme is
+ * US-residents-only, which is why it is ineligible here rather than a
+ * candidate. A network that accepts the founder says nothing about the
+ * advertiser.
+ *
+ * These guard the thing that would go wrong quietly: treating the network's
+ * yes as the advertiser's yes, and preparing an application on it.
+ */
+
+test('THE NETWORK SAYING YES IS NOT THE ADVERTISER SAYING YES', () => {
+  const fe = matrix.founder_eligibility;
+  assert.ok(fe, 'the matrix no longer records whether the founder may join at all');
+  assert.equal(fe.founder_country, 'Bangladesh');
+
+  assert.notEqual(
+    fe.network_level.grade,
+    'MEASURED',
+    'CJ publisher eligibility is graded MEASURED. It was read off third-party ' +
+      'directories; CJ s own terms were never found. MEASURED is reserved for ' +
+      'what this repository measured itself.',
+  );
+
+  assert.equal(
+    fe.advertiser_level.verdict,
+    'unknown',
+    'the advertiser half of eligibility is no longer unknown. It cannot be ' +
+      'settled from outside the programme terms, so a verdict here means ' +
+      'somebody wrote down a guess.',
+  );
+
+  assert.match(
+    fe.advertiser_level.note,
+    /Woot/,
+    'the advertiser-level note no longer cites Woot. Woot is the evidence ' +
+      'that this rule bites — without it the paragraph is an opinion.',
+  );
+});
+
+test('NOTHING IS QUEUED AS THOUGH ELIGIBILITY WERE SETTLED', () => {
+  for (const entry of matrix.application_queue) {
+    assert.equal(
+      entry.submitted,
+      false,
+      `${entry.merchant} is marked submitted. Applications need explicit ` +
+        'founder authorisation and none has been given.',
+    );
+    assert.equal(
+      entry.eligibility_established,
+      false,
+      `${entry.merchant} claims eligibility is established. No advertiser has ` + 'been asked.',
+    );
+    assert.match(
+      entry.requires,
+      /residency/,
+      `${entry.merchant} does not say it is waiting on the advertiser s own ` +
+        'residency rule. Signing in is the cheap blocker; the residency rule ' +
+        'is the one that made Woot ineligible after the work was done.',
+    );
+  }
+});
+
+test('A MERCHANT PUSHED DOWN THE LIST SAYS WHAT PUSHED IT', () => {
+  const down = matrix.merchants.filter((m) => m.status === 'deprioritised');
+  assert.ok(
+    down.length >= 1,
+    'no merchant is deprioritised. DailySteals was named in the directive and ' +
+      'the evidence went the other way; losing that record means the next ' +
+      'pass re-researches it from scratch.',
+  );
+  for (const m of down) {
+    assert.ok(
+      (m.note ?? '').length > 120,
+      `${m.id} is deprioritised with no reasoning. A bare status is an ` +
+        'instruction to redo the work.',
+    );
+    assert.equal(
+      m.gates.eligibility.grade,
+      'REPORTED',
+      `${m.id} is deprioritised on evidence graded ` +
+        `${m.gates.eligibility.grade}. Deprioritising on UNKNOWN is a coin ` +
+        'toss, and on MEASURED it would be a stronger verdict than this.',
+    );
+  }
+});
