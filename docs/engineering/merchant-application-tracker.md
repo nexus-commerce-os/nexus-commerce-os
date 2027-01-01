@@ -31,6 +31,29 @@ partnership document:
 Note the **full stop after "Md"**. Every application pack and the UntilGone
 enquiry now carry this exact form; the placeholders are gone.
 
+### The full stop is an open question, and it is not typography
+
+Two owner statements disagree by one character, and both are on record.
+
+- The directive of 2 January 2027 gives **"Md. Samsuzzaman"**, with the full
+  stop, and that is what every application document now carries.
+- `apps/web/src/app/legal/legal.tsx` says the opposite and says it was checked:
+  *"CONFIRMED by the owner against official identification: **no full stop after
+  Md**, and Sam rather than Sham. This is also the spelling the Loops account
+  and the contact address already use, so all three now agree."*
+
+**A W-8BEN has to match the name on the identification**, so the question is
+which form the identification itself carries — and the Loops email footer, an
+anti-spam requirement on every outbound message, carries the unpunctuated form
+today. An identification-confirmed record is not something to overwrite on the
+strength of a directive that may simply have been typed in the ordinary way.
+
+So: the application documents use the form the founder just gave, and the live
+legal pages are **prepared and held** on branch `fix/founder-name-legal-pages` —
+not merged, not deployed, **no pull request opened** — with the conflict written
+into the file. `legal.tsx` on main is deliberately untouched. One answer from
+the founder closes all of it.
+
 **One discrepancy is open and it is on production, not in these documents.** The
 live privacy and terms pages render the operator as `Md Samsuzzaman`, without
 the full stop — in `apps/web/src/app/privacy/page.tsx`,

@@ -188,7 +188,9 @@ Reading these before pressing submit is the point of the pack.
   operator files a **W-8BEN** — the individual form, because there is no
   company — and not a W-9 and not a W-8BEN-E. This must match the "Operating
   as" answer in §3. **The tax form is the founder's to complete. I will not
-  fill one.**
+  fill one.** **And the name on it must match the name on the
+  identification** — see the open question about the full stop in
+  `merchant-application-tracker.md` §0. Settle that before filing, not after.
 
 ## 7. After approval — the four questions that decide integration
 
