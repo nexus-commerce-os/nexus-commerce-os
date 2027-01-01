@@ -20,6 +20,7 @@ import {
   missingShipping,
   verifiedShipping,
   type DeliveredCost,
+  type ItemCondition,
   type MandatoryFees,
   type Offer,
   type RankingEligibility,
@@ -83,8 +84,27 @@ export interface RankedOffer {
   readonly merchantId: string;
   readonly delivered: DeliveredCost;
   readonly item: Money;
+  readonly condition: ItemCondition;
   readonly eligibility: RankingEligibility;
 }
+
+/*
+ * A USED UNIT IS NOT A CHEAPER VERSION OF A NEW ONE.
+ *
+ * `deliveredPriceRankingEligibility` asks whether ONE offer can be ranked,
+ * and no per-offer question can answer this one: a refurbished unit is
+ * perfectly rankable on a page where everything is refurbished, and is not
+ * comparable the moment a new one appears beside it. So the condition rule
+ * lives here, where the whole set is in view.
+ *
+ * The excluded offers stay in `unranked` and are still listed. What they lose
+ * is the right to set `fromDelivered`, which is the figure a card leads with.
+ */
+const CONDITION_RANK: Readonly<Record<ItemCondition, number>> = {
+  new: 0,
+  refurbished: 1,
+  used: 2,
+};
 
 export interface OfferRanking {
   /**
@@ -114,16 +134,40 @@ export function rankOffers(offers: readonly StoredOffer[]): OfferRanking {
       merchantId: stored.merchantId,
       delivered: deliveredCost(offer),
       item: itemPrice(offer),
+      condition: offer.condition,
       eligibility: deliveredPriceRankingEligibility(offer),
     };
   });
 
-  const eligible = assessed.filter(
+  const rankable = assessed.filter(
     (o) => o.eligibility.eligible && o.delivered.kind === 'VERIFIED',
   );
-  const unranked = assessed.filter(
-    (o) => !(o.eligibility.eligible && o.delivered.kind === 'VERIFIED'),
-  );
+  /*
+   * The best condition among the offers that could otherwise be ranked --
+   * not among all of them. An unrankable new offer must not pull the bar up
+   * and leave a page of refurbished units with no figure at all.
+   */
+  let best: ItemCondition | null = null;
+  for (const offer of rankable) {
+    if (best === null || CONDITION_RANK[offer.condition] < CONDITION_RANK[best]) {
+      best = offer.condition;
+    }
+  }
+
+  const eligible = rankable.filter((o) => o.condition === best);
+  const unranked = assessed
+    .filter((o) => !rankable.includes(o))
+    .concat(
+      rankable
+        .filter((o) => o.condition !== best)
+        .map((o) => ({
+          ...o,
+          eligibility: {
+            eligible: false,
+            blockers: [...o.eligibility.blockers, `condition-not-comparable:${o.condition}`],
+          },
+        })),
+    );
 
   const ranked = [...eligible].sort((a, b) => {
     const left = a.delivered as Extract<DeliveredCost, { kind: 'VERIFIED' }>;
