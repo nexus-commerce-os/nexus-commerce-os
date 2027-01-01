@@ -43,6 +43,13 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: `${BASE}/verified-savings`, changeFrequency: 'monthly', priority: 0.9 },
     { url: `${BASE}/commission-blind`, changeFrequency: 'monthly', priority: 0.9 },
     { url: `${BASE}/for-developers`, changeFrequency: 'monthly', priority: 0.7 },
+    /*
+     * The hub comes before the guides it links to. It did not exist until
+     * 1 Jan 2027, when /guides answered 404 while all thirteen guides under
+     * it were listed here — search engines could reach them, readers could
+     * not, and the guides could not reach each other.
+     */
+    { url: `${BASE}/guides`, changeFrequency: 'monthly', priority: 0.8 },
     { url: `${BASE}/guides/over-ear-headphones`, changeFrequency: 'monthly', priority: 0.8 },
     {
       url: `${BASE}/guides/over-ear-vs-on-ear-vs-in-ear`,
