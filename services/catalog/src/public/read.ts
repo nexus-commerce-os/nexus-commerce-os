@@ -1809,6 +1809,7 @@ export class PublicCatalogue {
    */
   async priceDrops(limit = 24): Promise<
     readonly {
+      productId: string;
       slug: string;
       title: string;
       brand: string | null;
@@ -1889,7 +1890,7 @@ export class PublicCatalogue {
             WHERE minor = max_minor
             GROUP BY pid, minor
          )
-         SELECT p.slug, p.title, p.brand, p.category_slug,
+         SELECT p.product_id, p.slug, p.title, p.brand, p.category_slug,
                 latest.cur AS currency,
                 peak.minor AS previous_minor,
                 latest.minor AS current_minor,
@@ -1905,6 +1906,12 @@ export class PublicCatalogue {
       .bind(live, live, limit)
       .all<Record<string, unknown>>();
     return rows.results.map((row) => ({
+      /*
+       * The product id travels with the drop so the page can group colours of
+       * one product into one card. Grouping on the SLUG cannot work: a slug
+       * carries the colour, which is precisely what has to be collapsed.
+       */
+      productId: String(row.product_id),
       slug: String(row.slug),
       title: String(row.title),
       brand: row.brand === null ? null : String(row.brand),

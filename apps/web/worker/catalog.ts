@@ -575,9 +575,34 @@ export async function handleCatalogPage(
 
     if (isDrops) {
       const dropsGeneration = await catalogue.cacheEpoch();
-      const drops = await generationScoped('priceDrops', dropsGeneration, () =>
-        catalogue.priceDrops(),
+      /*
+       * MORE THAN ARE SHOWN, because colours are folded below.
+       *
+       * MEASURED on the local fixture before this changed: 24 cards carried
+       * 11 products. The P30i alone took five of them, and — because the
+       * page is ordered by how far each price fell — those five were split
+       * across positions 2, 3, 4, 23 and 24, so the same earbuds opened and
+       * closed the page. Half the page was one product said again.
+       *
+       * Asking for more rows is nearly free: the cost of this statement is
+       * the history scan, not the LIMIT. Measured on production, the 24-row
+       * call and the 250-row call both read about 7,344 rows.
+       */
+      const dropPool = await generationScoped('priceDrops:pool', dropsGeneration, () =>
+        catalogue.priceDrops(250),
       );
+      const dropFamilies = await generationScopedMap('priceDrops:families', dropsGeneration, () =>
+        catalogue.classifications(
+          'family',
+          dropPool.map((drop) => drop.productId),
+        ),
+      );
+      /*
+       * The SAME rule the home page uses, not a second one: where the
+       * classifier resolved no family, the product is its own family, so
+       * "we could not tell" never quietly becomes "these are the same".
+       */
+      const drops = oneOfEachFamily(dropPool, dropFamilies, 24);
       /*
        * One query for the whole page, after the drops are known: the slugs
        * are not knowable before. A failure here costs the photographs and not
@@ -3184,13 +3209,13 @@ function dropBadge(slug: string, drops: VerifiedDrops): string {
  * `variant_none_stated` — the product is its own family, because "we could
  * not tell" must not quietly become "these are the same thing".
  */
-function oneOfEachFamily(
-  items: readonly PublishedProduct[],
+function oneOfEachFamily<T extends { readonly productId: string }>(
+  items: readonly T[],
   families: ReadonlyMap<string, string | null>,
   limit: number,
-): readonly PublishedProduct[] {
+): readonly T[] {
   const seen = new Set<string>();
-  const picked: PublishedProduct[] = [];
+  const picked: T[] = [];
   for (const item of items) {
     const family = families.get(item.productId) ?? null;
     const key = family === null ? `product:${item.productId}` : `family:${family}`;
