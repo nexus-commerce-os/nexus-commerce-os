@@ -177,3 +177,66 @@ test('A COMMENT IS NOT A CLAIM — the stripper removes what does not render', (
   );
   assert.ok(disclosure.text.includes('CJ Affiliate'), 'but the real copy must still be read');
 });
+
+/*
+ * THE PROMISE THAT HAD TO BE KEPT WHEN IT BECAME INCONVENIENT.
+ *
+ * /cookies said, in public and unprompted, that adding analytics of any kind
+ * would be "published here first, named specifically, and dated". On
+ * 1 Jan 2027 outbound click counting was added. That sentence was therefore a
+ * debt, and these tests are what stop it being quietly defaulted on — by
+ * tying the privacy pages to the CODE, so that counting clicks without saying
+ * so breaks the build rather than merely being wrong.
+ */
+
+const privacyPage = (name) => readFileSync(join(APP, name, 'page.tsx'), 'utf8');
+const countingExists = () =>
+  readFileSync(join(WEB, 'worker', 'catalog.ts'), 'utf8').includes('recordOutboundClick');
+
+test('IF THE CODE COUNTS CLICKS, EVERY PRIVACY PAGE SAYS SO', () => {
+  assert.ok(countingExists(), 'precondition: the worker must actually count clicks');
+
+  for (const name of ['cookies', 'faq', 'disclosure']) {
+    assert.match(
+      privacyPage(name),
+      /1 January 2027/,
+      `/${name} must name the date counting began — the page promised "named specifically, and dated"`,
+    );
+  }
+});
+
+test('AND NO PAGE STILL CLAIMS THERE IS NO ANALYTICS', () => {
+  assert.ok(countingExists(), 'precondition: the worker must actually count clicks');
+
+  assert.doesNotMatch(
+    privacyPage('faq').replace(/\s+/g, ' '),
+    /There is no analytics, no cookie and no fingerprinting/,
+    'the FAQ still denies analytics outright while the worker counts clicks',
+  );
+  assert.doesNotMatch(
+    privacyPage('disclosure').replace(/\s+/g, ' '),
+    /If analytics are ever added, this page will name them/,
+    'the disclosure still speaks of analytics as hypothetical',
+  );
+});
+
+test('the things that are STILL true are not given away with them', () => {
+  /*
+   * The correction must not overshoot. No cookie is set, nothing
+   * third-party is embedded, and no reader is distinguishable — all three
+   * survived this change and the pages must keep saying so, or the honesty
+   * runs backwards and understates the site.
+   */
+  assert.match(privacyPage('cookies'), /sets no cookies at all/);
+  assert.match(
+    privacyPage('faq').replace(/\s+/g, ' '),
+    /not distinguishable from any other reader/,
+  );
+  assert.match(privacyPage('disclosure'), /embeds no third-party trackers/);
+});
+
+test('the count is never described as people', () => {
+  const said = privacyPage('cookies').replace(/\s+/g, ' ');
+  assert.match(said, /recorded clicks/, 'the page must name what the number actually is');
+  assert.match(said, /Automated traffic is counted too/, 'and admit bots are in it');
+});

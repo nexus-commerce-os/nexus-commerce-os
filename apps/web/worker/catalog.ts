@@ -453,6 +453,112 @@ const NO_FACETS: CatalogueFacets = {
   price: [],
 };
 
+/* ────────────────────────── the outbound redirect ───────────────────────── */
+
+/*
+ * `/go/<offerId>` — THE ONLY PLACE A VISITOR LEAVES FOR A MERCHANT.
+ *
+ * WHY A HOP AT ALL. Until this existed, nobody could answer "does anyone
+ * actually click through?" — the catalogue could have been sending every
+ * reader away, or nobody anywhere, and the site would have looked identical
+ * either way. One number per offer per day answers it.
+ *
+ * WHY IT TAKES AN ID AND NOT A URL. A route that redirected to a URL handed
+ * to it would be an open redirect: anyone could post a link that wore this
+ * site's name and landed somewhere else. The destination is looked up from
+ * the database by offer id and is never read from the request, so the set of
+ * places this route can send you is exactly the set of approved offers that
+ * are live right now — no larger, and it shrinks on its own when a programme
+ * ends.
+ *
+ * WHAT IS RECORDED. That this offer was clicked, and on what UTC day. No IP,
+ * no user agent, no cookie, no referrer, no identifier of any kind — see
+ * migration 0026 and the `recordOutboundClick` signature, which cannot
+ * accept one. Bots are counted too and nothing tells them apart, so the
+ * number is "recorded clicks", never "people".
+ */
+export async function handleOutboundClick(
+  request: Request,
+  env: CatalogEnv,
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith('/go/')) return null;
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('This link is followed, not posted to.', {
+      status: 405,
+      headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' },
+    });
+  }
+
+  const offerId = decodeURIComponent(url.pathname.slice('/go/'.length)).replace(/\/+$/, '');
+  if (offerId === '') return outboundRefusal(404, 'This link names no offer.');
+
+  const catalogue = new PublicCatalogue(env.CATALOG as unknown as D1Like, {
+    pinGeneration: true,
+  });
+
+  let target: string | null;
+  try {
+    target = await catalogue.outboundTarget(offerId);
+  } catch (error) {
+    /*
+     * A DATABASE FAILURE IS NOT A MISSING OFFER, and must never be reported
+     * as one. "That offer doesn't exist" would be a lie told to somebody who
+     * was trying to go and buy something, and it would send them away rather
+     * than inviting them to try again.
+     */
+    console.error(`outbound lookup failed: ${(error as Error).message}`);
+    return outboundRefusal(
+      503,
+      'This link cannot be checked right now, because the database it is stored in is unreachable. ' +
+        'Nothing is wrong with the offer itself. Please try again shortly.',
+    );
+  }
+
+  if (target === null) {
+    return outboundRefusal(
+      404,
+      'This offer is no longer listed. It may have been withdrawn by the merchant, ' +
+        'or the programme it belonged to may have ended.',
+    );
+  }
+
+  /*
+   * COUNTED BEFORE THE REDIRECT, AND SWALLOWED IF IT FAILS.
+   *
+   * The order is deliberate: after the redirect there is no "after", because
+   * the response has been returned. The swallow is equally deliberate — if
+   * migration 0026 has not been applied, or D1 refuses the write, the shopper
+   * still goes where they were going. A click that earns is worth more than a
+   * click that is counted, and the two are not in competition often enough to
+   * trade the first for the second.
+   */
+  try {
+    await catalogue.recordOutboundClick(offerId, new Date().toISOString().slice(0, 10));
+  } catch (error) {
+    console.error(`outbound click not counted: ${(error as Error).message}`);
+  }
+
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: target,
+      /*
+       * NEVER CACHED. A cached 302 would be a click nobody counts, and worse,
+       * a destination that outlives the offer it belonged to.
+       */
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+function outboundRefusal(status: number, message: string): Response {
+  return new Response(message, {
+    status,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
 /* ─────────────────────────── the rendered pages ─────────────────────────── */
 
 export async function handleCatalogPage(
@@ -4508,6 +4614,12 @@ const AVAILABILITY_WORDS: Readonly<Record<string, string>> = {
 
 function renderOffer(
   offer: {
+    /*
+     * The offer's own id, because the link now goes through `/go/<offerId>`
+     * rather than straight to the merchant. It is listed FIRST because it is
+     * the one field here that decides where a click lands.
+     */
+    readonly offerId: string;
     readonly merchantName: string | null;
     readonly merchantId: string;
     readonly itemPrice: Money | null;
@@ -4548,8 +4660,24 @@ function renderOffer(
   const availabilityText =
     spelled === undefined ? escapeHtml(offer.availability) : escapeHtml(spelled);
   const url = offer.destinationUrl.trim();
+  /*
+   * THE LINK POINTS AT OUR OWN /go/ AND NOT AT THE MERCHANT DIRECTLY.
+   *
+   * The merchant URL is still what decides whether a link is offered at all —
+   * the https test below is unchanged, so an offer with no usable destination
+   * still renders the "no link" line rather than a button that goes nowhere.
+   * What changes is only where the click lands first: `/go/<offerId>` looks
+   * the destination up again at click time and counts the click, then
+   * forwards. See `handleOutboundClick`.
+   *
+   * The consequence worth naming: the destination is resolved TWICE, once
+   * here and once on the way out, and between the two the offer may have been
+   * withdrawn. That is a feature — the click then meets an honest "no longer
+   * listed" instead of a dead merchant page — but it does mean a button can
+   * be rendered and then decline to travel.
+   */
   const cta = url.toLowerCase().startsWith('https://')
-    ? `<a class="ht-offer-cta" href="${escapeHtml(url)}" rel="sponsored nofollow noopener" target="_blank">Visit ${escapeHtml(
+    ? `<a class="ht-offer-cta" href="/go/${encodeURIComponent(offer.offerId)}" rel="sponsored nofollow noopener" target="_blank">Visit ${escapeHtml(
         offer.merchantName ?? offer.merchantId,
       )} &rarr;</a>`
     : `<span class="ht-meta">No link: this merchant supplied no destination for this offer.</span>`;
