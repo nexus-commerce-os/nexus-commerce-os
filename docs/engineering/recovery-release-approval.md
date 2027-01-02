@@ -65,6 +65,40 @@ compiles. **The order between them is safe in both directions**: reader-only
 writes nothing and every page computes live (today's behaviour); writer-only
 writes nine rows a cycle that nothing reads.
 
+### The port that is not possible, and what replaces it
+
+Step 3 below was originally "port `services/catalog` to `main`". It cannot be
+done cheaply, and the reason is worth recording.
+
+Main's `PublicCatalogue` has **no `cacheEpoch`, no `priceDrops`, no `facets`,
+no `families` and no `deliveredTotals`**. Its `src/public/read.ts` is 2,479
+lines behind this lineage's, and `src/public/` as a whole differs by 2,812
+insertions over 138 deletions; the two `services/catalog` trees differ by 3,477
+insertions over 5,544 deletions across 28 source files. Main owns retrieval,
+publication and the watchdog; this lineage owns reading. **The read-model
+builders cannot compile on main at all**, and porting the read layer into the
+lineage that runs the publisher is a far larger and riskier change than the
+saving justifies.
+
+So the Worker that READS these answers writes them, on a cron of its own:
+`crons = ["20 1,7,13,19 * * *"]` on `honesttotal`, offset from the publisher's
+minute 17. It retrieves nothing, imports nothing, publishes nothing and moves
+no pointer — it computes answers about the catalogue that is **already live**
+and stores them under the epoch that is **already current**. Four runs a day
+against a 26-hour freshness bound tolerates two consecutive misses.
+
+**The alternative, if the founder prefers literal publication-time generation**,
+is to port `services/catalog/src/public` (~2,812 lines) onto `main` so the
+runner can seal inside `publishCatalogue`. That is the larger change, into the
+lineage that carries the publisher and the watchdog, and it is not prepared.
+
+| | cron on the reader (prepared) | port the read layer to main (not prepared) |
+|---|---|---|
+| diff | ~90 lines + 4 tests | ~2,800 lines into the publisher's lineage |
+| when it runs | 4×/day, out of the request path | inside publication, twice a day |
+| Workers to deploy | one (`honesttotal`) | two |
+| risk | a second scheduled writer, 9 rows a run | a large read-layer change next to the watchdog |
+
 ## 4. The safe sequence
 
 1. **Merge PR #328** after `ci-gate` passes. Merging deploys nothing.
@@ -74,19 +108,24 @@ writes nine rows a cycle that nothing reads.
      --file services/catalog/migrations-d1/0027_generation_read_model.sql
    ```
    Then confirm with `SELECT filename FROM catalog_schema_migration WHERE filename LIKE '0027%'`.
-3. **Port `services/catalog` to `main`** and deploy `honesttotal-catalog-runner`
-   — the publisher activation. Compatible with the current reader, which simply
-   does not look for the rows it writes.
-4. **Wait one cycle** (02:17 or 14:17 UTC) and verify the backfill directly:
+3. **Merge the scheduled-seal PR** (the cron on `honesttotal`). Merging still
+   deploys nothing. The runner is not touched and keeps publishing as it does
+   today.
+4. **Deploy the web Worker** through `deploy-web.yml` with `confirm=DEPLOY`,
+   reviewer `shams0011`, 10-minute wait timer — *requires approval*. One
+   deployment carries the reader and the cron together, because `deploy-cf.mjs`
+   runs `wrangler deploy`, which applies `[triggers]` from `wrangler.toml`. A
+   `versions upload` would **not** apply them, which is worth knowing before
+   anybody reaches for one.
+5. **Wait one cron run** (01:20, 07:20, 13:20 or 19:20 UTC) and verify the
+   backfill directly:
    `SELECT epoch, count, sealed_at FROM catalog_generation_read_model_seal`.
-   No manual backfill and no manual SQL: the cycle is the backfill.
-5. **Deploy the web Worker** through `deploy-web.yml` with `confirm=DEPLOY`,
-   reviewer `shams0011`, 10-minute wait timer. This is the first point at which
-   production behaviour changes for a visitor.
+   No manual backfill and no manual SQL — the cron is the backfill. Until it
+   runs, every page computes live, which is today's behaviour.
 6. **Verify independently**, then start a fresh 24-hour observation window.
 
-Steps 2, 3 and 5 each need authorisation. Steps 1 and 4 do not change
-production behaviour.
+Steps 2 and 4 need authorisation. Steps 1, 3, 5 and 6 do not change production
+behaviour by themselves.
 
 ## 5. Rollback
 
