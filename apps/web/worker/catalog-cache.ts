@@ -70,6 +70,12 @@
  */
 const TTL_SECONDS = 3600;
 
+/*
+ * Computations this isolate is already doing, by key. See the comment in
+ * `generationScoped` for what it covers and what it cannot.
+ */
+const inFlight = new Map<string, Promise<unknown>>();
+
 /**
  * A cache miss must never be worse than no cache.
  *
@@ -98,7 +104,8 @@ export async function generationScoped<T>(
    * data and not responses to a request; keying them on a real address would
    * put them where a response to that address belongs.
    */
-  const key = new Request(`https://catalog.internal/v1/${generation}/${encodeURIComponent(name)}`);
+  const url = `https://catalog.internal/v1/${generation}/${encodeURIComponent(name)}`;
+  const key = new Request(url);
 
   try {
     const hit = await cache.match(key);
@@ -107,7 +114,38 @@ export async function generationScoped<T>(
     /* a cache that cannot be read is a cache that is not there */
   }
 
-  const value = await compute();
+  /*
+   * ONE COMPUTATION PER MISS, NOT ONE PER CONCURRENT REQUEST.
+   *
+   * An entry expires at a moment, not gradually, and everything in flight at
+   * that moment misses together. Each of those then ran `compute()` on its
+   * own: the cheapest read on this site costs a few hundred rows and the
+   * dearest costs about 7,345, so a burst of six crawler requests arriving in
+   * the same second after an expiry paid for six of them and stored one.
+   *
+   * WHAT THIS DOES AND DOES NOT COVER, because the difference matters. It
+   * de-duplicates within ONE Worker isolate. Two isolates, or two
+   * colocations, still compute separately, and there is no free way to
+   * coordinate them -- a Durable Object would be the usual answer and this
+   * project is on the free tier deliberately. So this is a real reduction
+   * with a named ceiling, not a guarantee of exactly-once.
+   *
+   * The promise is registered BEFORE any await after it, so a second caller
+   * in the same tick finds it. It is removed in `finally`, so a rejection is
+   * never shared with a later caller: the next miss computes again, which is
+   * the same behaviour a failure had before this existed.
+   */
+  const pending = inFlight.get(url);
+  if (pending !== undefined) return (await pending) as T;
+
+  const work = compute();
+  inFlight.set(url, work);
+  let value: T;
+  try {
+    value = await work;
+  } finally {
+    inFlight.delete(url);
+  }
 
   try {
     await cache.put(
