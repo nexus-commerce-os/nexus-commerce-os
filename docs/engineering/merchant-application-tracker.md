@@ -56,6 +56,13 @@ the Loops email footer, business correspondence, and this tracker.
 | W-8BEN, when a network asks for it | founder | ⬜ now determined: `Md. Samsuzzaman` |
 | Loops email footer | external account | ⬜ **founder's to change** — an anti-spam requirement on every outbound message, so until it is changed the footer and the legal pages disagree |
 
+**Merge authorised by the founder on 2 January 2027, for after the gate only.**
+Both corrections are PR #323 (release lineage, privacy and terms) and PR #324
+(main lineage, the identity record). They merge when, and only when, the
+recovery acceptance gate passes — not before, and the observation window is not
+shortened to reach it. Mandatory CI stands: neither merges on a red `ci-gate`,
+and no check is bypassed to make that happen.
+
 The two repository corrections are **prepared, not deployed**. The production
 observation window stays frozen and is not reset for a punctuation fix; the
 release-lineage change is gated behind the recovery acceptance gate, as
