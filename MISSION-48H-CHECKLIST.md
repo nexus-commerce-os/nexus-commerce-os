@@ -271,3 +271,145 @@ away:
   2,481,142 figure was mine and it was an estimate; the measured baseline is
   1,595,854, and the error ran in the direction that would have justified work
   by overstating the problem.
+
+---
+
+## Hour 48 — the close, written at 2027-01-02T08:00Z (14:00 Bangladesh)
+
+The brief asked for this report at hour 48 exactly, **even though the production
+observation window is not finished**. It is not. Activation was
+`2027-01-01T09:56:08Z` and the window closes `2027-01-02T09:56:08Z`, so at the
+moment this is written it is **1 hour 56 minutes short**. Nothing below is
+called acceptance, and the deadline was not moved to make the two line up.
+
+### What actually shipped
+
+Thirteen pull requests merged during the sprint — twelve on the release lineage,
+one on main — and one production deployment, the activation at
+`2027-01-01T09:56:08Z`. The release tip is frozen at `552e19b`, tagged
+`rc/recovery-2027-01-01`, and has not moved.
+
+Seven pull requests are open, **all seven `ci-gate` green and mergeable**, and
+all seven deliberately unmerged because the window is frozen:
+
+| PR | base | what it carries |
+| --- | --- | --- |
+| #318 | release | guide discovery |
+| #319 | release | watchlist |
+| #320 | release | condition comparison |
+| #321 | main | identity Stage 2 |
+| #322 | main | merchant application documents |
+| #323 | release | the operator's name on privacy and terms |
+| #324 | main | the operator's name in the identity record |
+
+### The number that decides acceptance, measured five times
+
+`wrangler d1 info --json`, account-wide, rolling 24 hours — not `insights`,
+which is attribution only and runs about 9% below this counter even when every
+shape is summed:
+
+| reading | account total | of the 5,000,000 day |
+| --- | --- | --- |
+| 2027-01-01, earlier reading | 3,056,069 | 61.1% |
+| 2027-01-01, later reading | 3,104,914 | 62.1% |
+| 2027-01-01 22:59Z (CP2) | 3,174,075 | 63.5% |
+| 2027-01-02 03:56Z (CP3) | lower bound 3,171,590 | not quoted — one database timed out |
+| **2027-01-02 07:50Z** | **3,572,990** | **71.5%** |
+
+**The internal target is under 2,000,000 a day. We are over it, and as of the
+last reading we are moving the wrong way** — production rose 3,044,108 →
+3,445,058 in four hours, with read queries up 5,902 → 8,410. Four readings
+looked flat; the fifth does not, and calling the series "stable" now would be
+reading the first four and ignoring the one that disagrees.
+
+The cost is concentrated in queries that read far more rows than the catalogue
+holds. With 218 published products:
+
+| shape | rows / run | runs |
+| --- | --- | --- |
+| price-history CTE | **7,345** | 130 |
+| a `COUNT(*)` over published products + classification | **7,266** | 48 |
+| availability `SUM` | 4,603 | 42 |
+| category override | 792 | 376 |
+
+A `COUNT` that reads 7,266 rows to count 218 products is reading each product
+about 33 times. That is the shape of a correlated subquery, not of a count, and
+it is the strongest remaining lead on the row budget. **It is a lead, not a
+diagnosis — the plan has not been read yet.**
+
+### What held, across the whole window
+
+- **Zero open critical alerts** at every checkpoint.
+- **Watchdog** within its 3-hour limit at every checkpoint (0.2–0.3 h).
+- **Pipeline** within its 15-hour limit (1.7–8.7 h).
+- **Affiliate destination integrity** intact at every checkpoint: the offer link
+  is offsite, carries `rel="sponsored nofollow noopener"`, and
+  `OUTBOUND_REDIRECT` is off as required.
+- **Catalogue count steady at 218** — no silent shrink, which is what INC-0015
+  began as.
+
+### Two observations that are not failures, and one that is mine
+
+**The merchant feed has not refreshed for 17.6 hours.** `newestVerifiedAt` has
+stood at `2027-01-01T14:17:12Z` since yesterday afternoon. Our own pipeline ran
+at `02:17Z` and correctly wrote nothing, because the feed was unchanged. No
+limit is breached and no alert is due. It is recorded because "the pipeline ran"
+and "the data is fresh" are different claims.
+
+**`/guides` has now shown a ~9.8-second p95 twice** (9,847 ms at CP3, 9,798 ms at
+CP3.5) on a path whose median is 47–82 ms and which returned 20 of 20 under
+170 ms when probed directly. Two near-identical durations look like a timeout
+boundary rather than server work, and one slow sample was measurably almost all
+DNS (`dns=1.0015 s` of a 1.17 s total). **Characterised, not explained.** It is
+not being presented as a production fault and not being dismissed either.
+
+**The measurement gap was mine.** CP3 reported `non-200 = 1/5` on `/` without
+recording the status code, and in that script a network failure arrives as
+`status 0` and is counted the same as a 5xx. Those are different faults and one
+number could not tell them apart — it could have escalated a local network stall
+as a production failure. The script now records every non-200 with its code.
+A second tooling fault was found the same way: `honesttotal-catalog-staging`
+read "UNAVAILABLE" at CP3 because spawning wrangler on this machine exceeded
+120 seconds (`spawnSync … ETIMEDOUT`), which is a local failure printed as a
+platform one. The budget is now 300 seconds, and the refuse-to-total guard is
+unchanged: a timeout still means no account percentage is printed.
+
+### Commercial state, in the founder's own figures
+
+| | |
+| --- | --- |
+| Approved merchants | **1 — Soundcore** |
+| Additional approved | 0 |
+| Applications prepared | **3** — UntilGone/CJ, Target/Impact, Newegg/Rakuten |
+| Applications submitted | **0** — submission is the founder's action |
+| Verified multi-merchant comparisons | **0** |
+| Affiliate revenue earnable today | **Yes, through Soundcore** |
+
+The last row corrects something this file implied earlier: revenue does not wait
+on a second merchant. **Comparison** waits on a second merchant. With one
+merchant there is nothing to compare a price against, which is why the
+comparison figure is 0 and not 1.
+
+### Incidents, still open
+
+INC-0015 (the row-budget incident) remains open, and on the last reading it has
+to. INC-0019 and INC-0020 remain open on the main lineage. None is closed early
+to make this report read better.
+
+### Standing refusals, hour 48
+
+Everything in the earlier list still holds, and these were added:
+
+- **No CI gate was bypassed.** PR #323 went red on a Postgres pool test with a
+  15-second deadline that burned all 15 seconds; the same job passed on two
+  sibling branches off the same base, and the change is three string literals in
+  `apps/web`. The failed jobs were re-run on the same commit and went green. The
+  flaky test was **not** modified — weakening someone else's test to green your
+  own pull request is exactly the trade a deadline invites.
+- **No observation window was shortened.** This report is delivered at hour 48
+  with the window 1 h 56 min short, and says so, rather than being held back
+  until it could claim completion.
+- **An identification-confirmed record was not overwritten on a directive
+  alone.** The operator's name was changed only after the founder was asked
+  directly and confirmed it; the earlier spelling is kept as *superseded*, not
+  deleted.
