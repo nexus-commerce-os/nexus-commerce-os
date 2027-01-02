@@ -34,16 +34,27 @@ import type { ReactNode } from 'react';
  */
 export const PLACEHOLDERS = {
   /*
-   * CONFIRMED by the owner against official identification: no full stop after
-   * Md, and Sam rather than Sham. This is also the spelling the Loops account
-   * and the contact address already use, so all three now agree.
+   * CONFIRMED by the owner against official identification: "Md." WITH the full
+   * stop, and Sam rather than Sham.
+   *
+   * SUPERSEDED RECORD, 2 January 2027. This comment previously read "no full
+   * stop after Md", also on the owner's confirmation. Asked directly which form
+   * the identification itself carries -- because a W-8BEN has to match it --
+   * the owner confirmed the full stop and explicitly superseded the earlier
+   * form. The earlier form is recorded here as superseded rather than deleted,
+   * so the change is visible to anyone who reads this later. No signed
+   * historical record was altered.
+   *
+   * The Loops email footer still carries the unpunctuated form. It is an
+   * external account setting, so it is the owner's to change; until it is
+   * changed, the footer and these pages disagree by one character.
    *
    * The identification itself is not recorded anywhere in this repository, and
    * must not be -- the pages need the name, nothing else.
    *
    * HonestTotal is the public brand. This is the individual behind it.
    */
-  operator: 'Md Samsuzzaman',
+  operator: 'Md. Samsuzzaman',
   /*
    * Supplied by the owner. Rendered in postal order, smallest unit first.
    *
