@@ -88,6 +88,7 @@ export async function generationScoped<T>(
   name: string,
   generation: string | number | null,
   compute: () => Promise<T>,
+  precomputed?: (name: string, epoch: string) => Promise<T | undefined>,
 ): Promise<T> {
   /*
    * NOTHING LIVE, NOTHING TO CACHE. A null generation means the catalogue is
@@ -138,7 +139,51 @@ export async function generationScoped<T>(
   const pending = inFlight.get(url);
   if (pending !== undefined) return (await pending) as T;
 
-  const work = compute();
+  /*
+   * THE SECOND TIER, AND WHY IT IS HERE AND NOT AT THE CALL SITES.
+   *
+   * The Cache API above answers warm requests without touching D1. What it
+   * cannot answer is its own REFILL: it is per-colocation with a one-hour TTL,
+   * so every key is recomputed once an hour per colo whether anybody visits or
+   * not, and measured on production that -- not visitors -- is where the row
+   * budget went. Thirty consecutive requests added ZERO calls to the dearest
+   * query while its counter still climbed about six an hour on its own.
+   *
+   * So a refill reads a precomputed answer instead of recomputing one: two rows
+   * instead of 7,345, for the same bytes. `services/catalog`'s
+   * `writeReadModels` puts them there when the catalogue is published, keyed by
+   * the SAME epoch string this function keys its cache entry by -- so a row for
+   * a superseded epoch is unreachable rather than stale, exactly as the cache
+   * key already is.
+   *
+   * IT IS OPTIONAL AND IT IS ALLOWED TO ANSWER NOTHING. A caller that passes
+   * nothing computes, as before. A caller that passes a reader still computes
+   * when the table is absent, the epoch unsealed, the payload missing or the
+   * row too old. The whole tier is inside the same try/catch discipline as the
+   * first: an optimisation is not allowed to become a dependency.
+   */
+  /*
+   * THE PRECOMPUTED READ IS INSIDE THE SINGLE-FLIGHT WINDOW, not before it,
+   * and the first version of this had it the wrong way round.
+   *
+   * Registered after the D1 read, six concurrent renders all missed the cache,
+   * all found nothing in flight, and all made the same D1 read before any of
+   * them registered anything -- so the tier meant to cut reads multiplied them.
+   * Measured on the web suite: six concurrent cold renders cost 45 statements
+   * that way against 16 before the tier existed. Everything that can read the
+   * database has to be inside the window, not just the fallback.
+   */
+  const work = (async (): Promise<T> => {
+    if (precomputed !== undefined) {
+      try {
+        const stored = await precomputed(name, String(generation));
+        if (stored !== undefined) return stored;
+      } catch {
+        /* a precomputed answer that cannot be read is one that is not there */
+      }
+    }
+    return await compute();
+  })();
   inFlight.set(url, work);
   let value: T;
   try {
@@ -147,6 +192,19 @@ export async function generationScoped<T>(
     inFlight.delete(url);
   }
 
+  await store(cache, key, value);
+
+  return value;
+}
+
+/**
+ * Writes one entry, and never fails for it.
+ *
+ * Not being able to STORE is not a reason to fail: the value is already
+ * computed and correct. Values that do not serialise (a Map, a Date) land in
+ * the catch, which is why callers pass plain data.
+ */
+async function store(cache: Cache, key: Request, value: unknown): Promise<void> {
   try {
     await cache.put(
       key,
@@ -158,14 +216,8 @@ export async function generationScoped<T>(
       }),
     );
   } catch {
-    /*
-     * Not being able to STORE is not a reason to fail: the value is already
-     * computed and correct. Values that do not serialise (a Map, a Date)
-     * land here, which is why callers pass plain data.
-     */
+    /* see above */
   }
-
-  return value;
 }
 
 /** The Cache API is absent in some test runtimes; absent is not an error. */

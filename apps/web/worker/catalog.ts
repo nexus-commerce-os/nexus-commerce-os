@@ -42,6 +42,10 @@ import type {
 } from '../../../services/catalog/dist/public/read.js';
 import type { Money } from '../../../services/catalog/dist/money.js';
 import { generationScoped, generationScopedMap } from './catalog-cache.js';
+import {
+  READ_MODELS,
+  readReadModel,
+} from '../../../services/catalog/dist/publication/read-models.js';
 import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
 /*
  * The sort menu comes from the same module that builds the ORDER BY, so the
@@ -306,6 +310,31 @@ function listLimit(limit: number | undefined): number {
 function boundedOffset(value: number | undefined): number | undefined {
   if (value === undefined) return undefined;
   return Math.min(Math.max(0, Math.floor(value)), MAX_OFFSET);
+}
+
+/*
+ * THE SECOND CACHE TIER, BOUND TO THIS REQUEST'S DATABASE.
+ *
+ * `generationScoped` consults this only when the Cache API missed, which is
+ * the refill -- the thing the row budget was actually going on. See
+ * `services/catalog/src/publication/read-models.ts` for the measurement.
+ *
+ * NAMES NOT PRECOMPUTED COST NOTHING. The check against `READ_MODEL_NAMES` is
+ * local, so a key with no precomputed answer returns without touching D1 and
+ * the caller computes exactly as it did before. Without that check every
+ * refill of every un-precomputed key would pay a D1 read to learn there was
+ * nothing there -- a cost dressed as an optimisation.
+ */
+const READ_MODEL_NAMES: ReadonlySet<string> = new Set(READ_MODELS.map((model) => model.name));
+
+function precomputedReader(
+  db: D1Like,
+  now: Date,
+): <T>(name: string, epoch: string) => Promise<T | undefined> {
+  return async <T>(name: string, epoch: string): Promise<T | undefined> => {
+    if (!READ_MODEL_NAMES.has(name)) return undefined;
+    return await readReadModel<T>(db, epoch, name, now);
+  };
 }
 
 function queryFrom(url: URL): ListQuery {
@@ -662,6 +691,12 @@ export async function handleCatalogPage(
   const catalogue = new PublicCatalogue(env.CATALOG as unknown as D1Like, {
     pinGeneration: true,
   });
+  /*
+   * Built once per request, for the same reason the catalogue is: it closes
+   * over one database and one clock, and the clock is what bounds how old a
+   * precomputed answer may be.
+   */
+  const stored = precomputedReader(env.CATALOG as unknown as D1Like, new Date());
 
   try {
     if (categorySlug !== null) {
@@ -671,8 +706,13 @@ export async function handleCatalogPage(
     if (isFamilies) {
       const generation = await catalogue.cacheEpoch();
       const [families, summary] = await Promise.all([
-        generationScoped('families', generation, () => catalogue.families()),
-        generationScoped('summary', generation, () => catalogue.summary({ withWatchdog: false })),
+        generationScoped('families', generation, () => catalogue.families(), stored),
+        generationScoped(
+          'summary',
+          generation,
+          () => catalogue.summary({ withWatchdog: false }),
+          stored,
+        ),
       ]);
       /*
        * A catalogue with nothing in it falls through to the exported page,
@@ -726,7 +766,7 @@ export async function handleCatalogPage(
        * the history scan, not the LIMIT. Measured on production, the 24-row
        * call and the 250-row call both read about 7,344 rows.
        */
-      const pool = await dropPool(catalogue, dropsGeneration);
+      const pool = await dropPool(catalogue, dropsGeneration, stored);
       /*
        * THE FOLDING IS AN ORNAMENT AND MUST NOT COST THE PAGE.
        *
@@ -781,13 +821,23 @@ export async function handleCatalogPage(
        */
       const generation = await catalogue.cacheEpoch();
       const [summary, listed, categories] = await Promise.all([
-        generationScoped('summary', generation, () => catalogue.summary({ withWatchdog: false })),
+        generationScoped(
+          'summary',
+          generation,
+          () => catalogue.summary({ withWatchdog: false }),
+          stored,
+        ),
         /*
          * More than are shown, because variants are collapsed below and a
          * catalogue with six colours of one speaker would otherwise fill the
          * page with one product.
          */
-        generationScoped('home:list', generation, () => catalogue.list({ limit: 48, offset: 0 })),
+        generationScoped(
+          'home:list',
+          generation,
+          () => catalogue.list({ limit: 48, offset: 0 }),
+          stored,
+        ),
         /*
          * Ordered by how many products are in each, not alphabetically.
          * `categories()` sorts by name, and the home page took the first
@@ -819,13 +869,13 @@ export async function handleCatalogPage(
           listed.items.map((item) => item.productId),
         ),
       );
-      const drops = await verifiedDrops(catalogue, generation);
+      const drops = await verifiedDrops(catalogue, generation, stored);
       /*
        * SLICED, NOT ASKED AGAIN. `dropPool()` is the same statement with the
        * same ordering; see its comment for why the limit costs nothing and
        * where slicing and LIMIT can disagree.
        */
-      const dropRows = (await dropPool(catalogue, generation)).slice(0, 8);
+      const dropRows = (await dropPool(catalogue, generation, stored)).slice(0, 8);
       let dropImages: ReadonlyMap<string, string> = new Map();
       try {
         dropImages = await generationScopedMap('home:dropImages', generation, () =>
@@ -864,13 +914,26 @@ export async function handleCatalogPage(
       const [summary, listed, categories, brands, deliveredTotals, facets, families] =
         await Promise.all([
           // The rendered page shows counts, not the monitor's pulse.
-          generationScoped('summary', generation, () => catalogue.summary({ withWatchdog: false })),
-          generationScoped(`list:${signature}`, generation, () =>
-            catalogue.list({ ...query, limit: query.limit ?? 48 }),
+          generationScoped(
+            'summary',
+            generation,
+            () => catalogue.summary({ withWatchdog: false }),
+            stored,
+          ),
+          generationScoped(
+            `list:${signature}`,
+            generation,
+            () => catalogue.list({ ...query, limit: query.limit ?? 48 }),
+            stored,
           ),
           generationScoped('categories', generation, () => categoriesForDisplay(catalogue)),
-          generationScoped('brands', generation, () => catalogue.brands()),
-          generationScoped('deliveredTotals', generation, () => catalogue.deliveredTotals()),
+          generationScoped('brands', generation, () => catalogue.brands(), stored),
+          generationScoped(
+            'deliveredTotals',
+            generation,
+            () => catalogue.deliveredTotals(),
+            stored,
+          ),
           /*
            * The SAME query the listing ran. A sidebar counted under a
            * different predicate than the page beside it is worse than no
@@ -886,10 +949,15 @@ export async function handleCatalogPage(
            * caught the first version of this feature making an ornament
            * load-bearing.
            */
-          generationScoped(`facets:${signature}`, generation, () => catalogue.facets(query)).catch(
-            () => NO_FACETS,
+          generationScoped(
+            `facets:${signature}`,
+            generation,
+            () => catalogue.facets(query),
+            stored,
+          ).catch(() => NO_FACETS),
+          generationScoped('families', generation, () => catalogue.families(), stored).catch(
+            () => [],
           ),
-          generationScoped('families', generation, () => catalogue.families()).catch(() => []),
         ]);
       if (summary.products === 0 && (await exportedPageExists(request, env))) {
         return null;
@@ -911,7 +979,7 @@ export async function handleCatalogPage(
        * point: two rules for one claim is how a card and a page come to
        * disagree about whether we watched a price fall.
        */
-      const drops = await verifiedDrops(catalogue, generation);
+      const drops = await verifiedDrops(catalogue, generation, stored);
       return page(
         renderList({
           summary,
@@ -3286,8 +3354,14 @@ type PriceDropRow = Awaited<ReturnType<PublicCatalogue['priceDrops']>>[number];
 async function dropPool(
   catalogue: PublicCatalogue,
   generation: string | number | null,
+  stored?: <T>(name: string, epoch: string) => Promise<T | undefined>,
 ): Promise<readonly PriceDropRow[]> {
-  return await generationScoped('priceDrops:pool', generation, () => catalogue.priceDrops(250));
+  return await generationScoped(
+    'priceDrops:pool',
+    generation,
+    () => catalogue.priceDrops(250),
+    stored,
+  );
 }
 
 /**
@@ -3304,6 +3378,7 @@ async function dropPool(
 async function verifiedDrops(
   catalogue: PublicCatalogue,
   generation: string | number | null,
+  stored?: <T>(name: string, epoch: string) => Promise<T | undefined>,
 ): Promise<VerifiedDrops> {
   try {
     /*
@@ -3328,7 +3403,7 @@ async function verifiedDrops(
       string,
       { previousMinor: number; currentMinor: number; currency: string }
     >();
-    for (const drop of await dropPool(catalogue, generation)) {
+    for (const drop of await dropPool(catalogue, generation, stored)) {
       map.set(drop.slug, {
         previousMinor: drop.previousMinor,
         currentMinor: drop.currentMinor,

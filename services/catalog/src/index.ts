@@ -292,6 +292,22 @@ export {
   type PublishCatalogueResult,
   type PublishSkipReason,
 } from './automation/publish-catalogue';
+/*
+ * PRECOMPUTED READ MODELS. Exported from BOTH this file and `worker.ts`
+ * deliberately: esbuild resolves a name that only one of them exports to
+ * `undefined` rather than failing, so the Worker typechecks, dry-runs, deploys
+ * and then throws at the first call (INC-0001).
+ */
+export {
+  READ_MODELS,
+  READ_MODEL_MAX_AGE_MS,
+  readReadModel,
+  resetReadModelAvailability,
+  writeReadModels,
+  type ReadModelBuilder,
+  type ReadModelWriteResult,
+} from './publication/read-models';
+
 export {
   CatalogD1,
   productIdOf,

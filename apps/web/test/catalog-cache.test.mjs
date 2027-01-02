@@ -20,9 +20,15 @@ const { handleCatalogPage } = await import(
   pathToFileURL(join(packageRoot, '.worker-test', 'worker', 'catalog.js')).href
 );
 const catalogDist = pathToFileURL(resolve(packageRoot, '../../services/catalog/dist/index.js'));
-const { D1OfferStore, PublicCatalogue, importFeedArchive, publishCatalogue } = await import(
-  catalogDist.href
-);
+const {
+  D1OfferStore,
+  PublicCatalogue,
+  READ_MODELS,
+  READ_MODEL_MAX_AGE_MS,
+  importFeedArchive,
+  publishCatalogue,
+  resetReadModelAvailability,
+} = await import(catalogDist.href);
 const { buildFeed, gtin12, product, zipOf } = await import(
   pathToFileURL(resolve(packageRoot, '../../services/catalog/test/fixtures/synthetic-feed.mjs'))
     .href
@@ -133,6 +139,15 @@ const render = async (env, path = '/products') => {
 
 afterEach(() => {
   delete globalThis.caches;
+  /*
+   * The precomputed-read-model tier remembers, per isolate, that migration
+   * 0027's tables are absent -- which in a test process means per RUN, so
+   * whichever test rendered first would pay the one probe and every later test
+   * would pay nothing. A suite that asserts statement counts cannot depend on
+   * its own ordering, so the flag is cleared between tests and every test
+   * measures the same thing.
+   */
+  resetReadModelAvailability();
 });
 
 test('A SECOND VIEW COSTS A FRACTION OF THE FIRST', async () => {
@@ -524,6 +539,334 @@ test('TWO SIMULTANEOUS RENDERS DO NOT CORRUPT EACH OTHER', async () => {
 
   const third = await render({ CATALOG: db, ASSETS: assets() });
   assert.equal(third, a, 'what the race left in the cache is not what the page renders');
+});
+
+/*
+ * A CATALOGUE PUBLISHED JUST NOW, so the precomputed read models it writes are
+ * inside their freshness bound.
+ *
+ * `catalogueWith` publishes at a FIXED PAST DATE, which is right for every test
+ * that does not care: a fixed clock keeps slugs, prices and fingerprints
+ * reproducible. It also means the read models it writes are weeks old and the
+ * reader refuses them, so those tests measure the fallback path and are
+ * unaffected by any of this -- which is deliberate, and is why the statement
+ * ceilings elsewhere in this file did not move.
+ *
+ * These tests are about the tier itself, so they need a recent publication.
+ */
+async function freshCatalogue(n = 12) {
+  const now = new Date();
+  const at = now.toISOString();
+  const db = createSqliteD1(SCHEMA);
+  await db
+    .prepare(
+      "INSERT INTO catalog_merchant (id, name, network, relationship) VALUES ('nw','Northwind','test','approved')",
+    )
+    .run();
+  const rows = [];
+  for (let i = 0; i < n; i += 1) {
+    rows.push(
+      product({
+        id: `NW-${i + 1}`,
+        title: `Northwind Item ${i + 1}`,
+        price: `${(19 + i).toFixed(2)} USD`,
+        salePrice: '',
+        gtin: gtin12(String(10000000000 + i)),
+        mpn: `NW-MPN-${i + 1}`,
+        lastUpdated: at,
+        productType: i % 2 === 0 ? 'Home > Drinkware' : 'Home > Lighting',
+      }),
+    );
+  }
+  const imported = await importFeedArchive(zipOf(buildFeed(rows)), new D1OfferStore(db), {
+    merchantId: 'nw',
+    sourceFeed: 'test:shopping:0000',
+    now,
+  });
+  assert.equal(imported.applied, true, 'the fixture feed did not import');
+  const published = await publishCatalogue(db, { now });
+  assert.equal(published.counts.eligible, n, 'the fixture published the wrong number');
+  return { db, published, now };
+}
+
+/** Every precomputed row for an epoch, as the reader would find them. */
+async function readModelRows(db) {
+  const rows = await db
+    .prepare('SELECT epoch, name, payload, computed_at FROM catalog_generation_read_model')
+    .all();
+  return rows.results ?? [];
+}
+
+test('PUBLICATION WRITES THE EXPENSIVE ANSWERS, and seals them in one batch', async () => {
+  /*
+   * The writer's whole contract in one test: every registered name is written,
+   * the seal counts them, and the seal's count matches what is actually there.
+   * The count is the completeness assertion -- a payload lost after sealing is
+   * meant to be DETECTED rather than assumed away.
+   */
+  const { db, published } = await freshCatalogue();
+  assert.equal(published.readModels?.skipped, null, 'the writer reported a failure');
+  assert.equal(
+    published.readModels?.written,
+    READ_MODELS.length,
+    'not every registered read model was written',
+  );
+
+  const rows = await readModelRows(db);
+  assert.deepEqual(
+    rows.map((r) => r.name).sort(),
+    READ_MODELS.map((m) => m.name).sort(),
+    'the rows in the table are not the registered names',
+  );
+  const seal = await db
+    .prepare('SELECT epoch, count FROM catalog_generation_read_model_seal')
+    .all();
+  assert.equal(seal.results.length, 1, 'there is not exactly one seal');
+  assert.equal(seal.results[0].count, rows.length, 'the seal count disagrees with the payloads');
+  assert.ok(
+    rows.every((r) => r.epoch === seal.results[0].epoch),
+    'a payload is keyed to an epoch the seal does not cover',
+  );
+});
+
+test('NO PRECOMPUTED PAYLOAD CONTAINS RENDERED HTML', async () => {
+  /*
+   * The same rule the Cache API tier is built around, asserted of the second
+   * tier too rather than assumed to inherit it. Every page carries a
+   * per-response CSP nonce, so a stored page would serve one nonce to everyone
+   * for as long as the ROW lived -- and a row has no TTL at all, which makes
+   * this worse here than it would have been there.
+   */
+  const { db } = await freshCatalogue();
+  const rows = await readModelRows(db);
+  assert.ok(rows.length > 0, 'precondition: nothing was precomputed');
+  for (const row of rows) {
+    assert.doesNotMatch(
+      String(row.payload),
+      /<!DOCTYPE|<html|<script|nonce=/i,
+      `the ${row.name} payload contains rendered markup`,
+    );
+  }
+});
+
+test('A PRECOMPUTED PAGE IS THE SAME PAGE, byte for byte', async () => {
+  /*
+   * THE ASSERTION THAT MATTERS MOST. Everything else here is about cost; this
+   * is about whether the cheap answer is the SAME answer.
+   *
+   * Two renders of the same catalogue, one served from the precomputed rows and
+   * one with those rows deleted so every read computes live, compared byte for
+   * byte. If any builder in READ_MODELS produced a different shape than the
+   * call site it is named for -- a different limit, a different query, a Map
+   * where an array was expected, raw category names where labelled ones were --
+   * the pages differ and this fails. Two of them DID differ while this was
+   * being written, which is why the registry is shorter than it first was.
+   */
+  for (const path of ['/', '/products', '/price-drops']) {
+    const { db } = await freshCatalogue();
+
+    globalThis.caches = stubCache().api;
+    resetReadModelAvailability();
+    const fromStore = await render({ CATALOG: db, ASSETS: assets() }, path);
+
+    await db.prepare('DELETE FROM catalog_generation_read_model').run();
+    await db.prepare('DELETE FROM catalog_generation_read_model_seal').run();
+    globalThis.caches = stubCache().api;
+    resetReadModelAvailability();
+    const computed = await render({ CATALOG: db, ASSETS: assets() }, path);
+
+    assert.equal(
+      fromStore,
+      computed,
+      `${path} renders differently from precomputed rows than from a live read`,
+    );
+  }
+});
+
+test('A PRECOMPUTED RENDER READS FEWER STATEMENTS, measured not assumed', async () => {
+  /*
+   * The point of the whole tier, as a number. A cold render is what the Cache
+   * API cannot help with -- it is per-colo with a one-hour TTL, so every key is
+   * refilled once an hour per colo whether anybody visits or not, and measured
+   * on production that is where the row budget went.
+   */
+  const counts = {};
+  for (const path of ['/', '/products', '/price-drops']) {
+    const { db } = await freshCatalogue();
+
+    globalThis.caches = stubCache().api;
+    resetReadModelAvailability();
+    const withStore = counting(db);
+    await render({ CATALOG: withStore.db, ASSETS: assets() }, path);
+
+    await db.prepare('DELETE FROM catalog_generation_read_model').run();
+    await db.prepare('DELETE FROM catalog_generation_read_model_seal').run();
+    globalThis.caches = stubCache().api;
+    resetReadModelAvailability();
+    const without = counting(db);
+    await render({ CATALOG: without.db, ASSETS: assets() }, path);
+
+    counts[path] = [without.log.length, withStore.log.length];
+
+    /*
+     * STATEMENTS ARE A PROXY, AND ON ONE PATH THE PROXY SAYS NOTHING.
+     *
+     * /price-drops costs three statements either way -- epoch, then either the
+     * history CTE or a seal plus a payload. The statement COUNT is identical
+     * and the rows read are 7,345 against about two, which is the entire point
+     * and is invisible to this harness. Asserting "fewer statements" on every
+     * path would have been a true-looking assertion that fails on the path the
+     * work matters most on.
+     *
+     * So: the count must not INCREASE anywhere, and the expensive statements
+     * must not RUN anywhere. The second is the real assertion -- it names the
+     * SQL rather than counting it -- and it is the one a regression trips.
+     */
+    assert.ok(
+      withStore.log.length <= without.log.length,
+      `${path} costs more precomputed: ${withStore.log.length} vs ${without.log.length}`,
+    );
+    const expensive = withStore.log.filter(
+      (sql) =>
+        /WITH eff AS/.test(sql) ||
+        /SUM\(CASE WHEN COALESCE\(av\.in_stock/.test(sql) ||
+        /brand_ov\.normalised_value AS k/.test(sql),
+    );
+    assert.deepEqual(
+      expensive.map((sql) => sql.replace(/\s+/g, ' ').slice(0, 40)),
+      [],
+      `${path} still ran an aggregate that was precomputed for it`,
+    );
+
+    /* And the control must prove those statements were there to be removed. */
+    const expensiveBefore = without.log.filter(
+      (sql) =>
+        /WITH eff AS/.test(sql) ||
+        /SUM\(CASE WHEN COALESCE\(av\.in_stock/.test(sql) ||
+        /brand_ov\.normalised_value AS k/.test(sql),
+    );
+    assert.ok(
+      expensiveBefore.length > 0,
+      `precondition: ${path} ran no expensive aggregate even without the tier`,
+    );
+  }
+  console.log('    cold statements (computed, precomputed):', JSON.stringify(counts));
+});
+
+test('AN UNSEALED SET IS NOT READ, and costs one statement to find out', async () => {
+  /*
+   * A publication can be interrupted, and a reader that trusted payloads
+   * without a seal could assemble one page from two different pictures of the
+   * catalogue. The seal is written in the same batch as the payloads, so this
+   * state cannot arise by accident -- it is forced here, because "cannot arise"
+   * is a claim worth testing.
+   *
+   * The statement count is the second half: one probe answers for every name,
+   * not one probe per name. That cost seven extra reads per render before it
+   * was moved to the seal, which is an optimisation that charges money.
+   */
+  const { db } = await freshCatalogue();
+  await db.prepare('DELETE FROM catalog_generation_read_model_seal').run();
+
+  globalThis.caches = stubCache().api;
+  resetReadModelAvailability();
+  const unsealed = counting(db);
+  const page = await render({ CATALOG: unsealed.db, ASSETS: assets() }, '/products');
+
+  await db.prepare('DELETE FROM catalog_generation_read_model').run();
+  globalThis.caches = stubCache().api;
+  resetReadModelAvailability();
+  const none = counting(db);
+  const control = await render({ CATALOG: none.db, ASSETS: assets() }, '/products');
+
+  assert.equal(page, control, 'an unsealed set changed the page');
+  assert.equal(
+    unsealed.log.length,
+    none.log.length,
+    `unsealed payloads were read: ${unsealed.log.length} statements against ${none.log.length}`,
+  );
+});
+
+test('A SET OLDER THAN ITS BOUND IS NOT READ, even though the epoch still matches', async () => {
+  /*
+   * The epoch is meant to be sufficient on its own: it digests the generation,
+   * the newest import, the newest classification, every licence and every
+   * merchant. This is the bound on "meant to be". The tier this sits behind
+   * capped the same risk at an hour; a table has no TTL, so removing that cap
+   * silently would trade a measured cost for an unmeasured exposure.
+   *
+   * The epoch is deliberately NOT changed here -- only the clock -- so the row
+   * is refused for its age and nothing else.
+   */
+  const { db } = await freshCatalogue();
+  const old = new Date(Date.now() - (READ_MODEL_MAX_AGE_MS + 60_000)).toISOString();
+  await db.prepare('UPDATE catalog_generation_read_model_seal SET sealed_at = ?').bind(old).run();
+
+  globalThis.caches = stubCache().api;
+  resetReadModelAvailability();
+  const stale = await render({ CATALOG: db, ASSETS: assets() }, '/products');
+
+  await db.prepare('DELETE FROM catalog_generation_read_model').run();
+  await db.prepare('DELETE FROM catalog_generation_read_model_seal').run();
+  globalThis.caches = stubCache().api;
+  resetReadModelAvailability();
+  const computed = await render({ CATALOG: db, ASSETS: assets() }, '/products');
+
+  assert.equal(stale, computed, 'a set past its age bound was served');
+});
+
+test('A PUBLICATION STILL SUCCEEDS WHEN THE READ-MODEL TABLES ARE NOT THERE', async () => {
+  /*
+   * Applying migration 0027 is a separate act from deploying the code that
+   * uses it -- that was INC-0002 -- so there is a real window, and production
+   * is in it now, where this code is live and the tables are not.
+   *
+   * A live, correct catalogue with no precomputed answers is a working site. A
+   * publication rolled back because an optimisation could not be stored is not.
+   */
+  const withoutTables = SCHEMA.split('CREATE TABLE IF NOT EXISTS catalog_generation_read_model')[0];
+  const db = createSqliteD1(withoutTables);
+  await db
+    .prepare(
+      "INSERT INTO catalog_merchant (id, name, network, relationship) VALUES ('nw','Northwind','test','approved')",
+    )
+    .run();
+  const now = new Date();
+  const rows = [];
+  for (let i = 0; i < 6; i += 1) {
+    rows.push(
+      product({
+        id: `NW-${i + 1}`,
+        title: `Northwind Item ${i + 1}`,
+        price: `${(19 + i).toFixed(2)} USD`,
+        salePrice: '',
+        gtin: gtin12(String(10000000000 + i)),
+        mpn: `NW-MPN-${i + 1}`,
+        lastUpdated: now.toISOString(),
+        productType: 'Home > Drinkware',
+      }),
+    );
+  }
+  await importFeedArchive(zipOf(buildFeed(rows)), new D1OfferStore(db), {
+    merchantId: 'nw',
+    sourceFeed: 'test:shopping:0000',
+    now,
+  });
+
+  const published = await publishCatalogue(db, { now });
+  assert.equal(published.counts.eligible, 6, 'the publication did not publish');
+  assert.equal(published.generation, 1, 'the pointer did not move');
+  assert.ok(
+    (published.readModels?.skipped ?? '').length > 0,
+    'a missing table was not reported as a skip',
+  );
+  assert.equal(published.readModels?.written, 0, 'something was written with no table to write to');
+
+  /* And the site still renders, from live reads. */
+  globalThis.caches = stubCache().api;
+  resetReadModelAvailability();
+  const html = await render({ CATALOG: db, ASSETS: assets() }, '/products');
+  assert.match(html, /Northwind Item/, 'the catalogue did not render without the tables');
 });
 
 test('A BURST ONTO A COLD CACHE COMPUTES ONCE, not once per request', async () => {
