@@ -41,17 +41,27 @@ const CONTACT = 'support@honesttotal.com';
  * ADDRESS is a MAILING address, never a registered office: an individual has no
  * registered office, and calling it one would invent a company registration.
  *
- * SPELLING, AND AN UNRESOLVED CONFLICT. The founder's official identity,
- * supplied 2 January 2027, is "Md. Samsuzzaman" WITH a full stop, and that is
- * what this constant now holds. But `apps/web/src/app/legal/legal.tsx` on the
- * main lineage records the opposite, and records it as checked: "CONFIRMED by
- * the owner against official identification: no full stop after Md". Both
- * statements come from the owner and they disagree by one character.
+ * SPELLING. "Md. Samsuzzaman", WITH the full stop. Asked directly which form
+ * the official identification carries, the founder confirmed on 2 January 2027
+ * that it carries the full stop, and explicitly superseded the earlier
+ * unpunctuated form that `apps/web/src/app/legal/legal.tsx` on the main lineage
+ * had recorded as identification-checked. That record has been corrected to
+ * match rather than left to disagree; the earlier one is superseded, not
+ * erased, and no signed historical record was touched.
  *
- * This matters beyond typography: a W-8BEN has to match the name on the
- * identification, so the question is which form the identification itself
- * carries. Until the owner answers, this change is PREPARED AND HELD -- not
- * merged, not deployed, and no pull request opened.
+ * Two things outside this repository carry the same name and have to agree with
+ * it: the W-8BEN filed with an affiliate network, which must match the
+ * identification, and the physical-address block in the Loops email footer, an
+ * anti-spam requirement on every outbound message. The footer is an external
+ * account setting and therefore the founder's to change.
+ *
+ * EFFECTIVE is deliberately NOT moved. This page promises the date at the top
+ * changes with material changes, and one character of punctuation in the same
+ * individual's name is not one. Moving it would tell every reader the terms
+ * they agreed to had changed when they had not.
+ *
+ * This change is merged and deployed only after the recovery acceptance gate
+ * passes -- the production observation window is frozen and is not reset for it.
  */
 const OPERATOR = 'Md. Samsuzzaman';
 const ADDRESS = 'Self Help Building, Rural Development Academy, Sherpur, Bogura, Bangladesh';
