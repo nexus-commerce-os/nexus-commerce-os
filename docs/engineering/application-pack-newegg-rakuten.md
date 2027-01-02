@@ -117,9 +117,10 @@ Two clauses to carry in:
   including Value Added Tax (VAT) and company registration numbers and the
   like"*. A non-US publisher files a **W-8BEN** — the individual form, because
   there is no incorporated company behind the site, as its own terms page
-  states. **The tax form is the founder's to complete. I will not fill one.** **And the name on it must match the name on the
-  identification** — see the open question about the full stop in
-  `merchant-application-tracker.md` §0. Settle that before filing, not after.
+  states. **The tax form is the founder's to complete. I will not fill one.** **The name on it is now settled:
+  `Md. Samsuzzaman`, with the full stop** — the founder confirmed on 2 January
+  2027 that this is the form on the official identification, superseding the
+  earlier unpunctuated record (`merchant-application-tracker.md` §0).
 - **Feedback and analytics** are owned by the supplier — ordinary for a network,
   and worth knowing before agreeing.
 

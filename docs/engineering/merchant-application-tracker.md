@@ -31,39 +31,62 @@ partnership document:
 Note the **full stop after "Md"**. Every application pack and the UntilGone
 enquiry now carry this exact form; the placeholders are gone.
 
-### The full stop is an open question, and it is not typography
+### The full stop: confirmed, and how the conflict was closed
 
-Two owner statements disagree by one character, and both are on record.
+Two owner statements disagreed by one character and both were on record, so the
+question was put directly: which form appears on the official identification?
 
-- The directive of 2 January 2027 gives **"Md. Samsuzzaman"**, with the full
-  stop, and that is what every application document now carries.
-- `apps/web/src/app/legal/legal.tsx` says the opposite and says it was checked:
-  *"CONFIRMED by the owner against official identification: **no full stop after
-  Md**, and Sam rather than Sham. This is also the spelling the Loops account
-  and the contact address already use, so all three now agree."*
+**Answered 2 January 2027.** The founder confirmed that the identification
+carries the full stop, and explicitly superseded the earlier unpunctuated form.
+`Md Samsuzzaman` is a **superseded record**, not a mistaken one — it was
+confirmed in good faith at the time and is kept visible as superseded in
+`apps/web/src/app/legal/legal.tsx`, because deleting it would hide that the
+identity was ever restated. No signed historical record was altered.
 
-**A W-8BEN has to match the name on the identification**, so the question is
-which form the identification itself carries — and the Loops email footer, an
-anti-spam requirement on every outbound message, carries the unpunctuated form
-today. An identification-confirmed record is not something to overwrite on the
-strength of a directive that may simply have been typed in the ordinary way.
+`Md. Samsuzzaman` is therefore the single form for all six surfaces the founder
+named: privacy and terms, affiliate applications, tax and payment documentation,
+the Loops email footer, business correspondence, and this tracker.
 
-So: the application documents use the form the founder just gave, and the live
-legal pages are **prepared and held** on branch `fix/founder-name-legal-pages` —
-not merged, not deployed, **no pull request opened** — with the conflict written
-into the file. `legal.tsx` on main is deliberately untouched. One answer from
-the founder closes all of it.
+| surface | lineage / owner | state |
+| --- | --- | --- |
+| Application packs, both enquiries, this tracker | repo, docs | ✅ corrected |
+| `apps/web/src/app/legal/legal.tsx` | repo, main lineage | ✅ corrected, earlier form kept as superseded |
+| `privacy/page.tsx`, `terms/page.tsx` (×2) | repo, release lineage | ✅ corrected in branch, **deploys only after recovery acceptance** |
+| Live privacy and terms pages | production | ⬜ still render the unpunctuated form until that deploy |
+| W-8BEN, when a network asks for it | founder | ⬜ now determined: `Md. Samsuzzaman` |
+| Loops email footer | external account | ⬜ **founder's to change** — an anti-spam requirement on every outbound message, so until it is changed the footer and the legal pages disagree |
 
-**One discrepancy is open and it is on production, not in these documents.** The
-live privacy and terms pages render the operator as `Md Samsuzzaman`, without
-the full stop — in `apps/web/src/app/privacy/page.tsx`,
-`apps/web/src/app/terms/page.tsx` (twice) and `apps/web/src/app/legal/legal.tsx`
-on the main lineage. Bringing those into line is a **code change to live legal
-text**, which needs a deployment, and the observation window is frozen. It is
-prepared and not deployed. The same spelling is also configured in the Loops
-email footer, which is an external account setting and therefore the founder's
-to change; if one is corrected the other must be, or the legal page and every
-outbound email will disagree.
+The two repository corrections are **prepared, not deployed**. The production
+observation window stays frozen and is not reset for a punctuation fix; the
+release-lineage change is gated behind the recovery acceptance gate, as
+instructed. The `EFFECTIVE` date on both pages is deliberately unchanged — those
+pages promise the date moves with *material* changes, and this is not one.
+
+## 0b. Commercial status, stated exactly
+
+Corrected by the founder on 2 January 2027, and these are the figures to quote.
+My earlier framing understated one of them.
+
+| quantity | value |
+| --- | --- |
+| Approved merchants today | **1 — Soundcore** |
+| Additional merchants approved | 0 |
+| Applications prepared | **3** (UntilGone/CJ, Target/Impact, Newegg/Rakuten) |
+| Applications submitted | 0 |
+| Verified multi-merchant product comparisons | **0** |
+| Can affiliate revenue be earned today? | **Yes, through Soundcore.** Further merchant approval is *not* a prerequisite. |
+
+The last row corrects something I wrote: I had said the first verified
+commission waits on merchant approval. It does not. Soundcore is approved, its
+links are live, and the checkpoint measured the affiliate path intact — one
+offsite offer link carrying `rel="sponsored nofollow noopener"`, with the `/go/`
+redirect off, as required. What waits on a second merchant is **comparison**,
+not revenue: with one merchant there is nothing to compare a price against, and
+that is why the comparison figure is honestly 0 rather than 1.
+
+One limitation stays attached to Soundcore and is not a blocker to earning: its
+feed carries no verified US shipping cost (measured 0 of 228 offers), so no
+delivered-total or "lowest all-in price" claim may be made from it.
 
 ## 1. Our side of the join, measured not assumed
 
@@ -220,6 +243,14 @@ links"*, which is exactly the silent link rewriting this site must never do.
 
 ## 9. Change log
 
+- **2027-01-02, identity confirmed** — the founder confirmed that the official
+  identification carries the full stop and explicitly superseded `Md
+  Samsuzzaman`. All six named surfaces reconciled or assigned an owner (§0). The
+  two repository corrections are prepared and gated behind the recovery
+  acceptance gate; the Loops footer is the founder's. Commercial status
+  corrected by the founder and recorded in §0b: **1 approved merchant
+  (Soundcore), 0 additional, 3 prepared, 0 verified comparisons, and revenue is
+  already earnable today.**
 - **2027-01-02, later** — fill-ready application packs written for Target and
   Newegg. Target's FAQ answers the outside-US question: *"we accept partners and
   associates from anywhere in the world, as long as Impact Radius supports your

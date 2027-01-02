@@ -80,7 +80,7 @@ invented percentage.
 | --- | --- |
 | Sign up with | **Email** — not Apple, not Google. See §4: the email choice decides whether a deploy is needed. |
 | Email | **an `@honesttotal.com` address** — see §4. |
-| First / Last name | **Md. Samsuzzaman** — first `Md.`, last `Samsuzzaman`. If the form rejects a full stop in the first-name field, enter `Md` there and raise it with support rather than dropping the honorific. |
+| First / Last name | **Md. Samsuzzaman** — first `Md.`, last `Samsuzzaman`. Confirmed 2 January 2027 as the form on the official identification, so the payee name and the W-8BEN name agree. If the form rejects a full stop in the first-name field, enter `Md` there and raise it with support rather than dropping the honorific — do not let a field validator silently change the legal name. |
 | Mobile number + region | founder's own *(placeholder: `[PHONE]`)*. **A verification code is sent to it** — this step cannot be completed by anyone but the founder. |
 | Country | Bangladesh — the operator's real country. Pre-filled from IP; check it. |
 | Timezone | Asia/Dhaka |
@@ -188,9 +188,10 @@ Reading these before pressing submit is the point of the pack.
   operator files a **W-8BEN** — the individual form, because there is no
   company — and not a W-9 and not a W-8BEN-E. This must match the "Operating
   as" answer in §3. **The tax form is the founder's to complete. I will not
-  fill one.** **And the name on it must match the name on the
-  identification** — see the open question about the full stop in
-  `merchant-application-tracker.md` §0. Settle that before filing, not after.
+  fill one.** **The name on it is now settled:
+  `Md. Samsuzzaman`, with the full stop** — the founder confirmed on 2 January
+  2027 that this is the form on the official identification, superseding the
+  earlier unpunctuated record (`merchant-application-tracker.md` §0).
 
 ## 7. After approval — the four questions that decide integration
 

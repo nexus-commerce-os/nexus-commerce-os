@@ -278,7 +278,7 @@ Nothing else about it is worth recording until that exists.
 | | Ready to send? | What blocks it |
 |---|---|---|
 | **B — UntilGone (CJ)** | **Materially ready.** Network, advertiser id and terms all verified; zero integration cost | one clause to raise; zero measured overlap today |
-| **A — Target (Impact)** | **Ready to apply, not ready to rely on** | GTIN unconfirmed; W-9 vs W-8 unresolved; new Impact verifier needed |
+| **A — Target (Impact)** | **Ready to apply, not ready to rely on** | GTIN unconfirmed; tax form settled (W-8BEN, `Md. Samsuzzaman`, 2 Jan 2027); new Impact verifier needed |
 | **C — Newegg** | **NOT READY** | no verified application URL and no verified network |
 
 Nothing here has been submitted, no account has been created, and no programme
