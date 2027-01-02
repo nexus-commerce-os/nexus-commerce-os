@@ -25,6 +25,16 @@ import {
   type WaitlistStore,
 } from '../src/lib/waitlist-contract';
 import { handleCatalogApi, handleCatalogPage, handleOutboundClick } from './catalog';
+/*
+ * DEEP PATHS, NOT THE BARREL, exactly as `worker/catalog.ts` imports them. The
+ * package's `index.ts` exports `PostgresOfferStore`, which imports `pg`, which
+ * needs Node sockets -- importing the barrel here would bundle a database
+ * driver into an edge script that can never use it. That is the whole reason
+ * `services/catalog/src/worker.ts` exists as a second entry point.
+ */
+import { refreshReadModels } from '../../../services/catalog/dist/publication/read-models.js';
+import { PublicCatalogue } from '../../../services/catalog/dist/public/read.js';
+import type { D1Like } from '../../../services/catalog/dist/store/d1/d1-client.js';
 import { handleSitemap } from './sitemap';
 import { handleProductImage } from './image';
 
@@ -521,4 +531,60 @@ export default {
 
     return serveAsset(request, env);
   },
+
+  /*
+   * THE PRECOMPUTED ANSWERS, SEALED ON A SCHEDULE.
+   *
+   * WHY THIS IS HERE AND NOT IN THE PUBLISHER, which is the first question to
+   * ask of it. The publisher is `honesttotal-catalog-runner`, cron
+   * `17 2,14 * * *`, built from the MAIN lineage -- and main's
+   * `PublicCatalogue` has no `cacheEpoch`, no `priceDrops`, no `facets`, no
+   * `families` and no `deliveredTotals`. Its `src/public/read.ts` is about
+   * 2,479 lines behind this lineage's, because main owns retrieval,
+   * publication and the watchdog while this lineage owns reading. The
+   * read-model builders cannot compile there, and porting the whole read layer
+   * into the lineage that runs the publisher is a far larger change than the
+   * saving is worth.
+   *
+   * So the Worker that READS these answers is the Worker that writes them, and
+   * it writes them on its own schedule rather than inside a customer request.
+   * `publishCatalogue` still seals on its success path for any deployment where
+   * both live together; this handler is what makes the epoch current on THIS
+   * one. The distinction that matters is not "publication" versus "cron" but
+   * "out of the request path", and both of these are out of it.
+   *
+   * IT IS NOT A SECOND PUBLISHER. It retrieves nothing, imports nothing,
+   * publishes nothing and moves no pointer. It computes answers about the
+   * catalogue that is already live and stores them under the epoch that is
+   * already current -- nine rows, bounded, and it deletes the epochs nobody can
+   * reach any more.
+   */
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (env.CATALOG === undefined) return;
+    ctx.waitUntil(sealReadModels(env.CATALOG as unknown as D1Like));
+  },
 };
+
+/**
+ * Seals the live epoch's answers, and never throws at the runtime.
+ *
+ * A cron handler that throws is a Cloudflare error event and an alert, and
+ * there is nothing here worth waking anybody for: a set that was not written is
+ * a slower page, not a wrong one. Every failure is logged and swallowed, which
+ * is the same contract `refreshReadModels` already keeps internally -- this is
+ * the belt for its braces, because a handler is the one place a rejected
+ * promise becomes somebody else's problem.
+ */
+async function sealReadModels(db: D1Like): Promise<void> {
+  try {
+    const result = await refreshReadModels(db, new PublicCatalogue(db), new Date(), {
+      maxDeletes: 200,
+    });
+    console.log(
+      `read models: epoch=${result.epoch ?? 'none'} written=${result.written} ` +
+        `deleted=${result.deleted} skipped=${result.skipped ?? 'none'}`,
+    );
+  } catch (error) {
+    console.warn(`read-model seal failed: ${error instanceof Error ? error.message : 'unknown'}`);
+  }
+}

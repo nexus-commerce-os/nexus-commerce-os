@@ -87,3 +87,19 @@ id = "12a90ce4e895472399c8cd741e5623ad"
 binding = "CATALOG"
 database_name = "honesttotal-catalog-prod"
 database_id = "26b88f39-a560-4e31-97be-db48faee97cb"
+
+# THE PRECOMPUTED ANSWERS, REFRESHED OFF THE REQUEST PATH.
+#
+# Four times a day, twenty minutes past, offset from the publisher's `17 2,14`
+# so the two never start in the same minute. The cache epoch digests the newest
+# import run, so the publisher's cycle mints a new epoch TWICE a day whether or
+# not it publishes anything -- measured on production: of the last six cycles,
+# four skipped as `catalogue_unchanged`. Four refreshes cover both of those
+# within a few hours and leave room for one to be missed inside the 26-hour
+# freshness bound.
+#
+# COST: nine rows written a run, at most nine more deleted -- about 0.06% of the
+# 100,000-row daily write allowance. It reads one row when the epoch is already
+# sealed, which is most runs.
+[triggers]
+crons = ["20 1,7,13,19 * * *"]
