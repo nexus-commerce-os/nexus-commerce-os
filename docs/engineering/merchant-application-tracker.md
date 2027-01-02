@@ -57,11 +57,27 @@ the Loops email footer, business correspondence, and this tracker.
 | Loops email footer | external account | ⬜ **founder's to change** — an anti-spam requirement on every outbound message, so until it is changed the footer and the legal pages disagree |
 
 **Merge authorised by the founder on 2 January 2027, for after the gate only.**
-Both corrections are PR #323 (release lineage, privacy and terms) and PR #324
-(main lineage, the identity record). They merge when, and only when, the
-recovery acceptance gate passes — not before, and the observation window is not
-shortened to reach it. Mandatory CI stands: neither merges on a red `ci-gate`,
-and no check is bypassed to make that happen.
+Three pull requests, all `ci-gate` green and `MERGEABLE`/`CLEAN` as of 04:0xZ:
+
+| PR | base | what it carries |
+| --- | --- | --- |
+| #322 | `main` | these documents — the packs, the enquiries, this tracker |
+| #323 | `release/product-catalog` | privacy and terms, three string literals |
+| #324 | `main` | `legal.tsx`, the identity record |
+
+They merge when, and only when, the recovery acceptance gate passes — not
+before, and the observation window is not shortened to reach it. Mandatory CI
+stands: none merges on a red `ci-gate`, and no check is bypassed to make that
+happen.
+
+**Two mechanical notes for whoever runs the merges, me included.** Both shipping
+branches are protected with `strict: true`, so the moment #322 or #324 lands on
+`main` the other goes BEHIND and has to be brought up to date and re-run before
+it can merge — that is the protection working, not a failure, and the answer is
+`gh pr update-branch`, never `--admin`. And merging is not deploying: `#323`
+changes the live legal text only once `deploy-web.yml` is dispatched, which
+needs the founder's own approval and carries a ten-minute wait timer. That
+deploy is a separate decision and is not covered by this authorisation.
 
 The two repository corrections are **prepared, not deployed**. The production
 observation window stays frozen and is not reset for a punctuation fix; the
