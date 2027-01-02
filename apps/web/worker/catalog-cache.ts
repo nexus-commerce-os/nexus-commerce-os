@@ -88,7 +88,15 @@ export async function generationScoped<T>(
   name: string,
   generation: string | number | null,
   compute: () => Promise<T>,
-  precomputed?: (name: string, epoch: string) => Promise<T | undefined>,
+  /*
+   * `NoInfer` because the reader is generic -- it returns whatever the caller
+   * asks for -- and without it TypeScript tries to infer T from BOTH this
+   * parameter and `compute`, lands on `unknown` from the generic signature,
+   * and every call site loses its type. T comes from `compute` alone. CI
+   * caught this; a local eslint run did not, because it is a type error and
+   * not a lint one.
+   */
+  precomputed?: (name: string, epoch: string) => Promise<NoInfer<T> | undefined>,
 ): Promise<T> {
   /*
    * NOTHING LIVE, NOTHING TO CACHE. A null generation means the catalogue is
