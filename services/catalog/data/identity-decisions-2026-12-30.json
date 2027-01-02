@@ -1,0 +1,62 @@
+{
+  "dossier": "docs/engineering/identity-dossiers-2026-12-30.md",
+  "approvedBy": "founder@identity-dossiers-2026-12-30",
+  "approvedAt": "2026-12-30T00:00:00.000Z",
+  "note": "Six dossiers, individually decided. Four merges, one alias-only, one left unresolved. The survivor in every merge is the identity whose slug is live in the current generation; each was re-read from production on 2027-01-01 rather than taken from this file, and the plan refuses any pair where the direction does not match what is published.",
+  "decisions": [
+    {
+      "sku": "A3875Z11",
+      "class": "A",
+      "merge": true,
+      "survivor": "gtin:00194644317744",
+      "retiring": "gtin:00194644274511",
+      "evidence": "one merchant SKU A3875Z11 carried both GTINs across consecutive imports; the retiring identity was never published, so no URL has ever existed for it. Dossier 1, class A.",
+      "publicImpact": "none, ever"
+    },
+    {
+      "sku": "A3875Z31",
+      "class": "A",
+      "merge": true,
+      "survivor": "gtin:00194644274542",
+      "retiring": "gtin:00194644317812",
+      "evidence": "one merchant SKU A3875Z31 carried both GTINs across consecutive imports; the retiring identity was never published. The SKU distinguishes this colourway from A3875Z11 independently of the title. Dossier 2, class A.",
+      "publicImpact": "none, ever"
+    },
+    {
+      "sku": "A3949062",
+      "class": "B",
+      "merge": true,
+      "survivor": "gtin:00194644035815",
+      "retiring": "gtin:00194644296049",
+      "evidence": "one merchant SKU A3949062 carried both GTINs; both identities have been public, so the retiring slug is a genuine 404 today and is recorded here as a stage 3 redirect target. Dossier 3, class B.",
+      "publicImpact": "one URL currently 404"
+    },
+    {
+      "sku": "A3949052",
+      "class": "B",
+      "merge": true,
+      "survivor": "gtin:00194644035822",
+      "retiring": "gtin:00194644295936",
+      "evidence": "one merchant SKU A3949052 carried both GTINs; both identities have been public, so the retiring slug is a genuine 404 today. Dossier 4, class B.",
+      "publicImpact": "one URL currently 404"
+    },
+    {
+      "sku": "A17631A1",
+      "class": "C",
+      "merge": false,
+      "survivor": null,
+      "retiring": null,
+      "evidence": "the product itself is withdrawn. Measured in production on 2027-01-01: NEITHER gtin:00194644251307 nor gtin:00194644318154 is published in the live generation, so there is no redirect target and nothing to preserve. The dossier's alias-only decision is not a preference here, it is the only available outcome, and the plan reaches it independently by refusing any merge whose survivor is not published.",
+      "publicImpact": "none; the product is gone"
+    },
+    {
+      "sku": "A3102016",
+      "class": "C",
+      "merge": false,
+      "survivor": null,
+      "retiring": null,
+      "evidence": "QUARANTINED. The two GTINs have different GS1 company prefixes (0084806... against 0019464...), which is a different manufacturer's number range and not a digit change. Measured in production on 2027-01-01: only gtin:00848061070804 exists as a product at all; 848061227364 has no row, so there is not even a second identity to merge. Left unresolved on purpose.",
+      "publicImpact": "none, ever"
+    }
+  ]
+}

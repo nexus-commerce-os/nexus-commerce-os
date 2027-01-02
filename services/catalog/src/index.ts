@@ -495,3 +495,20 @@ export {
   type CommissionReport,
   type CommissionTotals,
 } from './retrieval/cj-commission';
+
+/*
+ * Identity registry, STAGE 2: filling the tables 0025 created. Planning reads
+ * and never writes, so the plan can be reviewed against production without
+ * having changed it; applying refuses the whole batch if any URL would move.
+ */
+export {
+  applyIdentityStage2,
+  planIdentityStage2,
+  type ApplyResult,
+  type ApprovedMerge,
+  type PlannedAlias,
+  type PlannedMerge,
+  type Refusal,
+  type Stage2Input,
+  type Stage2Plan,
+} from './identity/stage2';
