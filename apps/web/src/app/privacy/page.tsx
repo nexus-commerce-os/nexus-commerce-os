@@ -42,8 +42,30 @@ const CONTACT = 'privacy@honesttotal.com';
  * ADDRESS is a MAILING address, not a registered office -- an individual has no
  * registered office, and describing it as one would invent a company
  * registration that does not exist.
+ *
+ * SPELLING. "Md. Samsuzzaman", WITH the full stop. Asked directly which form
+ * the official identification carries, the founder confirmed on 2 January 2027
+ * that it carries the full stop, and explicitly superseded the earlier
+ * unpunctuated form that `apps/web/src/app/legal/legal.tsx` on the main lineage
+ * had recorded as identification-checked. That record has been corrected to
+ * match rather than left to disagree; the earlier one is superseded, not
+ * erased, and no signed historical record was touched.
+ *
+ * Two things outside this repository carry the same name and have to agree with
+ * it: the W-8BEN filed with an affiliate network, which must match the
+ * identification, and the physical-address block in the Loops email footer, an
+ * anti-spam requirement on every outbound message. The footer is an external
+ * account setting and therefore the founder's to change.
+ *
+ * EFFECTIVE is deliberately NOT moved. This page promises the date at the top
+ * changes with material changes, and one character of punctuation in the same
+ * individual's name is not one. Moving it would tell every reader the terms
+ * they agreed to had changed when they had not.
+ *
+ * This change is merged and deployed only after the recovery acceptance gate
+ * passes -- the production observation window is frozen and is not reset for it.
  */
-const OPERATOR = 'Md Samsuzzaman';
+const OPERATOR = 'Md. Samsuzzaman';
 const ADDRESS = 'Self Help Building, Rural Development Academy, Sherpur, Bogura, Bangladesh';
 const EFFECTIVE = '20 November 2026';
 
