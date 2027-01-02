@@ -726,9 +726,7 @@ export async function handleCatalogPage(
        * the history scan, not the LIMIT. Measured on production, the 24-row
        * call and the 250-row call both read about 7,344 rows.
        */
-      const dropPool = await generationScoped('priceDrops:pool', dropsGeneration, () =>
-        catalogue.priceDrops(250),
-      );
+      const pool = await dropPool(catalogue, dropsGeneration);
       /*
        * THE FOLDING IS AN ORNAMENT AND MUST NOT COST THE PAGE.
        *
@@ -746,7 +744,7 @@ export async function handleCatalogPage(
         dropFamilies = await generationScopedMap('priceDrops:families', dropsGeneration, () =>
           catalogue.classifications(
             'family',
-            dropPool.map((drop) => drop.productId),
+            pool.map((drop) => drop.productId),
           ),
         );
       } catch {
@@ -759,7 +757,7 @@ export async function handleCatalogPage(
        * An empty map is therefore the safe answer above: every product
        * becomes its own family and nothing is folded that should not be.
        */
-      const drops = oneOfEachFamily(dropPool, dropFamilies, 24);
+      const drops = oneOfEachFamily(pool, dropFamilies, 24);
       /*
        * One query for the whole page, after the drops are known: the slugs
        * are not knowable before. A failure here costs the photographs and not
@@ -822,9 +820,12 @@ export async function handleCatalogPage(
         ),
       );
       const drops = await verifiedDrops(catalogue, generation);
-      const dropRows = await generationScoped('home:drops8', generation, () =>
-        catalogue.priceDrops(8),
-      );
+      /*
+       * SLICED, NOT ASKED AGAIN. `dropPool()` is the same statement with the
+       * same ordering; see its comment for why the limit costs nothing and
+       * where slicing and LIMIT can disagree.
+       */
+      const dropRows = (await dropPool(catalogue, generation)).slice(0, 8);
       let dropImages: ReadonlyMap<string, string> = new Map();
       try {
         dropImages = await generationScopedMap('home:dropImages', generation, () =>
@@ -3251,12 +3252,54 @@ function productImage(
 }
 
 /**
+ * THE DROPS, READ ONCE PER EPOCH AND SHARED BY EVERY SURFACE THAT WANTS THEM.
+ *
+ * WHY THIS EXISTS, with the measurement that forced it. PR #307 cached this
+ * query and the cache WORKS: on 2027-01-02, thirty consecutive production
+ * requests -- twelve to /price-drops, twelve to /, six to /products -- added
+ * exactly ZERO calls to it (`d1 insights` count 140 before, 140 after). So the
+ * 140 calls a day are not visitors, and the next person to look at this should
+ * not go hunting for an uncached call site: there are none.
+ *
+ * They are the cache REFILLING. The Cache API is per-colocation and the entry
+ * lives an hour, so each distinct KEY costs one computation per hour per colo
+ * that serves traffic, whether anybody visits or not. Counted at the close of
+ * the observation window that is about six an hour -- and there were exactly
+ * THREE keys over this one query: `priceDrops:pool` (limit 250) for
+ * /price-drops, `verifiedDrops` (limit 250 again, same rows, different shape)
+ * for the badges, and `home:drops8` (limit 8) for the strip. Three keys, three
+ * refills, for one answer.
+ *
+ * The limit does not change the cost -- the statement's price is the history
+ * scan, not the LIMIT, measured at ~7,345 rows either way -- so asking for 250
+ * once and slicing is strictly cheaper than asking twice.
+ *
+ * ORDERING, and the one case where slicing is not identical to asking. The
+ * statement orders by `(peak - latest) / peak DESC, title`, so the first eight
+ * rows of 250 are the same eight rows LIMIT 8 returns, with one exception:
+ * products tied on BOTH the ratio and the title. SQLite picks among exact ties
+ * arbitrarily, so the old spelling picked arbitrarily too -- neither is more
+ * correct than the other, and this is recorded rather than claimed away.
+ */
+type PriceDropRow = Awaited<ReturnType<PublicCatalogue['priceDrops']>>[number];
+
+async function dropPool(
+  catalogue: PublicCatalogue,
+  generation: string | number | null,
+): Promise<readonly PriceDropRow[]> {
+  return await generationScoped('priceDrops:pool', generation, () => catalogue.priceDrops(250));
+}
+
+/**
  * The verified drops, keyed by slug, for marking the cards on one page.
  *
  * Capped, because this is decoration on a listing and not the listing: if a
  * product's drop is past the cap it simply shows no badge, which is a missing
  * ornament rather than a wrong statement. The /price-drops page is where the
  * full set is answered for.
+ *
+ * The rows come from `dropPool()` now rather than a second query of its own.
+ * The cap is unchanged at 250 and so is every figure in the map.
  */
 async function verifiedDrops(
   catalogue: PublicCatalogue,
@@ -3281,20 +3324,18 @@ async function verifiedDrops(
      * actual fix. A third caller cannot now forget, which is exactly what
      * the second one did.
      */
-    return await generationScopedMap('verifiedDrops', generation, async () => {
-      const map = new Map<
-        string,
-        { previousMinor: number; currentMinor: number; currency: string }
-      >();
-      for (const drop of await catalogue.priceDrops(250)) {
-        map.set(drop.slug, {
-          previousMinor: drop.previousMinor,
-          currentMinor: drop.currentMinor,
-          currency: drop.currency,
-        });
-      }
-      return map;
-    });
+    const map = new Map<
+      string,
+      { previousMinor: number; currentMinor: number; currency: string }
+    >();
+    for (const drop of await dropPool(catalogue, generation)) {
+      map.set(drop.slug, {
+        previousMinor: drop.previousMinor,
+        currentMinor: drop.currentMinor,
+        currency: drop.currency,
+      });
+    }
+    return map;
   } catch {
     /*
      * A BADGE IS NOT WORTH A PAGE. The listing above it is already read and

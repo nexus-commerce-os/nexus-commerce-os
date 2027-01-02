@@ -350,6 +350,13 @@ test('EVERY PAGE THAT WENT 503 IN THE OUTAGE IS CACHED', async () => {
      * below are the maxima of those. Raising either is allowed; it just has
      * to be deliberate and visible.
      *
+     * Re-measured 2027-01-02, after the three drops cache keys became one:
+     * / is 10 cold, one statement cheaper, because the home page no longer
+     * asks priceDrops() a second time for its strip. The CEILINGS are
+     * unchanged -- they are /products' numbers, and /products did not move --
+     * so this is recorded rather than banked. Lowering the ceiling to 10
+     * would be lowering it to a figure this route does not set.
+     *
      * The tightening is PR #284's, which made the same cost argument about
      * the same facet before this branch existed.
      */
@@ -519,6 +526,53 @@ test('TWO SIMULTANEOUS RENDERS DO NOT CORRUPT EACH OTHER', async () => {
   assert.equal(third, a, 'what the race left in the cache is not what the page renders');
 });
 
+test('A BURST ONTO A COLD CACHE COMPUTES ONCE, not once per request', async () => {
+  /*
+   * WHAT THIS IS ABOUT, and why a cache alone did not cover it.
+   *
+   * An entry expires at an instant, not gradually, so everything in flight at
+   * that instant misses together -- and before this, each of those misses ran
+   * the full read on its own and then all of them stored the same answer. The
+   * dearest read on this site costs about 7,345 rows, measured, so a burst of
+   * crawler requests arriving in one second after an expiry paid for the whole
+   * burst.
+   *
+   * The assertion is deliberately NOT "exactly one computation". It is that
+   * six concurrent cold renders cost materially less than six serial ones,
+   * with the floor being the one statement each render must make on its own
+   * account: `cacheEpoch()` mints the key and therefore can never come from
+   * behind it. Six renders can never cost fewer than six.
+   *
+   * AND IT ONLY HOLDS INSIDE ONE ISOLATE. Two isolates or two colocations
+   * still compute separately and nothing here pretends otherwise; a Durable
+   * Object would coordinate them and this project is on the free tier on
+   * purpose. So: a real reduction with a named ceiling.
+   */
+  const base = await catalogueWith(12);
+  await withADrop(base, { offerIndex: 1 });
+
+  /* What ONE cold render costs, measured rather than assumed. */
+  globalThis.caches = stubCache().api;
+  const alone = counting(base);
+  await render({ CATALOG: alone.db, ASSETS: assets() }, '/');
+  const one = alone.log.length;
+
+  /* Six at once, onto a cache that starts empty. */
+  globalThis.caches = stubCache().api;
+  const burst = counting(base);
+  await Promise.all(
+    Array.from({ length: 6 }, () => render({ CATALOG: burst.db, ASSETS: assets() }, '/')),
+  );
+  const six = burst.log.length;
+
+  console.log(`    cold render: 1 request = ${one} statements, 6 at once = ${six}`);
+  assert.ok(six >= 6, `precondition: six renders must each read the epoch, got ${six}`);
+  assert.ok(
+    six < one * 2,
+    `a burst still pays per request: ${six} statements for six renders, ${one} for one`,
+  );
+});
+
 test('A SEARCH PHRASE IS FOLDED ONTO ONE KEY, and a huge one is capped', async () => {
   /*
    * Every distinct `?q=` is a guaranteed miss at full price, so the spellings
@@ -618,41 +672,79 @@ async function withADrop(
   return offerId;
 }
 
-test('TWO LIMITS OF ONE QUERY ARE TWO ENTRIES, not one that overwrites the other', async () => {
+test('ONE QUERY IS ONE ENTRY, and the strip is a slice of it rather than a second ask', async () => {
   /*
-   * THE RISK THIS FIX INTRODUCES, and the only genuinely new one.
+   * THIS TEST REPLACES ITS OWN OPPOSITE, and the reason is measured.
    *
-   * The home page asks priceDrops() twice with DIFFERENT limits: 250, for
-   * the badge map that tells each card whether its price fell, and 8, for
-   * the strip at the top. Caching them was the fix; caching them under one
-   * key would be a bug that looks like a fix — the badges would be capped at
-   * 8 products, or the strip would try to render 250.
+   * It used to read "TWO LIMITS OF ONE QUERY ARE TWO ENTRIES" and it was
+   * right at the time: the home page asked priceDrops() twice, at 250 for the
+   * badge map and 8 for the strip, and caching both under one key would have
+   * capped the badges at 8 or handed the strip 250. That was a real bug and
+   * the test stopped it.
    *
-   * They are separate keys, and this fails if anyone merges them.
+   * What changed is what the cache costs. The Cache API is per-colocation and
+   * an entry lives an hour, so each distinct KEY is refilled once an hour per
+   * colo whether or not anyone visits. Measured on production 2027-01-02:
+   * thirty consecutive requests added ZERO calls to this query (insights count
+   * 140 before, 140 after) while the count still climbed about six an hour on
+   * its own — three keys over one query, refilling. The keys were the cost.
+   *
+   * So there is ONE key now, asked at 250, and the strip is `.slice(0, 8)` of
+   * it. The old hazard has not gone away; it has moved, so the assertions move
+   * with it. A single key is only correct while the badges are NOT capped at
+   * the strip's length, and that is what the second half of this test pins.
    */
   const db = await catalogueWith(12);
-  await withADrop(db, { offerIndex: 1 });
-  await withADrop(db, { offerIndex: 2, from: 8800, to: 2200 });
+  /* Ten dropped products, which is more than the strip's eight. */
+  for (let i = 1; i <= 10; i += 1) {
+    await withADrop(db, { offerIndex: i, from: 8800 + i * 100, to: 2200 });
+  }
   const cache = stubCache();
   globalThis.caches = cache.api;
 
-  await render({ CATALOG: db, ASSETS: assets() }, '/');
+  const html = await render({ CATALOG: db, ASSETS: assets() }, '/');
   /* Decoded, because the key is a URL and the colon arrives as %3A. */
   const keys = cache.keys().map((k) => decodeURIComponent(k));
-  const drops250 = keys.filter((k) => k.endsWith('/verifiedDrops'));
-  const drops8 = keys.filter((k) => k.endsWith('/home:drops8'));
-  assert.equal(drops250.length, 1, `the 250-limit entry is missing: ${keys.join(' ')}`);
-  assert.equal(drops8.length, 1, `the 8-limit entry is missing: ${keys.join(' ')}`);
-  assert.notEqual(drops250[0], drops8[0], 'both limits landed on one key');
+  const pool = keys.filter((k) => k.endsWith('/priceDrops:pool'));
+  assert.equal(pool.length, 1, `the one drops entry is missing: ${keys.join(' ')}`);
+  assert.deepEqual(
+    keys.filter((k) => k.endsWith('/verifiedDrops') || k.endsWith('/home:drops8')),
+    [],
+    'a second entry for the same query came back',
+  );
+
+  /*
+   * THE DISCRIMINATING HALF. One key is only safe because the one ask is the
+   * BIG one. Asking at 8 and sharing that would pass every assertion above
+   * and silently cap the badges — so count them: ten products dropped, ten
+   * cards must say so.
+   */
+  const badges = html.match(/class="ht-drop"/g) ?? [];
+  /*
+   * AT LEAST ten, not exactly ten: the home page also badges its lead card,
+   * so a dropped product in that slot is marked twice and the honest count is
+   * 10 cards plus 1 hero. The bound is still discriminating — a pool asked at
+   * 8 can badge at most 8 distinct products, so at most 9 with the hero
+   * repeat, and this fails. Pinning an exact 11 would instead fail the next
+   * time the hero moves, which is not what this test is for.
+   */
+  assert.ok(
+    badges.length >= 10,
+    `the badge map was capped by the strip: ${badges.length} badges for 10 dropped products`,
+  );
 });
 
 test('A CACHED DROP IS STILL A NUMBER WHEN IT COMES BACK', async () => {
   /*
-   * verifiedDrops() now returns a Map that has been through JSON. A Map does
-   * not survive JSON.stringify by itself — generationScopedMap spreads it to
-   * entries and rebuilds it — and a price that returns as the STRING "9900"
-   * formats as something else entirely. The warm render is the one that
-   * reads it back, so the warm render is what is checked.
+   * A price that comes back from JSON as the STRING "9900" formats as
+   * something else entirely, and the warm render is the only one that reads
+   * the entry back — so the warm render is what is checked.
+   *
+   * The layer moved and the risk did not. verifiedDrops() used to be a Map
+   * stored as entries by generationScopedMap; it is now built in memory from
+   * the cached POOL, so it is the pool's rows that make the round trip. That
+   * is a plain array of plain objects, which is less to go wrong, but "less"
+   * is not "none" and this still asserts the figures on the warm page.
    */
   const db = await catalogueWith(12);
   await withADrop(db, { offerIndex: 1 });
@@ -662,7 +754,7 @@ test('A CACHED DROP IS STILL A NUMBER WHEN IT COMES BACK', async () => {
   const cold = await render({ CATALOG: db, ASSETS: assets() }, '/');
   const warm = await render({ CATALOG: db, ASSETS: assets() }, '/');
   assert.ok(
-    cache.keys().some((k) => k.includes('verifiedDrops')),
+    cache.keys().some((k) => decodeURIComponent(k).endsWith('/priceDrops:pool')),
     'precondition: it was cached',
   );
   /* The discriminating assertion: the warm page says what the cold page said. */
