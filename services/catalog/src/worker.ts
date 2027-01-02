@@ -96,9 +96,11 @@ export {
   READ_MODELS,
   READ_MODEL_MAX_AGE_MS,
   readReadModel,
+  refreshReadModels,
   resetReadModelAvailability,
   writeReadModels,
   type ReadModelBuilder,
+  type ReadModelRefreshResult,
   type ReadModelWriteResult,
 } from './publication/read-models';
 

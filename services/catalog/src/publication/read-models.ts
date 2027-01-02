@@ -369,3 +369,133 @@ export async function readReadModel<T>(
     return undefined;
   }
 }
+
+/** What a refresh did, so a cycle can log it rather than assume it. */
+export interface ReadModelRefreshResult {
+  readonly epoch: string | null;
+  /** Payloads written, 0 when the epoch was already sealed. */
+  readonly written: number;
+  /** Rows deleted from both tables together. */
+  readonly deleted: number;
+  readonly skipped: string | null;
+}
+
+/**
+ * Seals the live epoch if nothing has, and bounds what the old epochs cost.
+ *
+ * THE BUG THIS FIXES IS THE ONE THAT WOULD HAVE MADE THE WHOLE THING POINTLESS.
+ * `writeReadModels` runs on a successful publication. But the epoch does not
+ * digest the generation alone -- it digests the newest IMPORT RUN too, and
+ * every classification decision, image licence and merchant row. A feed import
+ * that changes no product still mints a new epoch, and `publishCatalogue`
+ * correctly skips as `catalogue_unchanged`, so nothing writes a payload for the
+ * epoch every reader is now asking under. One import later the precomputed tier
+ * is empty and every page computes live again -- the measured saving gone,
+ * silently, with no error anywhere. This is the refresh path that closes it:
+ * once per cycle, at publisher cadence, whether or not anything published.
+ *
+ * AND THE CLEANUP IS NOT OPTIONAL EITHER. A superseded epoch's rows are
+ * unreachable, not stale, so they are never WRONG -- they are just there,
+ * forever, against a 5 GB limit. Nine rows an epoch is small and unbounded
+ * growth is unbounded growth; the same mistake `prune` was written for. Deleted
+ * rows cost writes, so the count is capped and the cap is the caller's.
+ *
+ * THE SEAL GOES FIRST when deleting. A payload without its seal is unreachable
+ * (no reader looks past an absent seal); a seal without its payloads is an
+ * epoch that claims completeness it does not have. The first is safe and the
+ * second is the one to avoid, so seals die first and payload deletion is pure
+ * space reclamation afterwards.
+ */
+export async function refreshReadModels(
+  db: D1Like,
+  catalogue: PublicCatalogue,
+  now: Date,
+  options: { readonly maxDeletes: number; readonly keepEpochs?: number } = { maxDeletes: 200 },
+): Promise<ReadModelRefreshResult> {
+  try {
+    const epoch = await catalogue.cacheEpoch();
+    if (epoch === null)
+      return { epoch: null, written: 0, deleted: 0, skipped: 'no_live_generation' };
+
+    /*
+     * Asked directly rather than through `isSealed`, which memoises per isolate
+     * and would answer from a cached `true` for an epoch whose seal this very
+     * call may be about to replace as too old.
+     */
+    const seal = await db
+      .prepare('SELECT sealed_at FROM catalog_generation_read_model_seal WHERE epoch = ?')
+      .bind(epoch)
+      .first<{ sealed_at: string }>();
+    const age = seal === null ? Infinity : now.getTime() - Date.parse(seal.sealed_at);
+    const stale = !Number.isFinite(age) || age < 0 || age > READ_MODEL_MAX_AGE_MS;
+
+    let written = 0;
+    if (stale) {
+      const result = await writeReadModels(db, catalogue, now);
+      if (result.skipped !== null) {
+        return { epoch, written: 0, deleted: 0, skipped: result.skipped };
+      }
+      written = result.written;
+    }
+
+    /*
+     * KEPT: the live epoch, plus the most recently sealed few. A rollback moves
+     * the pointer back, which restores a PREVIOUS epoch string, so the rows for
+     * it are worth more than the bytes they occupy -- that is the one case
+     * where an unreachable epoch becomes reachable again.
+     */
+    const keep = Math.max(1, options.keepEpochs ?? 3);
+    const survivors = await db
+      .prepare(
+        `SELECT epoch FROM catalog_generation_read_model_seal
+          ORDER BY sealed_at DESC LIMIT ?`,
+      )
+      .bind(keep)
+      .all<{ epoch: string }>();
+    const keepSet = new Set<string>([epoch, ...survivors.results.map((row) => String(row.epoch))]);
+    const placeholders = Array.from(keepSet, () => '?').join(', ');
+    /*
+     * ONE CAP ACROSS BOTH STATEMENTS, not one each. Capping them separately
+     * deleted twice the stated maximum -- measured: a cap of 5 removed 10 --
+     * and a write cap that the number of tables multiplies is not a cap. Seals
+     * go first, so an allowance that runs out between the two leaves payloads
+     * unreachable rather than an epoch half-sealed.
+     */
+    const allowance = Math.max(0, options.maxDeletes);
+
+    const seals = await db
+      .prepare(
+        `DELETE FROM catalog_generation_read_model_seal
+          WHERE epoch IN (
+            SELECT epoch FROM catalog_generation_read_model_seal
+             WHERE epoch NOT IN (${placeholders}) LIMIT ?
+          )`,
+      )
+      .bind(...keepSet, allowance)
+      .run();
+    const sealsDeleted = Number(seals.meta?.changes ?? 0);
+    const payloads = await db
+      .prepare(
+        `DELETE FROM catalog_generation_read_model
+          WHERE rowid IN (
+            SELECT rowid FROM catalog_generation_read_model
+             WHERE epoch NOT IN (${placeholders}) LIMIT ?
+          )`,
+      )
+      .bind(...keepSet, Math.max(0, allowance - sealsDeleted))
+      .run();
+    const deleted = sealsDeleted + Number(payloads.meta?.changes ?? 0);
+
+    return { epoch, written, deleted, skipped: null };
+  } catch (error) {
+    if (error instanceof Error && /no such table/i.test(error.message)) {
+      return { epoch: null, written: 0, deleted: 0, skipped: 'tables_absent' };
+    }
+    return {
+      epoch: null,
+      written: 0,
+      deleted: 0,
+      skipped: `refresh_failed:${error instanceof Error ? error.message.slice(0, 60) : 'unknown'}`,
+    };
+  }
+}
