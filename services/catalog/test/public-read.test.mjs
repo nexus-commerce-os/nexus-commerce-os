@@ -1227,3 +1227,193 @@ test('A FAILED CYCLE DOES NOT COUNT AS A CHECK', async () => {
   const summary = await catalogue.summary();
   assert.equal(summary.catalogueCheckedAt, null, 'a run that did not succeed is not a check');
 });
+
+/* ──────────────────── the watchlist read, by slug ──────────────────── */
+
+/*
+ * `bySlugs` exists so a browser-local watchlist can ask for the CURRENT price
+ * of the slugs it kept, without the site ever being told who kept them. These
+ * tests are about the two ways that read could go wrong: answering for a
+ * product it must not publish, and costing a statement per watched item.
+ */
+
+/** Counts statements so a cost claim about this read can be measured, not asserted. */
+function counting(db) {
+  const seen = [];
+  return {
+    statements: seen,
+    prepare(sql) {
+      seen.push(sql);
+      return db.prepare(sql);
+    },
+    exec: (sql) => db.exec(sql),
+    batch: (statements) => db.batch(statements),
+  };
+}
+
+test('bySlugs ANSWERS FOR THE SLUGS ASKED, and for no others', async () => {
+  const { catalogue } = await world({ products: 5 });
+  const all = await catalogue.list();
+  assert.equal(all.items.length, 5);
+
+  const wanted = [all.items[0].slug, all.items[3].slug];
+  const got = await catalogue.bySlugs(wanted);
+
+  assert.deepEqual(
+    got.map((item) => item.slug).sort(),
+    [...wanted].sort(),
+    'the answer is exactly the set asked for',
+  );
+});
+
+test('bySlugs AGREES WITH THE LISTING about price, title and verification date', async () => {
+  /*
+   * THE EQUIVALENCE THAT MATTERS COMMERCIALLY. A watchlist card and a product
+   * card are two reads of one fact; if they drift, a shopper watching an item
+   * sees one price on their list and another on the shelf, and we have no way
+   * to say which is ours.
+   */
+  const { catalogue } = await world({ products: 4 });
+  const all = await catalogue.list();
+  const byListing = new Map(all.items.map((item) => [item.slug, item]));
+
+  /* Discriminating precondition: an equivalence over rows with nothing in
+   * them proves nothing, so require the figures to exist first. */
+  assert.ok(
+    all.items.every((item) => item.fromItemPrice !== null),
+    'the fixture must price every product, or this comparison is vacuous',
+  );
+
+  for (const watched of await catalogue.bySlugs([...byListing.keys()])) {
+    const listed = byListing.get(watched.slug);
+    assert.ok(listed !== undefined);
+    assert.deepEqual(watched.fromItemPrice, listed.fromItemPrice, watched.slug);
+    assert.equal(watched.title, listed.title, watched.slug);
+    assert.equal(watched.dataVerifiedAt, listed.dataVerifiedAt, watched.slug);
+    assert.equal(watched.categorySlug, listed.categorySlug, watched.slug);
+    assert.equal(watched.offerCount, listed.offerCount, watched.slug);
+  }
+});
+
+test('bySlugs OMITS a slug it may not publish, rather than inventing a row', async () => {
+  const { catalogue } = await world({ products: 3 });
+  const all = await catalogue.list();
+
+  const got = await catalogue.bySlugs([all.items[0].slug, 'never-published-anything', '']);
+  assert.deepEqual(
+    got.map((item) => item.slug),
+    [all.items[0].slug],
+    'an unknown slug has no row here; the caller must say so itself',
+  );
+});
+
+test('bySlugs OMITS a product that was published and then withdrawn', async () => {
+  /*
+   * The case the watchlist is actually for: a shopper saved something, and
+   * the merchant stopped offering it. It must leave the answer, so the page
+   * can tell them — not stay in it with a stale price.
+   */
+  /*
+   * TWELVE, NOT THREE. Publication refuses a generation that would remove
+   * more than 20% of the catalogue - a real guard against a feed that failed
+   * arriving as a feed that emptied - so removing ONE product needs a
+   * catalogue big enough that one is a small share of it.
+   */
+  const { db, store, catalogue } = await world({ products: 12 });
+  const before = await catalogue.list();
+  const kept = before.items[0].slug;
+  const dropped = before.items[1].slug;
+  const survivors = before.items.filter((item) => item.slug !== dropped);
+
+  await importFeedArchive(
+    zipOf(
+      buildFeed(
+        Array.from({ length: 12 }, (_, i) => i + 1)
+          .filter((n) => `Northwind Item ${n}` !== before.items[1].title)
+          .map((n) => row(n)),
+      ),
+    ),
+    store,
+    {
+      merchantId: MERCHANT,
+      sourceFeed: 'test:feed',
+      now: new Date('2026-11-27T12:00:00.000Z'),
+    },
+  );
+  const republished = await publishCatalogue(db, { now: new Date('2026-11-27T12:05:00.000Z') });
+  assert.equal(republished.rejected, null, JSON.stringify(republished.rejected));
+
+  const after = await catalogue.list();
+  assert.equal(
+    after.items.length,
+    survivors.length,
+    'the precondition: the catalogue really did shrink by exactly one',
+  );
+
+  const got = await catalogue.bySlugs([kept, dropped]);
+  assert.deepEqual(
+    got.map((item) => item.slug),
+    [kept],
+    'the withdrawn product is gone from the answer',
+  );
+});
+
+test('bySlugs on an UNPUBLISHED catalogue is empty, and asks nothing of the offers', async () => {
+  const db = createSqliteD1(SCHEMA);
+  const spy = counting(db);
+  const catalogue = new PublicCatalogue(spy);
+
+  assert.deepEqual(await catalogue.bySlugs(['anything']), []);
+  assert.ok(
+    spy.statements.every((sql) => !sql.includes('catalog_merchant_offer')),
+    `no generation means no offer read; saw ${JSON.stringify(spy.statements)}`,
+  );
+});
+
+test('bySlugs with NO SLUGS reads nothing at all', async () => {
+  const { db } = await world({ products: 2 });
+  const spy = counting(db);
+  const catalogue = new PublicCatalogue(spy);
+
+  assert.deepEqual(await catalogue.bySlugs([]), []);
+  assert.deepEqual(spy.statements, [], 'an empty watchlist must not touch the database');
+});
+
+test('bySlugs COSTS A BOUNDED NUMBER OF STATEMENTS, not one per watched item', async () => {
+  /*
+   * The reason this method exists instead of a loop over `bySlug`. D1 bills
+   * rows read and this database has been exhausted once; a watchlist that
+   * cost a statement per item would make the feature's cost the visitor's
+   * choice rather than ours.
+   */
+  const { db, catalogue } = await world({ products: 8 });
+  const all = await catalogue.list();
+  const slugs = all.items.map((item) => item.slug);
+  assert.equal(slugs.length, 8, 'the precondition: eight real slugs to ask about');
+
+  const spy = counting(db);
+  const watched = await new PublicCatalogue(spy).bySlugs([...slugs, ...slugs]);
+
+  assert.equal(watched.length, 8, 'a repeated slug is one row, not two');
+  /*
+   * AND IT WAS ASKED ABOUT ONCE. The row count alone does not prove this:
+   * `slug IN (?, ?)` bound to the same slug twice returns one row either
+   * way, so a lost de-duplication would be invisible in the answer and
+   * visible only here, in what the statement actually binds.
+   */
+  const lookup = spy.statements.find((sql) => sql.includes('FROM catalog_published_product'));
+  assert.ok(lookup !== undefined, 'the products were looked up at all');
+  assert.equal(
+    (lookup.match(/\?/g) ?? []).length,
+    8 + 2,
+    'eight distinct slugs plus the two generation bounds, not sixteen plus two',
+  );
+  assert.ok(
+    spy.statements.length <= 5,
+    `eight watched items cost ${spy.statements.length} statements: ${JSON.stringify(spy.statements.map((s) => s.slice(0, 40)))}`,
+  );
+  assert.ok(
+    spy.statements.length < slugs.length,
+    'the whole point is that the cost does not scale with the list',
+  );
+});

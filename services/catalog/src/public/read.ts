@@ -19,6 +19,7 @@
 import type { D1Like } from '../store/d1/d1-client';
 import { exactInteger } from '../store/d1/d1-client';
 import type { Money } from '../money';
+import type { ItemCondition } from '../offer';
 import { type ProductSort, orderByFor } from './sort.js';
 
 /**
@@ -320,6 +321,49 @@ export interface SitemapEntry {
  * each renderer to remember to apply the override, and one of them forgot
  * in public.
  */
+/*
+ * ONE GTIN IS NOT ONE THING ON OFFER.
+ *
+ * A used unit and a new unit carry the same barcode and are not the same
+ * purchase. Printing "USD 24.99" beside "USD 5.99" with nothing between them
+ * compares two different products and calls the difference a saving, which is
+ * the exact shape of claim this project exists to refuse.
+ *
+ * So a figure presented as THE product's price describes the best condition
+ * actually on offer, and the condition travels with it so the page can name
+ * it. Offers in other conditions are still listed -- hiding a seller would
+ * misrepresent who sells this -- they simply do not set the headline.
+ *
+ * The guard refuses any feed row whose condition is not one of these three
+ * (`invalid-condition`), so there is no unknown case to handle here.
+ */
+const CONDITION_RANK: Readonly<Record<ItemCondition, number>> = {
+  new: 0,
+  refurbished: 1,
+  used: 2,
+};
+
+/** The best condition in a set, or null when the set is empty. */
+function bestConditionOf(conditions: readonly ItemCondition[]): ItemCondition | null {
+  let best: ItemCondition | null = null;
+  for (const condition of conditions) {
+    if (best === null || CONDITION_RANK[condition] < CONDITION_RANK[best]) best = condition;
+  }
+  return best;
+}
+
+/**
+ * A price together with the condition it is the price OF.
+ *
+ * The two travel as one value because they are one fact. An earlier version
+ * returned the figure alone and left the caller to find the condition, which
+ * is how a page ends up printing a used unit's price under a new unit's name.
+ */
+export interface PricedCondition {
+  readonly price: Money;
+  readonly condition: ItemCondition;
+}
+
 const LIST_COLUMNS = (alias: string) =>
   [
     `${alias}.product_id`,
@@ -443,6 +487,16 @@ export interface PublishedProduct {
    */
   readonly imageUrl: string | null;
   readonly fromItemPrice: Money | null;
+  /**
+   * The condition `fromItemPrice` is the price OF, or null where there is no
+   * price.
+   *
+   * Almost always `new`, and it is surfaced anyway: the one time it is not,
+   * a card printing a used unit's price under the product's name is a
+   * comparison between two different things. `cardPrice` names it whenever
+   * it is not `new`.
+   */
+  readonly fromItemCondition: ItemCondition | null;
   readonly offerCount: number;
 }
 
@@ -1413,7 +1467,7 @@ export class PublicCatalogue {
           slug: String(row.slug),
           title: String(row.title),
           variant: row.variant === null || row.variant === undefined ? null : String(row.variant),
-          itemPrice: prices.get(productId) ?? null,
+          itemPrice: prices.get(productId)?.price ?? null,
           imageUrl: images.get(productId) ?? null,
         };
       });
@@ -2195,8 +2249,8 @@ export class PublicCatalogue {
 
   private async lowestItemPrices(
     productIds: readonly string[],
-  ): Promise<ReadonlyMap<string, Money>> {
-    const lowest = new Map<string, Money>();
+  ): Promise<ReadonlyMap<string, PricedCondition>> {
+    const lowest = new Map<string, PricedCondition>();
     if (productIds.length === 0) return lowest;
 
     /*
@@ -2217,14 +2271,15 @@ export class PublicCatalogue {
                         ELSE o.list_price_minor
                       END) AS minor,
                   COUNT(DISTINCT o.currency) AS currencies,
-                  MIN(o.currency) AS currency
+                  MIN(o.currency) AS currency,
+                  o.condition AS condition
              FROM catalog_product_offer AS po
              JOIN catalog_merchant_offer AS o ON o.id = po.offer_id
              JOIN catalog_merchant AS m ON m.id = o.merchant_id
             WHERE po.product_id IN (${chunk.map(() => '?').join(',')})
               AND o.state = 'active'
               AND m.relationship = 'approved'
-            GROUP BY po.product_id`,
+            GROUP BY po.product_id, o.condition`,
         )
         .bind(...chunk)
         .all<Record<string, unknown>>();
@@ -2237,10 +2292,27 @@ export class PublicCatalogue {
          * honest answer; a converted one would be invented.
          */
         if (exactInteger(row.currencies, 'currencies') > 1) continue;
-        lowest.set(String(row.product_id), {
+        /*
+         * ONE ROW PER CONDITION NOW, so the best one wins rather than the
+         * cheapest. Grouping by condition as well as product is what makes
+         * the currency test above mean something finer too: new offers that
+         * agree on a currency still produce a figure when a used offer in
+         * another currency exists, because they are no longer in one group.
+         */
+        const id = String(row.product_id);
+        const condition = String(row.condition) as ItemCondition;
+        const price = {
           amountMinor: exactInteger(row.minor, 'item_price_minor'),
           currency: String(row.currency),
-        });
+        };
+        const held = lowest.get(id);
+        if (
+          held === undefined ||
+          CONDITION_RANK[condition] < CONDITION_RANK[held.condition] ||
+          (condition === held.condition && price.amountMinor < held.price.amountMinor)
+        ) {
+          lowest.set(id, { price, condition });
+        }
       }
     }
     return lowest;
@@ -2275,6 +2347,79 @@ export class PublicCatalogue {
       .bind(slug)
       .first<{ present: number }>();
     return row !== null && row !== undefined;
+  }
+
+  /**
+   * THE PUBLISHED ROWS FOR A SET OF SLUGS, AS LISTING CARDS.
+   *
+   * Exists for the browser-local watchlist, whose whole design rests on the
+   * site never being told who is watching what. The browser keeps the list;
+   * when a visitor opens it, the browser asks for the CURRENT price of those
+   * slugs and nothing else travels. So the read has to be by slug, in one
+   * statement, with no identifier anywhere in it.
+   *
+   * IT RETURNS `PublishedProduct`, NOT `ProductDetail`, AND THAT IS THE
+   * POINT. `bySlug` is the detail read: offers, history, siblings, the
+   * merchant claim. Calling it once per watched item would read an order of
+   * magnitude more rows than the page needs and would turn a ten-item
+   * watchlist into ten statements. This reads exactly what a card prints.
+   *
+   * ONE STATEMENT PER 50 SLUGS, for the measured 100-bind-parameter ceiling
+   * D1 enforces: each chunk binds its slugs plus the two generation bounds.
+   *
+   * A SLUG THAT IS NOT LIVE SIMPLY HAS NO ROW HERE, and the caller must say
+   * so rather than quietly dropping it. That is how a watched product being
+   * withdrawn becomes visible to the person watching it instead of silently
+   * disappearing from their own list.
+   *
+   * The order of the result follows the rows, not the argument: a caller that
+   * needs its own order has the slugs and can impose it.
+   */
+  async bySlugs(slugs: readonly string[]): Promise<readonly PublishedProduct[]> {
+    if (slugs.length === 0) return [];
+    const live = await this.liveGeneration();
+    /* Nothing published is an EMPTY ANSWER, exactly as `list()` treats it. */
+    if (live === null) return [];
+
+    /* Deduplicated before it reaches SQL: a repeated slug costs a bind
+     * parameter and returns the same row twice. */
+    const unique = [...new Set(slugs)];
+    const rows: Record<string, unknown>[] = [];
+    for (let at = 0; at < unique.length; at += 50) {
+      const chunk = unique.slice(at, at + 50);
+      const holes = chunk.map(() => '?').join(', ');
+      const found = await this.db
+        .prepare(
+          `SELECT ${LIST_COLUMNS('catalog_published_product')}
+             FROM catalog_published_product
+             ${CATEGORY_OVERRIDE_JOIN('catalog_published_product')}
+            WHERE catalog_published_product.slug IN (${holes})
+              AND ${LIVE_WINDOW}`,
+        )
+        .bind(...chunk, live, live)
+        .all<Record<string, unknown>>();
+      rows.push(...found.results);
+    }
+    if (rows.length === 0) return [];
+
+    /*
+     * THE SAME TWO PER-PAGE READS THE LISTING MAKES, for the same reason:
+     * the price is read live from the offers so a watchlist cannot quote a
+     * figure the product page contradicts, and the photograph passes the
+     * same licence gate it passes everywhere else.
+     */
+    const ids = rows.map((row) => String(row.product_id));
+    const [prices, images] = await Promise.all([
+      this.lowestItemPrices(ids),
+      this.licensedImages(ids),
+    ]);
+    return rows.map((row) =>
+      toPublished(
+        row,
+        prices.get(String(row.product_id)) ?? null,
+        images.get(String(row.product_id)) ?? null,
+      ),
+    );
   }
 
   async bySlug(slug: string): Promise<ProductDetail | null> {
@@ -2620,7 +2765,7 @@ function normaliseQuery(value: string): string {
  */
 function toPublished(
   row: Record<string, unknown>,
-  fromItemPrice: Money | null,
+  lowestItem: PricedCondition | null,
   imageUrl: string | null = null,
 ): PublishedProduct {
   const minor = row.from_price_minor;
@@ -2641,7 +2786,8 @@ function toPublished(
             amountMinor: exactInteger(minor, 'from_price_minor'),
             currency: String(row.from_currency),
           },
-    fromItemPrice,
+    fromItemPrice: lowestItem === null ? null : lowestItem.price,
+    fromItemCondition: lowestItem === null ? null : lowestItem.condition,
     imageUrl,
     offerCount: exactInteger(row.offer_count ?? 0, 'offer_count'),
   };
@@ -2654,9 +2800,20 @@ function toPublished(
  * no answer. Mixed currencies have no lowest without an exchange rate, and
  * this system is not authorised to hold one.
  */
-function lowestItemPrice(offers: readonly { readonly itemPrice: Money }[]): Money | null {
+function lowestItemPrice(
+  offers: readonly { readonly itemPrice: Money; readonly condition: string }[],
+): PricedCondition | null {
+  /*
+   * THE SET IS NARROWED BEFORE THE MINIMUM IS TAKEN, exactly as the SQL
+   * version narrows it, so the detail page and the listing cannot disagree
+   * about what the product's price is.
+   */
+  const best = bestConditionOf(offers.map((offer) => offer.condition as ItemCondition));
+  if (best === null) return null;
+  const comparable = offers.filter((offer) => offer.condition === best);
+
   let lowest: Money | null = null;
-  for (const offer of offers) {
+  for (const offer of comparable) {
     if (lowest === null) {
       lowest = offer.itemPrice;
       continue;
@@ -2664,7 +2821,7 @@ function lowestItemPrice(offers: readonly { readonly itemPrice: Money }[]): Mone
     if (offer.itemPrice.currency !== lowest.currency) return null;
     if (offer.itemPrice.amountMinor < lowest.amountMinor) lowest = offer.itemPrice;
   }
-  return lowest;
+  return lowest === null ? null : { price: lowest, condition: best };
 }
 
 function toPublicOffer(row: Record<string, unknown>): PublicOffer {

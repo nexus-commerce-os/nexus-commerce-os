@@ -16,7 +16,12 @@ import { SHARE, SHARE_TWITTER } from '@/lib/share';
  *   - The app source contains no analytics, no tracking pixel and no external
  *     host: the only absolute URLs anywhere are honesttotal.com, w3.org (an SVG
  *     xmlns, not a request) and schema.org (a JSON-LD context, not a request).
- *   - localStorage holds one key, `nexus-theme`, written only by the toggle.
+ *   - localStorage holds two keys: `nexus-theme`, written only by the toggle,
+ *     and `ht-watchlist`, written only by the Save control on the catalogue.
+ *     The watchlist is the one thing on this site that sends data FROM a
+ *     browser back to us: opening /watchlist posts the saved product slugs to
+ *     /api/catalog/watched to look up today's prices. No identifier travels
+ *     with them and nothing is written down when we answer.
  *   - The CONTROLLER is now named, with a postal address. Until today this
  *     notice described in careful detail what happens to an address and never
  *     once said WHO was answerable for it. That is the one thing a reader
@@ -81,6 +86,12 @@ const COLLECTED = [
     d: 'If you use the light/dark toggle, your choice is saved in your own browser under the key nexus-theme. It never leaves your device and we cannot read it.',
     why: 'So the site does not flash the wrong colour on every page',
     tone: 'ok',
+  },
+  {
+    n: 'Watchlist',
+    d: 'If you press Save on a product, it is kept in your own browser under the key ht-watchlist — the product address, its name, the date and the price we showed you. There is no account and no copy on our side. Opening your watchlist sends us that list of product addresses, with no cookie, name or identifier, so we can answer with today’s prices; we write nothing down when we do. Clearing your browser storage deletes it, and we cannot restore it.',
+    why: 'So you can tell what a saved product costs now against what it cost then',
+    tone: 'warn',
   },
   {
     n: 'Server request logs',
