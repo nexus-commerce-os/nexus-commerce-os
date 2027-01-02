@@ -29,6 +29,8 @@ import {
 } from '../publication/generation';
 import { catalogueFingerprint } from '../publication/fingerprint';
 import { GenerationPublisher } from '../publication/publisher';
+import { writeReadModels, type ReadModelWriteResult } from '../publication/read-models';
+import { PublicCatalogue } from '../public/read';
 import type { D1Like } from '../store/d1/d1-client';
 import { CatalogD1, productIdOf } from './catalog-store';
 
@@ -80,6 +82,16 @@ export interface PublishCatalogueResult {
   readonly products: readonly ProductDraft[];
   /** The digest of the eligible catalogue this run computed. */
   readonly fingerprint: string | null;
+  /**
+   * What the precomputed read models cost and whether they landed.
+   *
+   * OPTIONAL, because every return path but the successful publication has
+   * nothing to say about them, and a field that is `null` on nine paths out of
+   * ten reads as a thing that failed rather than a thing that was not
+   * attempted. `skipped` carries the reason when a publication did try and
+   * could not -- most often that migration 0027 is not applied yet.
+   */
+  readonly readModels?: ReadModelWriteResult;
 }
 
 export async function publishCatalogue(
@@ -261,6 +273,24 @@ export async function publishCatalogue(
     // fingerprint behind, or the next identical cycle would skip publication
     // on the strength of a publication that never happened.
     await publisher.setFingerprint(generation, fingerprint);
+    /*
+     * PRECOMPUTE THE EXPENSIVE ANSWERS NOW, once, instead of every colo
+     * recomputing them every hour for the next twelve. See
+     * `publication/read-models.ts` for the measurement that made this
+     * necessary and for why caching alone could not reach it.
+     *
+     * AFTER the pointer has moved, because the epoch these are keyed by
+     * digests the live generation -- computing them earlier would key them to
+     * the generation being replaced, and no reader would ever ask for them.
+     *
+     * AND IT CANNOT FAIL THE PUBLICATION. A live, correct catalogue with no
+     * precomputed answers is a working site that reads a little more; a
+     * publication rolled back because an optimisation could not be stored is
+     * not. `writeReadModels` catches everything and reports it, which is also
+     * the state before migration 0027 is applied -- applying a migration is a
+     * separate act from deploying (INC-0002).
+     */
+    const readModels = await writeReadModels(db, new PublicCatalogue(db), options.now);
     return {
       ran: true,
       skipped: null,
@@ -271,6 +301,7 @@ export async function publishCatalogue(
       rejected: null,
       products: built.products,
       fingerprint,
+      readModels,
     };
   } catch (error) {
     if (error instanceof GenerationRejectedError) {

@@ -30,6 +30,8 @@ import type { D1Like } from '../store/d1/d1-client';
 import { CatalogD1 } from './catalog-store';
 import { D1FeedSourceStore, type FeedSourceRow } from './feed-source-store';
 import { publishCatalogue, type PublishCatalogueResult } from './publish-catalogue';
+import { refreshReadModels, type ReadModelRefreshResult } from '../publication/read-models';
+import { PublicCatalogue } from '../public/read';
 import {
   CycleMeter,
   FREE_TIER,
@@ -66,6 +68,12 @@ export interface SyncCycleResult {
   readonly publication: PublishCatalogueResult | null;
   /** What retention removed, or null when it did not run. */
   readonly pruned: PruneOutcome | null;
+  /**
+   * Whether the precomputed answers were sealed for the epoch now live, and
+   * what the cleanup removed. Null when the write budget was spent or the call
+   * threw; `skipped: 'tables_absent'` before migration 0027 is applied.
+   */
+  readonly readModels: ReadModelRefreshResult | null;
   readonly cost: {
     readonly rowsWritten: number;
     readonly rowsRead: number;
@@ -120,6 +128,7 @@ export async function runSyncCycle(
       retrieval: extra.retrieval ?? null,
       publication: extra.publication ?? null,
       pruned: extra.pruned ?? null,
+      readModels: extra.readModels ?? null,
       cost,
     };
   };
@@ -234,6 +243,36 @@ export async function runSyncCycle(
    * `maxDeletes`, and the remaining cycle allowance, because cleanup that can
    * consume the daily write budget is not cleanup.
    */
+  /*
+   * ── 4b. the precomputed answers ──
+   *
+   * BEFORE THE PRUNE AND NOT INSIDE THE PUBLICATION, because the thing that
+   * most often invalidates them is the thing that does NOT publish. The cache
+   * epoch digests the newest import run, so step 2 above mints a new epoch
+   * every time a feed arrives, and step 4 then skips as `catalogue_unchanged`
+   * because no product moved. Without this call the precomputed tier would be
+   * empty for the epoch every reader is asking under -- one import after each
+   * publication -- and the only symptom would be the D1 bill.
+   *
+   * Cheap when there is nothing to do: one row read to see the epoch is sealed.
+   * Runs even when the publication skipped or was refused, because a skipped
+   * publication is precisely the case it exists for. Not when the write budget
+   * is spent: nine rows is small and a budget is a budget.
+   */
+  let readModels: ReadModelRefreshResult | null = null;
+  if (!meter.exhausted) {
+    try {
+      readModels = await refreshReadModels(metered, new PublicCatalogue(metered), options.now, {
+        maxDeletes: Math.min(200, meter.remaining),
+      });
+    } catch (error) {
+      // Never fatal. A missing precomputed answer is a slower page, not a
+      // wrong one, and a failed publication is a much larger problem.
+      readModels = null;
+      console.warn(`read-model refresh failed, which is not fatal: ${(error as Error).message}`);
+    }
+  }
+
   let pruned: Awaited<ReturnType<GenerationPublisher['prune']>> | null = null;
   if (publication.outcome !== null && !meter.exhausted) {
     try {
@@ -261,7 +300,12 @@ export async function runSyncCycle(
   const detail = [fixtureNote, publicationNote].filter((part) => part !== null).join('; ') || null;
 
   await settleSyncRequests(metered, claimed, id, at, 'done');
-  return finish('ran', detail, { budget: verdict, retrieval, publication, pruned }, meter);
+  return finish(
+    'ran',
+    detail,
+    { budget: verdict, retrieval, publication, pruned, readModels },
+    meter,
+  );
 }
 
 /** Queued manual requests, marked claimed so no second cycle serves them. */

@@ -240,7 +240,15 @@ test("THE SIDEBAR IS AN ORNAMENT — its failure must not be the page's", () => 
    * in product-filters-behaviour.test.mjs, which breaks the read for real.
    */
   assert.match(worker, /facets[\s\S]{0,160}?\.catch\(\s*\(\) => NO_FACETS\s*,?\s*\)/);
-  assert.match(worker, /families[\s\S]{0,160}?\.catch\(\s*\(\) => \[\]\s*\)/);
+  /*
+   * The trailing comma is optional for the same reason it already is on the
+   * facets line above: adding the precomputed-read-model argument made
+   * prettier break this call across lines, and a multi-line call gets a
+   * trailing comma. The guarantee -- the families read cannot fail the page --
+   * is untouched, and this test says in its own comment that it is meant to be
+   * shape-agnostic.
+   */
+  assert.match(worker, /families[\s\S]{0,160}?\.catch\(\s*\(\) => \[\]\s*,?\s*\)/);
 });
 
 test('TEXT ON THE ACCENT BUTTON IS THE DARK INK, in both themes', () => {
